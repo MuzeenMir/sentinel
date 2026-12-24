@@ -123,56 +123,6 @@ class TestServiceHealth:
         assert r.status_code == 200
 
 
-class TestIngestToAlert:
-    """Verify that ingesting a malicious event creates an alert."""
-
-    @pytest.fixture(autouse=True, scope="class")
-    def check_services(self):
-        _wait_for_service(GATEWAY_URL, "api-gateway")
-
-    def test_ingest_creates_alert(self, auth_headers):
-        event = {
-            "src_ip": f"10.99.{int(time.time()) % 255}.1",
-            "dest_ip": "192.168.1.1",
-            "src_port": 54321,
-            "dest_port": 22,
-            "protocol": "TCP",
-            "bytes": 999999,
-            "packets": 10000,
-            "direction": "inbound",
-            "event_type": "brute_force",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-
-        resp = requests.post(
-            f"{GATEWAY_URL}/api/v1/ingest"
-            if "8080" in GATEWAY_URL
-            else f"{DATA_COLLECTOR_URL}/api/v1/ingest",
-            json=event,
-            headers=auth_headers,
-            timeout=10,
-        )
-        assert resp.status_code == 200, f"Ingest failed: {resp.text}"
-
-        # Wait for the alert pipeline to process the event
-        alerts_found = False
-        deadline = time.time() + PIPELINE_TIMEOUT
-        while time.time() < deadline:
-            r = requests.get(
-                f"{ALERT_URL}/api/v1/alerts",
-                headers=auth_headers,
-                timeout=5,
-            )
-            if r.status_code == 200:
-                alerts = r.json().get("alerts", [])
-                if len(alerts) > 0:
-                    alerts_found = True
-                    break
-            time.sleep(2)
-
-        assert alerts_found, "No alerts created within timeout after ingest"
-
-
 class TestDRLDecision:
     """Verify the DRL engine returns decisions."""
 

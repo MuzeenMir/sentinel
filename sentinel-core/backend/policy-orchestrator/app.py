@@ -1018,7 +1018,20 @@ def auto_apply_policy():
                 }
             ), 400
 
-        policy_id = policy_engine.create_policy(
+        # Audited first: if that fails, no policy is stored.
+        audit_log(
+            AuditCategory.POLICY,
+            "policy_auto_applied",
+            tenant_id=get_tenant_id(),
+            detail={
+                "name": data.get("name"),
+                "action": data.get("action"),
+                "source_ip": data.get("source", {}).get("ip", "n/a"),
+                "actor": getattr(g, "current_user", {}).get("username"),
+            },
+        )
+
+        policy = policy_engine.create_policy(
             data,
             rules=rules,
             auto_applied=True,
@@ -1027,26 +1040,14 @@ def auto_apply_policy():
 
         logger.info(
             "Auto-applied policy: id=%s action=%s source=%s",
-            policy_id,
+            policy["id"],
             data.get("action"),
             data.get("source", {}).get("ip", "n/a"),
         )
 
-        audit_log(
-            AuditCategory.POLICY,
-            "policy_auto_applied",
-            tenant_id=get_tenant_id(),
-            detail={
-                "policy_id": policy_id,
-                "action": data.get("action"),
-                "source_ip": data.get("source", {}).get("ip", "n/a"),
-                "actor": getattr(g, "current_user", {}).get("username"),
-            },
-        )
-
         return jsonify(
             {
-                "policy_id": policy_id,
+                "policy_id": policy["id"],
                 "status": "applied",
                 "action": data.get("action"),
                 "auto_applied": True,

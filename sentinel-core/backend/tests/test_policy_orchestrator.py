@@ -679,13 +679,25 @@ class TestAutoApplyPolicy:
             content_type="application/json",
         )
         pid = resp.get_json()["policy_id"]
-        # If create_policy returns a dict, pid is the whole dict.
-        if isinstance(pid, dict):
-            pid = pid["id"]
+        assert isinstance(pid, str)
         stored = orch_app.policy_engine.get_policy(pid)
         assert stored is not None
         assert stored["auto_applied"] is True
         assert stored["applied_by"] == "drl-engine"
+
+    def test_nothing_is_stored_when_the_audit_fails(self, client, monkeypatch):
+        def fail(*args, **kwargs):
+            raise RuntimeError("audit log unavailable")
+
+        monkeypatch.setattr(orch_app, "audit_log", fail)
+        monkeypatch.setattr(orch_app.policy_engine, "create_policy", MagicMock())
+        resp = client.post(
+            "/api/v1/policies/auto-apply",
+            data=json.dumps(self._auto_payload()),
+            content_type="application/json",
+        )
+        assert resp.status_code == 500
+        orch_app.policy_engine.create_policy.assert_not_called()
 
     def test_empty_body_returns_400(self, client):
         resp = client.post(
