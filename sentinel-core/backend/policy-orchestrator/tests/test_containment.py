@@ -15,6 +15,8 @@ from containment import (
     clamp_ttl,
     describe,
 )
+from policies.rule_generator import RuleGenerator
+from validation.policy_validator import PolicyValidator
 from vendors.host_responder import HostResponderAdapter
 from vendors.vendor_factory import VendorFactory
 
@@ -228,12 +230,36 @@ def test_several_rules_apply_together_or_not_at_all(responder):
     assert [c[0] for c in responder.calls] == ["block", "limit", "unblock"]
 
 
-@pytest.mark.parametrize("address", ["::ffff:203.0.113.5", "2001:db8::1"])
-def test_one_ipv6_address_stays_one_address(responder, address):
-    """The rule generator adds /32 to any single address it is given."""
-    rule = {"action": "DENY", "source_ip": address, "source_cidr": "/32"}
-    HostResponderAdapter().apply_rules([rule])
+@pytest.mark.parametrize(
+    "source, address",
+    [
+        ({"ip": "203.0.113.5"}, "203.0.113.5/32"),
+        ({"ip": "2001:db8::1"}, "2001:db8::1/128"),
+        ({"ip": "::ffff:203.0.113.5"}, "::ffff:203.0.113.5/128"),
+        ("2001:db8::1", "2001:db8::1/128"),
+        # What was asked for is passed on, for the responder to refuse.
+        ({"ip": "2001:db8::1", "cidr": "/32"}, "2001:db8::1/32"),
+        ({"ip": "2001:db8::/32"}, "2001:db8::/32"),
+    ],
+)
+def test_one_address_means_one_address_in_either_family(responder, source, address):
+    rules = RuleGenerator().generate({"name": "x", "action": "DENY", "source": source})
+    HostResponderAdapter().apply_rules(rules)
     assert responder.calls == [("block", {"address": address})]
+
+
+@pytest.mark.parametrize("address", ["fe80::1%eth0", "2001:db8::1%a b", "fe80::%x/64"])
+def test_an_address_with_a_scope_is_not_a_valid_rule(address):
+    """The text after % is arbitrary, and adapters put addresses in commands."""
+    for where in ("source", "destination"):
+        with pytest.raises(ValueError):
+            RuleGenerator().generate(
+                {"name": "x", "action": "DENY", where: {"ip": address}}
+            )
+    for field in ("source_ip", "dest_ip"):
+        rule = {"id": "r", "action": "DENY", "protocol": "TCP", field: address}
+        issues = PolicyValidator().validate([rule])["issues"]
+        assert any("Invalid" in issue["message"] for issue in issues)
 
 
 def test_release_undoes_now(responder, audits):

@@ -336,6 +336,9 @@ def test_what_was_frozen_before_a_reboot_is_forgotten(family, control, monkeypat
         ("169.254.169.254", "link-local"),
         ("example.com", "not an IP"),
         ("1.2.3.4; flush ruleset", "not an IP"),
+        ("2001:db8::1%eth0", "scope"),
+        ("2001:db8::1%a b/128", "scope"),
+        ("::ffff:1.2.3.4%x", "scope"),
     ],
 )
 def test_unsafe_addresses_are_refused(address, reason):

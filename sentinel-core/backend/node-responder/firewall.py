@@ -106,6 +106,9 @@ def _element(verb: str, mode: str, network: Network) -> str:
 
 
 def parse(address: str) -> Network:
+    if "%" in address:
+        # The library keeps whatever follows as text, and this ends up in a script.
+        raise Refused("an address with a scope cannot be blocked")
     try:
         network = ipaddress.ip_network(address, strict=False)
     except ValueError as exc:
@@ -133,7 +136,8 @@ def parse(address: str) -> Network:
         or first.is_link_local
     ):
         raise Refused("loopback, link-local and multicast addresses cannot be blocked")
-    return network
+    # Made from numbers alone, so no text from the request can reach the script.
+    return type(network)((int(first), network.prefixlen))
 
 
 def refuse_self_harm(network: Network, own: dict[str, set[str]]) -> None:

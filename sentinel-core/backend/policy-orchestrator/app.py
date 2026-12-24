@@ -508,7 +508,7 @@ def apply_drl_decision():
             "action": data["action"],
             "source": {
                 "ip": data["target"].get("source_ip"),
-                "cidr": data["target"].get("source_cidr", "/32"),
+                "cidr": data["target"].get("source_cidr"),
             },
             "destination": {"port": data["target"].get("dest_port")},
             "protocol": data["target"].get("protocol", "any"),

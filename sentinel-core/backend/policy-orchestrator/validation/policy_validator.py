@@ -91,6 +91,9 @@ class PolicyValidator:
     def _check_ip(value: str, label: str, rid: str) -> List[Dict[str, Any]]:
         if value in ("*", "any", ""):
             return []
+        if "%" in str(value):
+            # Free text to the address parser, and part of a command later on.
+            return [_issue("error", rid, f"Invalid {label} IP: {value!r}")]
         try:
             ipaddress.ip_address(value)
         except ValueError:
