@@ -1,4 +1,10 @@
+import pytest
+
 from node_scoring import score_event, RuleScorer
+
+
+def _alerts(*argv):
+    return score_event({"comm": argv[0], "args": list(argv)})["is_threat"]
 
 
 def _ev(**kw):
@@ -291,3 +297,116 @@ def test_script_launched_from_temp_path_is_flagged():
     assert launch("x", "/bin/sh", "-e", "/tmp/x", "arg")["is_threat"]
     assert not launch("backup", "/bin/sh", "/usr/local/bin/backup")["is_threat"]
     assert not launch("sh", "sh", "/tmp/x")["is_threat"]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "u+s",
+        "+s",
+        "ug+s",
+        "a+s",
+        "u=rwxs",
+        "g-w,u+s",
+        "4755",
+        "04755",
+        "6755",
+        "7755",
+        "u+xs",
+        "-x,u+s",
+        "u+x+s",
+        "+4000",
+        "=4755",
+        "u+rz+s",
+    ],
+)
+def test_setuid_is_an_alert_however_it_is_spelled(mode):
+    assert _alerts("chmod", mode, "/srv/tool")
+    assert _alerts("chmod", "-R", mode, "/srv/tool")
+    assert _alerts("install", "-m", mode, "a", "/srv/tool")
+
+
+@pytest.mark.parametrize(
+    "mode", ["2770", "2750", "g+s", "02775", "u-s", "g-s,o-x", "755", "+x"]
+)
+def test_shared_directories_and_removed_bits_are_not(mode):
+    """Packages make setgid directories routinely, for example /etc/redis."""
+    assert not _alerts("chmod", mode, "/etc/redis")
+
+
+def test_file_names_are_not_mistaken_for_modes():
+    assert not _alerts("chmod", "644", "notes.txt", "release-s", "my=files", "2026")
+    assert not _alerts("chmod", "644", "a-very-long-file-name-" * 5 + ".txt")
+    assert not _alerts("install", "-m", "644", "sm4755.conf", "/etc/app/")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("chmod", "-x", "u+s", "/srv/tool"),
+        ("chmod", "--", "u+s", "/srv/tool"),
+        ("chmod", "--reference=/usr/bin/su", "/srv/tool"),
+        ("chmod", "--ref", "/usr/bin/su", "/srv/tool"),
+        ("install", "--owner", "root", "-m", "4755", "a", "/srv/tool"),
+        ("install", "-t", "/srv/d", "-Dm4755", "a"),
+        ("install", "-gd", "-m", "2755", "a", "/srv/tool"),
+        ("install", "-S", "-d", "-m", "2755", "a", "/srv/tool"),
+        ("install", "-m", "2755", "--", "-d", "/srv/tool"),
+        ("chmod", "u+" + "s" * 200, "/srv/tool"),
+        ("chmod", "u=" + "s" * 200, "/srv/tool"),
+        ("chmod", "0" * 70 + "4755", "/srv/tool"),
+        ("install", "-m", "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "-Dm" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mode=" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mod=" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mod=u+" + "s" * 90, "a", "/srv/tool"),
+        ("install", "-Tm" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "-" + "v" * 70 + "m4755", "a", "/srv/tool"),
+        ("install", "-m", "--x,u+s", "a", "/srv/tool"),
+        ("chmod", "--", "--x,u+s", "/srv/tool"),
+        ("install", "-Zm" + "0" * 70 + "4755", "a", "/srv/tool"),
+    ],
+)
+def test_option_tricks_do_not_hide_a_mode(argv):
+    assert _alerts(*argv)
+
+
+@pytest.mark.parametrize(
+    "option", ["-Dm4755", "-m4755", "--mode=4755", "--mod=4755", "-bm4755"]
+)
+def test_install_modes_are_read_as_install_reads_them(option):
+    assert _alerts("install", option, "a", "/srv/tool")
+    assert _alerts("install", "-o", "root", "-Dm", "4755", "a", "/srv/tool")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("chmod", "2755", "/usr/local/bin/tool"),
+        ("chmod", "g+s", "/home/dev/tool"),
+        ("chmod", "g+s", "/tmp/tool"),
+        ("install", "-m", "2755", "a", "/srv/tool"),
+    ],
+)
+def test_setgid_on_a_program_is_an_alert(argv):
+    assert _alerts(*argv)
+
+
+def test_setgid_directories_made_by_install_are_not():
+    assert not _alerts("install", "-d", "-m", "2770", "/etc/redis")
+
+
+@pytest.mark.parametrize("unit", ["m", "+", "=s-", "u+", "7", "-m", "s,"])
+def test_hostile_words_are_cheap_to_check(unit):
+    import time
+
+    started = time.monotonic()
+    for comm in ("chmod", "install"):
+        _alerts(comm, (unit * 130_000)[:130_000], *[unit * 20] * 500)
+    assert time.monotonic() - started < 2
+
+
+def test_values_of_other_long_options_are_not_modes():
+    assert not _alerts(
+        "install", "--owner=syslog", "--suffix=.s", "-m", "644", "a", "/etc/app/b"
+    )

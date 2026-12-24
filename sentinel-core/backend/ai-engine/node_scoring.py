@@ -23,12 +23,6 @@ CREDENTIAL_FILES = ("/etc/shadow", "/etc/gshadow")
 DOWNLOADERS = ("curl", "wget", "fetch")
 THRESHOLD = 0.5
 
-# A standalone 4-digit octal chmod mode whose special-bits digit carries
-# setuid (4) and/or setgid (2) — i.e. any leading digit 2-7 (3/5/7 combine
-# them with the sticky bit). Matched per-token so numbers embedded in path
-# arguments (e.g. /backup/2026/report) never trip it. Symbolic form
-# (u+s / g+s) is matched textually.
-_SETUID_NUMERIC_RE = re.compile(r"[2-7][0-7]{3}")
 _PIPE_TO_SHELL_RE = re.compile(r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python\d?)\b")
 
 
@@ -63,9 +57,12 @@ def score_event(event: dict) -> dict:
     if "/etc/sudoers" in args and _writes(args):
         score = max(score, 0.95)
         reasons.append("write to /etc/sudoers (privilege escalation)")
-    if comm == "chmod" and ("u+s" in args or "g+s" in args or _setuid_numeric(args)):
+    setuid, setgid = sets_special_bits(event)
+    if setuid or (setgid and _setgid_program(event)):
         score = max(score, 0.75)
-        reasons.append("setuid/setgid bit added (privilege escalation)")
+        reasons.append(
+            f"{'setuid' if setuid else 'setgid'} bit added (privilege escalation)"
+        )
     if comm == "setcap" and "cap_" in args:
         score = max(score, 0.75)
         reasons.append("privilege-escalation: file capabilities granted (setcap)")
@@ -169,8 +166,96 @@ def _writes(args: str) -> bool:
     return ">>" in args or ">" in args or "tee " in args
 
 
-def _setuid_numeric(args: str) -> bool:
-    return any(_SETUID_NUMERIC_RE.fullmatch(token) for token in args.split())
+_LONGEST_MODE = 64
+_MODE_CHARACTERS = r"[-+=,ugoarwxXst0-7]*"
+_CLAUSE_RE = re.compile(r"([ugoa]*)((?:[-+=](?:[rwxXst]*|[ugo]|[0-7]+))+)")
+_OPERATION_RE = re.compile(r"([-+=])([rwxXst]*|[ugo]|[0-7]+)(?=[-+=]|$)")
+# Where a setgid file is a program that runs with its group's rights, rather
+# than a directory shared with one.
+_PROGRAM_DIRS = {"bin", "sbin", "lib", "lib64", "libexec", "games"}
+_USER_PATHS = ("/home/", "/root/", *WORLD_WRITABLE_PREFIXES)
+
+
+def sets_special_bits(event: dict) -> tuple[bool, bool]:
+    """(setuid, setgid) as a chmod or install command could be requesting.
+
+    Every word that might be a mode is taken as one, wherever it stands. Working
+    out which word the program itself would use means copying all its option
+    rules, and each one missed is a way past. The price is an alert for a file
+    that is itself named like a setuid mode.
+    """
+    comm = (event.get("comm") or "").lower()
+    if comm not in ("chmod", "install"):
+        return False, False
+    uid = gid = False
+    for word in (str(a) for a in (event.get("args") or [])[1:]):
+        if comm == "chmod" and word.startswith("--ref"):
+            uid = True  # copies a mode we cannot see
+        candidates = [word]
+        if word.startswith("--"):
+            # A long option's value, unless the word is itself a mode ("--x,u+s").
+            if not re.fullmatch(_MODE_CHARACTERS, word):
+                candidates = [word.partition("=")[2]]
+        elif comm == "install" and word.startswith("-"):
+            # "-Dm4755": the first "m" in a bundle takes all that follows it.
+            candidates.append(word.partition("m")[2])
+        for candidate in candidates:
+            if not candidate or "/" in candidate:
+                continue
+            if len(candidate) > _LONGEST_MODE:
+                # No real mode is this long, but chmod accepts a padded one. Made
+                # only of what modes are made of, it is no file name either.
+                uid = uid or bool(re.fullmatch(_MODE_CHARACTERS, candidate))
+                continue
+            sets_uid, sets_gid = _special_bits(candidate)
+            uid, gid = uid or sets_uid, gid or sets_gid
+    return uid, gid
+
+
+def _special_bits(mode: str) -> tuple[bool, bool]:
+    if re.fullmatch(r"[=+]?[0-7]+", mode):
+        bits = int(mode.lstrip("=+"), 8)
+        return bool(bits & 0o4000), bool(bits & 0o2000)
+    uid = gid = False
+    for clause in mode.split(","):
+        parsed = _CLAUSE_RE.fullmatch(clause)
+        if parsed is None:
+            # Not understood. Assume the worst of anything that adds an "s".
+            added = re.split(r"[+=]", clause)[1:]
+            unclear = bool(re.match(r"[ugoa]*[-+=]", clause)) and any(
+                "s" in part.split("-")[0] for part in added
+            )
+            uid, gid = uid or unclear, gid or unclear
+            continue
+        who, operations = parsed.groups()
+        for sign, what in _OPERATION_RE.findall(operations):
+            if sign == "-":
+                continue
+            if what.isdigit():
+                uid, gid = (
+                    uid or bool(int(what, 8) & 0o4000),
+                    gid or bool(int(what, 8) & 0o2000),
+                )
+            elif "s" in what:
+                uid = uid or not who or "u" in who or "a" in who
+                gid = gid or not who or "g" in who or "a" in who
+    return uid, gid
+
+
+def _setgid_program(event: dict) -> bool:
+    """Whether a setgid bit went on a program. A setgid directory is how packages
+    share logs and settings with a group, and argv cannot tell the two apart
+    except by where they are."""
+    argv = [str(a) for a in event.get("args") or []]
+    if (event.get("comm") or "").lower() == "install":
+        # Only when it comes first, where it cannot be some option's value.
+        return len(argv) < 2 or not re.fullmatch(
+            r"-[vCDp]*d[vCDp]*|--directory", argv[1]
+        )
+    return any(
+        a.startswith(_USER_PATHS) or _PROGRAM_DIRS & set(a.split("/")[:-1])
+        for a in argv[1:]
+    )
 
 
 def _exec_numeric(args: str) -> bool:
