@@ -93,6 +93,21 @@ def test_padding_cannot_hide_the_end_of_a_command():
     assert launch.argv[-1] == "[arguments truncated]"
 
 
+def test_a_process_cannot_rewrite_what_the_kernel_saw():
+    seen = ["curl", *["-v"] * 14, "-T"]
+    tap = Pairing(Host(argv=["curl", *["harmless"] * 20]))
+    launch = _feed(tap, *_enter(9, "/usr/bin/curl", *seen), _return(9, 0, "curl"))
+    assert launch.argv == [*seen, "[arguments truncated]"]
+
+
+def test_length_is_measured_in_bytes():
+    padding = "é" * 600  # 1200 bytes
+    launch = _feed(
+        Pairing(Host()), *_enter(9, "/bin/sh", "sh", padding), _return(9, 0, "sh")
+    )
+    assert launch.argv[-1] == "[arguments truncated]"
+
+
 def test_processes_outside_our_namespace_are_skipped():
     assert (
         _feed(Pairing(Host()), *_enter(9, "/x", "x"), _return(9, 0, "x", pid=0)) is None

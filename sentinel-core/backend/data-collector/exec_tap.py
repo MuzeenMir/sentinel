@@ -26,7 +26,9 @@ from typing import Iterator
 OUT_PATH = os.environ.get("AUDIT_LOG_PATH", "/host/audit/audit.log")
 MAX_LOG_BYTES = int(os.environ.get("EXEC_TAP_MAX_LOG_BYTES", str(64 * 1024 * 1024)))
 _SEP = "\x1f"
-_JOIN_MAX_ARGS, _JOIN_MAX_LENGTH = 16, 1000  # what bpftrace's join() keeps
+_JOIN_MAX_ARGS, _JOIN_MAX_BYTES = 16, 1000  # what bpftrace's join() keeps
+_MAX_CMDLINE = 65_536  # so that one command cannot flush the log
+_CUT = "[arguments truncated]"
 _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 
 # Strings from the process come last in each message, and bpftrace emits every
@@ -90,14 +92,28 @@ class Proc:
     def argv(self, pid: int) -> list[str]:
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                raw = f.read()
+                raw = f.read(_MAX_CMDLINE)
         except OSError:
             return []
-        return [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0")[:-1]]
+        argv = [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0")]
+        # A complete command line ends with the separator.
+        return argv[:-1] if raw.endswith(b"\0") else [*argv, _CUT]
+
+
+def _size(argument: str) -> int:
+    return len(argument.encode("utf-8", "surrogateescape"))
+
+
+def _extends(full: list[str], seen: list[str]) -> bool:
+    """Whether ``full`` could be the whole of which ``seen`` is the start."""
+    return len(full) >= len(seen) and all(
+        whole == part or (_size(part) >= _JOIN_MAX_BYTES and whole.startswith(part))
+        for whole, part in zip(full, seen)
+    )
 
 
 def _may_be_cut(argv: list[str]) -> bool:
-    return len(argv) >= _JOIN_MAX_ARGS or any(len(a) >= _JOIN_MAX_LENGTH for a in argv)
+    return len(argv) >= _JOIN_MAX_ARGS or any(_size(a) >= _JOIN_MAX_BYTES for a in argv)
 
 
 class Pairing:
@@ -136,9 +152,11 @@ class Pairing:
         if argv and not _may_be_cut(argv):
             return argv
         full = self._proc.argv(pid)
-        if full and (not argv or full[0] == argv[0]):
+        # A process can rewrite its own copy, so it may only add to what the
+        # kernel saw at launch, never replace it.
+        if full and _extends(full, argv):
             return full
-        return [*argv, "[arguments truncated]"] if argv else []
+        return [*argv, _CUT] if argv else []
 
     def _returned(self, data: str) -> Launch | None:
         fields = data.split(" ", 7)
