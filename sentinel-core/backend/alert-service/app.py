@@ -704,7 +704,7 @@ def list_integrations():
 
 
 @app.route("/api/v1/integrations", methods=["POST"])
-@require_auth
+@require_role("admin")
 @require_tenant
 def create_integration():
     """Register a new SIEM/SOAR integration."""
@@ -737,7 +737,7 @@ def create_integration():
 
 
 @app.route("/api/v1/integrations/test", methods=["POST"])
-@require_auth
+@require_role("admin")
 def test_integration():
     """Send a test event to all registered integrations."""
     test_event = {

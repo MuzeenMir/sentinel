@@ -28,7 +28,7 @@ from inference.prediction_service import PredictionService
 from learning.retraining_pipeline import RetrainingPipeline
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from auth_middleware import require_auth  # noqa: E402
+from auth_middleware import require_auth, require_role  # noqa: E402
 from tenant_middleware import require_tenant, get_tenant_id  # noqa: E402
 from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, THREATS_DETECTED  # noqa: E402
@@ -186,7 +186,7 @@ def detect_threat():
 
     except Exception as e:
         logger.error(f"Detection error: {e}")
-        return jsonify({"error": "Detection failed", "details": str(e)}), 500
+        return jsonify({"error": "Detection failed"}), 500
 
 
 @app.route("/api/v1/detect/batch", methods=["POST"])
@@ -231,7 +231,7 @@ def detect_batch():
 
     except Exception as e:
         logger.error(f"Batch detection error: {e}")
-        return jsonify({"error": "Batch detection failed", "details": str(e)}), 500
+        return jsonify({"error": "Batch detection failed"}), 500
 
 
 @app.route("/api/v1/features/extract", methods=["POST"])
@@ -269,7 +269,7 @@ def extract_features():
 
     except Exception as e:
         logger.error(f"Feature extraction error: {e}")
-        return jsonify({"error": "Feature extraction failed", "details": str(e)}), 500
+        return jsonify({"error": "Feature extraction failed"}), 500
 
 
 @app.route("/api/v1/models/status", methods=["GET"])
@@ -303,7 +303,7 @@ def get_model_status():
 
 
 @app.route("/api/v1/models/reload", methods=["POST"])
-@require_auth
+@require_role("admin")
 @require_tenant
 def reload_models():
     """Reload all models from disk."""
@@ -317,7 +317,7 @@ def reload_models():
 
     except Exception as e:
         logger.error(f"Model reload error: {e}")
-        return jsonify({"error": "Model reload failed", "details": str(e)}), 500
+        return jsonify({"error": "Model reload failed"}), 500
 
 
 @app.route("/api/v1/statistics", methods=["GET"])
@@ -422,7 +422,7 @@ def submit_feedback():
 
 
 @app.route("/api/v1/models/retrain", methods=["POST"])
-@require_auth
+@require_role("admin")
 @require_tenant
 def trigger_retrain():
     """
@@ -481,7 +481,7 @@ def trigger_retrain():
 
     except Exception as e:
         logger.error(f"Retrain error: {e}")
-        return jsonify({"error": "Retraining failed", "details": str(e)}), 500
+        return jsonify({"error": "Retraining failed"}), 500
 
 
 def log_detection(result: Dict[str, Any]):

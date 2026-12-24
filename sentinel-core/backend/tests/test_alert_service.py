@@ -80,9 +80,10 @@ def _noop_auth(fn):
 
 
 def _noop_role(*_roles):
-    """Pass-through replacement for require_role."""
+    """Pass-through replacement for require_role that notes the roles."""
 
     def decorator(fn):
+        fn.allowed_roles = _roles
         return fn
 
     return decorator
@@ -743,3 +744,8 @@ class TestAlertEngineUnit:
             )
             alert = engine.get_alert(aid)
         assert alert["tags"] == ["ssh", "external"]
+
+
+@pytest.mark.parametrize("view", ["create_integration", "test_integration"])
+def test_only_admins_send_alerts_to_new_places(view):
+    assert getattr(alert_app, view).allowed_roles == ("admin",)

@@ -295,7 +295,7 @@ def auth_verify(request: Request) -> JSONResponse:
     methods=["GET", "POST", "PUT", "DELETE"],
 )
 @limiter.limit("300/minute", key_func=get_remote_address)
-async def auth_proxy(path: str, request: Request) -> JSONResponse:
+async def auth_proxy(path: str, request: Request) -> Response:
     """Proxy authentication requests to auth service."""
     if path.startswith("/") or not core._AUTH_PATH_RE.fullmatch(path):
         return JSONResponse({"error": "Invalid path"}, status_code=400)
@@ -310,17 +310,22 @@ async def auth_proxy(path: str, request: Request) -> JSONResponse:
         if request.method == "GET":
             params = dict(request.query_params)
             params.pop("token", None)
-            response = requests.get(auth_url, params=params, headers=headers)
+            response = requests.get(
+                auth_url, params=params, headers=headers, timeout=30
+            )
         elif request.method == "POST":
+            # The body is optional: logging out has none.
             response = requests.post(
-                auth_url, json=await request.json(), headers=headers
+                auth_url, json=await _json_body(request), headers=headers, timeout=30
             )
         elif request.method == "PUT":
             response = requests.put(
-                auth_url, json=await request.json(), headers=headers
+                auth_url, json=await _json_body(request), headers=headers, timeout=30
             )
         else:
-            response = requests.delete(auth_url, headers=headers)
+            response = requests.delete(auth_url, headers=headers, timeout=30)
+        if not response.content:
+            return Response(status_code=response.status_code)
         return JSONResponse(response.json(), status_code=response.status_code)
     except requests.exceptions.RequestException:
         return JSONResponse({"error": "Auth service unavailable"}, status_code=503)
@@ -934,14 +939,16 @@ async def tenant_delete(tenant_pk: int, request: Request) -> Response:
 
 @asgi.api_route("/api/v1/integrations", methods=["GET", "POST"])
 async def integrations(request: Request) -> Response:
-    return await _auth_proxy(
+    # Adding one sends every later alert to the address it names.
+    proxy = _auth_proxy if request.method == "GET" else _role_proxy
+    return await proxy(
         request, core.CONFIG["ALERT_SERVICE_URL"], "/api/v1/integrations"
     )
 
 
 @asgi.post("/api/v1/integrations/test")
 async def integrations_test(request: Request) -> Response:
-    return await _auth_proxy(
+    return await _role_proxy(
         request,
         core.CONFIG["ALERT_SERVICE_URL"],
         "/api/v1/integrations/test",
