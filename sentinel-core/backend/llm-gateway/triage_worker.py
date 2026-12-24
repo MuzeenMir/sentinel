@@ -86,6 +86,7 @@ _UNOFFERED_SQL = (
     + " AND a.created_at > CURRENT_TIMESTAMP - make_interval(secs => %s)"
     + " ORDER BY (a.severity <> 'critical'), a.id DESC LIMIT 200"
 )
+_OFFER_SECONDS = 20.0
 _OFFER_SQL = """
     INSERT INTO node_alert_triage (alert_id, status, attempts, proposal, provider, model)
     VALUES (%s, 'pending', 0, %s::jsonb, %s, %s)
@@ -319,7 +320,9 @@ class TriageWorker:
         it takes, so neither may decide whether an admin gets to act.
         """
         offered, failed = 0, []
-        while alerts := self._unoffered(conn, failed):
+        deadline = time.monotonic() + _OFFER_SECONDS  # the rest next cycle
+        while time.monotonic() < deadline and (alerts := self._unoffered(conn, failed)):
+            self._heartbeat()
             for alert in alerts:
                 if self._offer_one(conn, ctx, alert):
                     offered += 1

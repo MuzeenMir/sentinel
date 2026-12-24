@@ -16,6 +16,7 @@ the same way. The authenticated api-gateway proxy remains the access boundary.
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 PENDING_COLS = (
@@ -46,6 +47,10 @@ _SELECT_SQL = (
     "FROM node_alert_triage t "
     "JOIN node_alerts a ON a.id = t.alert_id "
     "WHERE t.proposal IS NOT NULL "
+    # Carried out already. The action is under Containment, and approving the
+    # proposal again would only be refused.
+    "AND NOT EXISTS (SELECT 1 FROM enforcement_actions e "
+    "WHERE e.policy_id = t.proposal->>'proposal_id') "
     "AND COALESCE((t.proposal->>'approve_by')::numeric, "
     "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
     " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) "
@@ -71,6 +76,12 @@ def _load_json(value: Any) -> Any:
 def list_pending_proposals(conn, limit: int = 50) -> list[dict]:
     limit = max(1, min(int(limit), _PENDING_MAX))
     with conn.cursor() as cur:
+        # enforcement_actions has row-level security. Unset, it hides every row,
+        # and approved proposals would look as if they were still waiting.
+        cur.execute(
+            "SELECT set_config('app.tenant_id', %s, true)",
+            (os.environ.get("DEFAULT_TENANT_ID", "1"),),
+        )
         cur.execute(_SELECT_SQL, (limit,))
         rows = cur.fetchall()
     out: list[dict] = []
