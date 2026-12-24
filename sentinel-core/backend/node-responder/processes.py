@@ -11,7 +11,8 @@ import json
 import os
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Callable
 
 # A process that existed when it was observed cannot have started later. The
 # slack covers the wall clock being corrected in between, which WSL2 does by
@@ -22,6 +23,9 @@ _CLOCK_SLACK_SMALL_PID_SPACE = 2.0
 _LARGE_PID_SPACE = 4_194_304
 _MAX_PROCESSES = 5000
 _MAX_ROUNDS = 50
+_THREAD_TRIES = 20
+# Well inside the time a caller waits for an answer.
+_STOP_TIMEOUT = 5.0
 SOCKET_DIRECTORY = "/run/sentinel"
 # An empty volume mounted into the services that hold what is needed to undo an
 # action. Only root can add a mount, so unlike a name it cannot be claimed.
@@ -78,48 +82,72 @@ class ProcessTable:
         # The name is in parentheses and may itself contain spaces and ")".
         return stat[stat.rindex(")") + 2 :].split()
 
-    def _working_thread(self, pid: int) -> str | None:
-        """The /proc directory of a thread of ``pid`` that has not ended.
-
-        A process whose first thread ended looks like a zombie, with no
-        executable or mounts, for as long as its other threads keep working.
-        """
-        try:
-            threads = os.listdir(os.path.join(self.root, str(pid), "task"))
-        except OSError:
-            return None
-        for thread in threads:
-            directory = os.path.join(str(pid), "task", thread)
-            fields = self._stat(directory)
-            if fields is not None and fields[0] not in "ZX":
-                return directory
-        return None
-
-    def _directory(self, pid: int) -> str:
-        fields = self._stat(str(pid))
-        if fields is not None and fields[0] in "ZX":
-            return self._working_thread(pid) or str(pid)
-        return str(pid)
-
-    def get(self, pid: int) -> Proc | None:
+    def look(self, pid: int) -> Proc | None:
+        """``pid`` as its first thread shows it, which is enough to place it."""
         fields = self._stat(str(pid))
         if fields is None:
             return None
-        state = fields[0]
-        if state in "ZX" and (thread := self._working_thread(pid)):
-            state = (self._stat(thread) or fields)[0]
-        return Proc(pid, int(fields[1]), state, int(fields[19]))
+        return Proc(pid, int(fields[1]), fields[0], int(fields[19]))
+
+    def get(self, pid: int) -> Proc | None:
+        """``pid`` with the state of all its threads."""
+        proc = self.look(pid)
+        return proc and replace(proc, state=self.state(pid))
+
+    def _threads(self, pid: int) -> list[str]:
+        """The /proc directories of the threads of ``pid``."""
+        try:
+            threads = os.listdir(os.path.join(self.root, str(pid), "task"))
+        except OSError:
+            return []
+        return [os.path.join(str(pid), "task", thread) for thread in sorted(threads)]
+
+    def state(self, pid: int) -> str:
+        """Say "T" if every thread is stopped, "Z" if every thread has ended, and
+        otherwise that of a thread which is neither.
+
+        The first thread says little: it may have ended while others work. A
+        list of threads is out of date once read, so it only counts as all of
+        them if nothing changed in the meantime.
+        """
+        for _ in range(_THREAD_TRIES):
+            threads = self._threads(pid)
+            states = [(self._stat(thread) or "?")[0] for thread in threads]
+            live = [state for state in states if state not in "ZX?"]
+            if moving := [state for state in live if state not in "Tt"]:
+                return moving[0]
+            if "?" not in states and self._threads(pid) == threads:
+                return "t" if "t" in live else "T" if live else "Z"
+        return "R"  # something keeps starting them
+
+    def _ask(self, pid: int, read: Callable[[str], str]) -> str | None:
+        """``read`` from the first thread of ``pid`` that can answer.
+
+        One that has ended has no executable, namespaces or mounts. None means
+        that the process has gone, or that its threads changed too fast.
+        """
+        asked = self.look(pid)
+        for _ in range(_THREAD_TRIES):
+            for directory in [str(pid), *self._threads(pid)]:
+                try:
+                    return read(directory)
+                except OSError:
+                    continue
+            now = self.look(pid)
+            if asked is None or now is None or now.ticks != asked.ticks:
+                break
+        return None
+
+    def _link(self, pid: int, *parts: str) -> str:
+        return (
+            self._ask(pid, lambda d: os.readlink(os.path.join(self.root, d, *parts)))
+            or ""
+        )
 
     def all(self) -> dict[int, Proc]:
         pids = (int(name) for name in os.listdir(self.root) if name.isdigit())
-        found = (self.get(pid) for pid in pids)
+        found = (self.look(pid) for pid in pids)
         return {p.pid: p for p in found if p is not None}
-
-    def _link(self, pid: int, *parts: str) -> str:
-        try:
-            return os.readlink(os.path.join(self.root, self._directory(pid), *parts))
-        except OSError:
-            return ""
 
     def executable(self, pid: int) -> str:
         """Path of the running program. An upgrade replaces the file under a
@@ -127,23 +155,42 @@ class ProcessTable:
         return self._link(pid, "exe").removesuffix(" (deleted)")
 
     def runs_as_host_root(self, pid: int) -> bool:
+        """Also true if its namespace cannot be read, to be on the safe side."""
         try:
             is_root = os.stat(os.path.join(self.root, str(pid))).st_uid == 0
         except OSError:
             return False
-        return is_root and self._link(pid, "ns", "pid") == self._link(1, "ns", "pid")
+        return is_root and self._link(pid, "ns", "pid") in (
+            "",
+            self._link(1, "ns", "pid"),
+        )
 
-    def is_sentinel(self, pid: int) -> bool:
-        """Whether this process belongs to a service that undoing depends on."""
-        ours = _shared_mounts(self._read_or_empty("self", "mountinfo"))
-        theirs = _shared_mounts(self._read_or_empty(self._directory(pid), "mountinfo"))
-        return bool(ours & theirs)
+    def is_sentinel(self, pid: int) -> bool | None:
+        """Whether this process belongs to a service that undoing depends on.
+        None if that cannot be told."""
+        theirs = self._ask(pid, lambda d: self._read(d, "mountinfo"))
+        if theirs is None:
+            return None
+        ours = _shared_mounts(self._read("self", "mountinfo"))
+        return bool(ours & _shared_mounts(theirs))
 
-    def _read_or_empty(self, *parts: str) -> str:
+    def tracers(self, pid: int) -> set[int]:
+        """The processes that trace a thread of ``pid``."""
+        found = set()
+        for thread in self._threads(pid):
+            tracer = self._status(thread, "TracerPid")
+            if tracer:  # a thread, whose process is what we know it by
+                found.add(self._status(str(tracer), "Tgid") or tracer)
+        return found
+
+    def _status(self, directory: str, name: str) -> int:
         try:
-            return self._read(*parts)
+            for line in self._read(directory, "status").splitlines():
+                if line.startswith(name + ":"):
+                    return int(line.split()[1])
         except OSError:
-            return ""
+            pass
+        return 0
 
     def started_at(self, proc: Proc) -> float:
         for line in self._read("stat").splitlines():
@@ -210,6 +257,7 @@ class ProcessControl:
         if not freeze_id or freeze_id in held:
             raise Refused("a freeze needs an id that is not in use")
         elsewhere = _identities(held)
+        deadline = time.monotonic() + _STOP_TIMEOUT
 
         frozen: list[list[int]] = []
         was_running = False
@@ -219,13 +267,13 @@ class ProcessControl:
             # appears catches children started while we were working.
             for _ in range(_MAX_ROUNDS):
                 members = [
-                    p
+                    replace(p, state=self.table.state(p.pid))
                     for p in tree(self.table.all(), pid)
                     if (p.pid, p.ticks) not in known
                 ]
                 if not members:
                     break
-                self._check(members, len(known))
+                unclear = self._check(members, len(known))
                 known |= {(p.pid, p.ticks) for p in members}
                 # Leave out what someone already paused: thawing later must not
                 # resume a job they stopped on purpose. What another freeze
@@ -233,8 +281,8 @@ class ProcessControl:
                 ours = [
                     p
                     for p in members
-                    if p.state not in "TtZX"
-                    or (p.state in "Tt" and (p.pid, p.ticks) in elsewhere)
+                    if p.state not in "TZX"
+                    or (p.state == "T" and (p.pid, p.ticks) in elsewhere)
                 ]
                 if ours:
                     # Written down before the first signal, or a crash between
@@ -246,7 +294,12 @@ class ProcessControl:
                 for proc in ours:
                     if self._signal(proc, signal.SIGSTOP):
                         frozen.append([proc.pid, proc.ticks])
-                        was_running |= proc.state not in "Tt"
+                        was_running |= proc.state != "T"
+                self._await_stopped(ours, {pid for pid, _ in frozen}, deadline)
+                for proc in unclear:
+                    # It holds still now, so there is no excuse left.
+                    if not self._identify(proc) and self._alive(proc):
+                        raise Refused(f"pid {proc.pid} cannot be identified")
             else:
                 raise Refused("the process tree keeps growing")
             if not was_running:
@@ -285,7 +338,7 @@ class ProcessControl:
             if (int(pid), int(ticks)) in elsewhere:
                 kept += 1
                 continue
-            proc = self.table.get(int(pid))
+            proc = self.table.look(int(pid))
             if proc is not None and proc.ticks == int(ticks):
                 resumed += self._signal(proc, signal.SIGCONT)
         if recorded:
@@ -311,7 +364,26 @@ class ProcessControl:
             os.fsync(f.fileno())
         os.replace(partial, self.journal)
 
-    def _check(self, members: list[Proc], already: int) -> None:
+    def _await_stopped(
+        self, procs: list[Proc], frozen: set[int], deadline: float
+    ) -> None:
+        """Wait until none of ``procs`` can do anything. A signal only asks."""
+        for proc in procs:
+            while self._alive(proc):
+                state = self.table.state(proc.pid)
+                if state == "T":
+                    break
+                if state == "t":
+                    # It moves again when its tracer says so.
+                    tracers = self.table.tracers(proc.pid)
+                    if tracers and tracers <= frozen:
+                        break
+                if time.monotonic() > deadline:
+                    raise Refused(f"pid {proc.pid} did not stop")
+                time.sleep(0.002)
+
+    def _check(self, members: list[Proc], already: int) -> list[Proc]:
+        """Refuse what must not be frozen. Returns what could not be told yet."""
         if len(members) + already > _MAX_PROCESSES:
             raise Refused("the process tree is too large")
         ours = self._own_ancestry()
@@ -320,15 +392,17 @@ class ProcessControl:
                 raise Refused("the kernel and init cannot be frozen")
             if proc.pid in ours:
                 raise Refused("this would freeze Sentinel itself")
-            executable = self.table.executable(proc.pid)
-            if not executable and self._alive(proc):
-                raise Refused(f"pid {proc.pid} cannot be identified")
-            if executable in _PROTECTED and self.table.runs_as_host_root(proc.pid):
-                raise Refused(
-                    f"this would freeze {executable}, which the host depends on"
-                )
-            if self.table.is_sentinel(proc.pid):
-                raise Refused("this would freeze Sentinel itself")
+        return [proc for proc in members if not self._identify(proc)]
+
+    def _identify(self, proc: Proc) -> bool:
+        """False if it cannot be told what this is."""
+        executable = self.table.executable(proc.pid)
+        if executable in _PROTECTED and self.table.runs_as_host_root(proc.pid):
+            raise Refused(f"this would freeze {executable}, which the host depends on")
+        sentinel = self.table.is_sentinel(proc.pid)
+        if sentinel:
+            raise Refused("this would freeze Sentinel itself")
+        return bool(executable) and sentinel is not None
 
     def _alive(self, proc: Proc) -> bool:
         current = self.table.get(proc.pid)
@@ -343,7 +417,7 @@ class ProcessControl:
         pid = os.getpid()
         while pid > 0 and pid not in out:
             out.add(pid)
-            proc = self.table.get(pid)
+            proc = self.table.look(pid)
             pid = proc.ppid if proc else 0
         return out
 
@@ -355,7 +429,7 @@ class ProcessControl:
             return False
         try:
             # The descriptor pins the process, so this check cannot go stale.
-            current = self.table.get(proc.pid)
+            current = self.table.look(proc.pid)
             if current is None or current.ticks != proc.ticks:
                 return False
             signal.pidfd_send_signal(handle, number)

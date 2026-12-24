@@ -124,6 +124,115 @@ def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_pa
     _wait(lambda: ticks.stat().st_size > size)
 
 
+# As above, but each thread lives a moment and hands over to a new one, so any
+# list of them is out of date by the time it is read.
+_RELAY = """
+import ctypes, sys, threading
+def work():
+    with open(sys.argv[1], "a") as f:
+        f.write("x")
+    threading.Thread(target=work).start()
+for _ in range(4):
+    threading.Thread(target=work).start()
+ctypes.CDLL(None).pthread_exit(None)
+"""
+
+
+def test_a_process_whose_threads_keep_changing_can_be_frozen(spawn, control, tmp_path):
+    ticks = tmp_path / "ticks"
+    proc = spawn(f"exec {sys.executable} -c '{_RELAY}' {ticks}")
+    _wait(lambda: ticks.exists() and ticks.stat().st_size > 50)
+    for attempt in range(20):
+        frozen = control.freeze(proc.pid, time.time(), f"a{attempt}")
+        size = ticks.stat().st_size
+        time.sleep(0.03)
+        assert ticks.stat().st_size == size, "a frozen process kept working"
+        control.thaw(**frozen)
+        _wait(lambda: ticks.stat().st_size > size)
+
+
+@pytest.mark.parametrize(
+    "states, state",
+    [("TT", "T"), ("TS", "S"), ("ST", "S"), ("Tt", "t"), ("ZT", "T"), ("ZZ", "Z"),
+     ("ZR", "R"), ("tD", "D")],
+)  # fmt: skip
+def test_the_state_of_a_process_is_that_of_all_its_threads(tmp_path, states, state):
+    """Only when every thread is stopped has someone paused the process."""
+    for n, letter in enumerate(states):
+        task = tmp_path / "7" / "task" / str(n)
+        task.mkdir(parents=True)
+        (task / "stat").write_text(f"{n} (a) b) {letter} 1 " + "0 " * 17 + "99 0")
+    (tmp_path / "7" / "stat").write_text("7 (a) b) Z 1 " + "0 " * 17 + "99 0")
+    assert processes.ProcessTable(str(tmp_path)).get(7).state == state
+
+
+def test_success_is_not_reported_until_everything_has_stopped(
+    spawn, control, monkeypatch
+):
+    proc = spawn("sleep 60")
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.2)
+    monkeypatch.setattr(control.table, "state", lambda pid: "D")
+    with pytest.raises(processes.Refused, match="did not stop"):
+        control.freeze(proc.pid, time.time(), "a1")
+    _wait(lambda: processes.ProcessTable().get(proc.pid).state == "S")
+
+
+# Traces its child, which is then only ever stopped on the tracer's behalf.
+_TRACER = """
+import ctypes, os, signal, time
+child = os.fork()
+if child == 0:
+    ctypes.CDLL(None).ptrace(0, 0, None, None)
+    os.kill(os.getpid(), signal.SIGSTOP)
+    time.sleep(60)
+os.waitpid(child, 0)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def traced(spawn, control):
+    tracer = spawn(f"exec {sys.executable} -c '{_TRACER}'").pid
+    _wait(lambda: len(processes.tree(control.table.all(), tracer)) == 2)
+    child = processes.tree(control.table.all(), tracer)[1].pid
+    _wait(lambda: control.table.get(child).state == "t")
+    return tracer, child
+
+
+def test_a_traced_process_is_frozen_together_with_its_tracer(traced, control):
+    tracer, child = traced
+    frozen = control.freeze(tracer, time.time(), "a1")
+    assert {pid for pid, _ in frozen["processes"]} == {tracer, child}
+
+
+def test_a_process_traced_from_outside_cannot_be_promised_to_stay_frozen(
+    traced, control, monkeypatch
+):
+    _, child = traced
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.2)
+    with pytest.raises(processes.Refused, match="did not stop"):
+        control.freeze(child, time.time(), "a1")
+
+
+def test_what_cannot_be_identified_while_it_runs_is_identified_once_stopped(
+    spawn, control, monkeypatch
+):
+    """And let go again if it is something that must not be frozen."""
+    proc = spawn("sleep 60")
+    seen = []
+
+    def executable(pid):
+        seen.append(control.table.get(pid).state)
+        return "/usr/bin/dockerd" if seen[-1] == "T" else ""
+
+    monkeypatch.setattr(control.table, "executable", executable)
+    monkeypatch.setattr(control.table, "runs_as_host_root", lambda pid: True)
+    with pytest.raises(processes.Refused, match="dockerd"):
+        control.freeze(proc.pid, time.time(), "a1")
+    assert seen[0] != "T" and seen[-1] == "T"
+    _wait(lambda: control.table.get(proc.pid).state == "S")
+
+
 def test_a_reused_pid_is_not_frozen(spawn, control):
     proc = spawn("sleep 60")
     with pytest.raises(processes.Refused, match="reused"):
@@ -174,6 +283,7 @@ def test_what_cannot_be_identified_is_not_frozen(spawn, control, monkeypatch):
     monkeypatch.setattr(control.table, "executable", lambda pid: "")
     with pytest.raises(processes.Refused, match="identified"):
         control.freeze(proc.pid, time.time(), "a1")
+    _wait(lambda: control.table.get(proc.pid).state == "S")
 
 
 def test_services_that_undo_our_work_are_recognised():

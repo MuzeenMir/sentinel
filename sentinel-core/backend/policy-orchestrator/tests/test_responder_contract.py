@@ -1,0 +1,145 @@
+"""The adapter and the node responder must agree on every operation.
+
+Both are the real thing here, talking over a real socket and freezing a real
+process. Only the last step into the kernel's firewall is replaced.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(
+    0, os.path.join(os.path.dirname(__file__), "..", "..", "node-responder")
+)
+
+import firewall
+import processes
+import responder
+from _lib import responder_wire
+from containment import Containment, ContainmentError
+from vendors.host_responder import HostResponderAdapter
+from vendors.vendor_factory import VendorFactory
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    scripts = []
+
+    def nft(script, *arguments):
+        if script:
+            scripts.append(script.strip())
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setattr(firewall, "host_addresses", dict)
+    monkeypatch.setenv(responder_wire.KEY_ENV, "k" * 40)
+    monkeypatch.setenv(responder_wire.SOCKET_ENV, str(tmp_path / "r.sock"))
+    control = processes.ProcessControl(journal=str(tmp_path / "frozen.json"))
+    service = responder.Responder(control, firewall.Firewall(nft))
+    server = responder.make_server(str(tmp_path / "r.sock"), b"k" * 40, service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield SimpleNamespace(scripts=scripts, control=control, service=service)
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def victim():
+    proc = subprocess.Popen(["sleep", "60"])
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+class Store:
+    """The undo record as the database would return it."""
+
+    rules = None
+
+    def create_pending_record(self, *, rules, **_fields):
+        self.rules = rules
+        return "enf_1"
+
+    def activate(self, action_id, *, rules, **_fields):
+        self.rules = rules
+        return True
+
+    def discard(self, action_id, *, tenant_id):
+        self.rules = None
+
+    def mark_revert_failed(self, action_id, *, reason, tenant_id=None):
+        pass
+
+
+def _freeze(store, pid):
+    return Containment(store, VendorFactory(), lambda *a, **k: None).apply(
+        rules=[{"kind": "process", "pid": pid, "seen_at": time.time(), "name": "x"}],
+        vendor_name="host", reference="r", ttl_seconds=60, approver="mir",
+        tenant_id=1, detail={},
+    )  # fmt: skip
+
+
+def _state(node, pid):
+    time.sleep(0.05)
+    return node.control.table.get(pid).state
+
+
+def test_a_freeze_and_its_undo(node, victim):
+    store = Store()
+    _freeze(store, victim.pid)
+    assert _state(node, victim.pid) == "T"
+    undone = HostResponderAdapter().remove_rules(store.rules)
+    assert undone["success"], undone
+    assert _state(node, victim.pid) == "S"
+
+
+def test_a_freeze_whose_answer_never_came_is_undone_from_the_record(
+    node, victim, monkeypatch
+):
+    real = responder_wire.call
+
+    def lose_every_answer(operation, **arguments):
+        if operation == "freeze":
+            real(operation, **arguments)
+        raise responder_wire.ResponderError("no answer")
+
+    store = Store()
+    monkeypatch.setattr(responder_wire, "call", lose_every_answer)
+    with pytest.raises(ContainmentError):
+        _freeze(store, victim.pid)
+    assert _state(node, victim.pid) == "T"
+    assert "frozen" not in store.rules[0]
+
+    monkeypatch.setattr(responder_wire, "call", real)  # what the reaper does
+    undone = HostResponderAdapter().remove_rules(store.rules)
+    assert undone["success"], undone
+    assert _state(node, victim.pid) == "S"
+
+
+@pytest.mark.parametrize(
+    "action, set_", [("DENY", "blocked"), ("RATE_LIMIT", "limited")]
+)
+@pytest.mark.parametrize(
+    "address, prefix, family", [("203.0.113.5", "/32", 4), ("2001:db8::1", "/128", 6)]
+)
+def test_an_address_rule_and_its_undo(node, action, set_, address, prefix, family):
+    adapter = HostResponderAdapter()
+    rules = [{"action": action, "source_ip": address, "source_cidr": prefix}]
+    element = f"element inet sentinel {set_}{family} {{ {address}{prefix} }}"
+
+    applied = adapter.apply_rules(rules)
+    assert applied["success"], applied
+    assert node.scripts == [f"add {element}"]
+    undone = adapter.remove_rules(applied["rules"])
+    assert undone["success"], undone
+    assert node.scripts[1:] == [f"add {element}\ndelete {element}"]
+
+
+def test_the_adapter_uses_every_operation_there_is(node):
+    used = {"status", "freeze", "thaw", "block", "unblock", "limit", "unlimit"}
+    assert set(node.service.operations) == used
+    assert HostResponderAdapter().get_status()["available"]
