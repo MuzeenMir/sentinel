@@ -191,40 +191,13 @@ fi
 header "2 / 6  Setting up .env"
 
 ENV_FILE="$SCRIPT_DIR/.env"
-ENV_EXAMPLE="$SCRIPT_DIR/.env.example"
 
-gen_secret() {
-  # 64 hex characters — uses openssl if available, else /dev/urandom
-  if command -v openssl &>/dev/null; then
-    openssl rand -hex 32
-  else
-    tr -dc 'a-f0-9' </dev/urandom | head -c 64
-  fi
-}
-
-gen_password() {
-  # 24 alphanumeric characters
-  if command -v openssl &>/dev/null; then
-    openssl rand -base64 18 | tr -dc 'a-zA-Z0-9' | head -c 24
-  else
-    tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 24
-  fi
-}
-
-if [[ ! -f "$ENV_FILE" ]]; then
-  info "Creating .env from .env.example with generated secrets..."
-  cp "$ENV_EXAMPLE" "$ENV_FILE"
-
-  # Replace placeholder secrets with real random values
-  sed -i "s|change-this-to-a-random-64-char-string|$(gen_secret)|g" "$ENV_FILE"
-  sed -i "s|change-this-db-password|$(gen_password)|g"              "$ENV_FILE"
-  sed -i "s|change-this-grafana-password|$(gen_password)|g"         "$ENV_FILE"
-  sed -i "s|generate-a-long-random-token|$(gen_secret)|g"           "$ENV_FILE"
-
-  success ".env created with randomised secrets"
-  warn "Review $ENV_FILE and update ADMIN_PASSWORD, ADMIN_EMAIL, and SMTP settings."
+if "$SCRIPT_DIR/scripts/generate_env.sh" "$SCRIPT_DIR"; then
+  success ".env is ready"
+  info "The admin password is ADMIN_PASSWORD in $ENV_FILE. Set ADMIN_EMAIL and SMTP there too."
 else
-  success ".env already exists — skipping (delete it and re-run to regenerate)"
+  error "Fix $ENV_FILE, or delete it and run this again."
+  exit 1
 fi
 
 # =============================================================================
