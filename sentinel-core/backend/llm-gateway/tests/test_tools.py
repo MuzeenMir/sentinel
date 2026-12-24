@@ -49,12 +49,11 @@ def _registry(session, **cfg):
     return ToolRegistry(config=config, session=session, service_token="tok-123")
 
 
-def test_definitions_expose_five_tools_with_schemas():
+def test_definitions_expose_the_tools_with_schemas():
     reg = _registry(FakeSession())
     defs = reg.definitions()
     names = {d["name"] for d in defs}
     assert names == {
-        "get_threat_score",
         "get_audit_events",
         "get_enforcement_state",
         "get_node_alerts",
@@ -63,31 +62,6 @@ def test_definitions_expose_five_tools_with_schemas():
     for d in defs:
         assert d["input_schema"]["type"] == "object"
         assert d["description"]
-
-
-def test_get_threat_score_calls_ai_engine_and_returns_record_ids():
-    session = FakeSession(get_data={"id": "score-1", "entity_id": "h1", "score": 0.9})
-    reg = _registry(session)
-
-    out = reg.execute("get_threat_score", {"entity_id": "h1"})
-
-    assert out["ok"] is True
-    assert out["result"]["score"] == 0.9
-    assert "score:score-1" in out["record_ids"]
-    method, url, headers, _ = session.calls[0]
-    assert method == "GET"
-    assert "ai-engine:5003" in url and "h1" in url
-    assert headers.get("X-Internal-Service-Token") == "tok-123"
-
-
-def test_get_audit_events_returns_event_ids():
-    session = FakeSession(get_data={"events": [{"id": "evt-1"}, {"id": "evt-2"}]})
-    reg = _registry(session)
-
-    out = reg.execute("get_audit_events", {"entity_id": "h1", "window": "24h"})
-
-    assert out["ok"] is True
-    assert out["record_ids"] == ["audit:evt-1", "audit:evt-2"]
 
 
 def test_get_enforcement_state_calls_policy_orchestrator():
@@ -126,7 +100,7 @@ def test_propose_action_makes_no_http_call_and_is_not_executed(monkeypatch):
 
 def test_http_failure_is_fail_soft():
     reg = _registry(FakeSession(fail=True))
-    out = reg.execute("get_threat_score", {"entity_id": "h1"})
+    out = reg.execute("get_enforcement_state", {"entity_id": "h1"})
     assert out["ok"] is False
     assert out["record_ids"] == []
     assert "error" in out
@@ -139,15 +113,6 @@ def test_unknown_tool_raises():
 
 
 # --- anti-SSRF / path-injection: entity_id is attacker/LLM-controlled --------
-
-
-def test_threat_score_rejects_path_injection_without_network():
-    session = FakeSession(get_data={"id": "x"})
-    reg = _registry(session)
-    out = reg.execute("get_threat_score", {"entity_id": "../../admin/keys"})
-    assert out["ok"] is False  # fail-soft, model gets an error
-    assert session.calls == []  # crucially: NEVER reached the network
-    assert "entity_id" in out["error"]
 
 
 def test_enforcement_state_rejects_path_injection_without_network():
@@ -169,7 +134,7 @@ def test_audit_events_rejects_injection_without_network():
 def test_valid_entity_id_with_safe_punctuation_allowed():
     session = FakeSession(get_data={"id": "s1", "score": 0.5})
     reg = _registry(session)
-    out = reg.execute("get_threat_score", {"entity_id": "host-1.local_2"})
+    out = reg.execute("get_enforcement_state", {"entity_id": "host-1.local_2"})
     assert out["ok"] is True
     assert session.calls and "host-1.local_2" in session.calls[0][1]
 
@@ -244,7 +209,7 @@ def _node_db(rows, sink, raise_exc=None):
 def _node_registry(rows=None, sink=None, raise_exc=None):
     sink = sink if sink is not None else []
     return ToolRegistry(
-        config={"ai_engine_url": "x", "api_gateway_url": "x", "policy_url": "x"},
+        config={"policy_url": "x"},
         session=FakeSession(),
         service_token="t",
         db_connect=_node_db(rows or [], sink, raise_exc),
@@ -308,3 +273,49 @@ def test_get_node_alerts_fail_soft_on_db_error():
     out = reg.execute("get_node_alerts", {})
     assert out["ok"] is False
     assert out["record_ids"] == []
+
+
+# --- audit events ----------------------------------------------------------
+
+
+def _audit_registry(rows=(), tenant_id=7):
+    sink = []
+    registry = ToolRegistry(
+        config={"policy_url": "x"},
+        session=FakeSession(),
+        service_token="t",
+        db_connect=_node_db(list(rows), sink),
+        tenant_id=tenant_id,
+    )
+    return registry, sink
+
+
+def test_audit_events_come_from_the_audit_log_of_the_callers_tenant():
+    when = datetime(2026, 12, 25, 3, 0)
+    registry, sink = _audit_registry(
+        [(41, when, "policy", "enforcement_applied", None, "alert-9")]
+    )
+
+    out = registry.execute("get_audit_events", {"entity_id": "alert-9", "window": "2d"})
+
+    assert out["ok"] is True
+    assert out["record_ids"] == ["audit:41"]
+    assert out["result"]["events"][0]["timestamp"] == when.isoformat()
+    (scope, scope_args), (query, query_args) = sink
+    assert "app.tenant_id" in scope and scope_args == ("7",)
+    assert "FROM audit_log" in query and "ip_address" not in query
+    assert query_args[:4] == (7, "alert-9", "alert-9", 48)
+
+
+def test_audit_events_need_a_tenant():
+    registry, sink = _audit_registry(tenant_id=None)
+    assert registry.execute("get_audit_events", {"entity_id": "h1"})["ok"] is False
+    assert sink == []
+
+
+@pytest.mark.parametrize("window", ["1 day", "24h; x", "-1h", "9999h", "h"])
+def test_audit_events_refuse_an_unclear_window(window):
+    registry, sink = _audit_registry()
+    out = registry.execute("get_audit_events", {"entity_id": "h1", "window": window})
+    assert out["ok"] is False
+    assert sink == []

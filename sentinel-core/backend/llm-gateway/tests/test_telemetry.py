@@ -5,7 +5,7 @@ from telemetry import span
 
 def test_span_is_noop_safe_and_reentrant():
     with span("copilot.model_call", iteration=1):
-        with span("copilot.tool_call", tool="get_threat_score"):
+        with span("copilot.tool_call", tool="get_enforcement_state"):
             pass  # must not raise even with no OTel exporter configured
 
 

@@ -1,7 +1,6 @@
 Summarize the security incident for entity `{{entity_id}}` for a SOC analyst.
 
 Grounded data available to you:
-- Threat score: {{threat_score}}
 - Recent audit activity: {{audit_excerpt}}
 - Current enforcement state: {{enforcement_state}}
 

@@ -28,14 +28,14 @@ def test_hook_emits_prefixed_events_with_actor():
     auditor = CopilotAuditor(actor="analyst@x", tenant_id="t1", sink=sink)
     hook = auditor.hook()
 
-    hook("tool_call", {"name": "get_threat_score"})
+    hook("tool_call", {"name": "get_enforcement_state"})
 
     assert len(sink.events) == 1
     evt = sink.events[0]
     assert evt["event_type"] == "copilot_tool_call"
     assert evt["actor"] == "analyst@x"
     assert evt["tenant_id"] == "t1"
-    assert evt["metadata"]["name"] == "get_threat_score"
+    assert evt["metadata"]["name"] == "get_enforcement_state"
 
 
 def test_proposal_audit_records_not_executed():
@@ -59,7 +59,7 @@ def test_copilot_run_emits_audit_trail():
         def definitions(self):
             return [
                 {
-                    "name": "get_threat_score",
+                    "name": "get_enforcement_state",
                     "description": "d",
                     "input_schema": {"type": "object"},
                 }
@@ -78,7 +78,7 @@ def test_copilot_run_emits_audit_trail():
                 tool_calls=[
                     {
                         "id": "tc",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],
@@ -115,7 +115,7 @@ def test_copilot_run_audits_every_turn_in_the_ledger():
         def definitions(self):
             return [
                 {
-                    "name": "get_threat_score",
+                    "name": "get_enforcement_state",
                     "description": "d",
                     "input_schema": {"type": "object"},
                 }
@@ -134,7 +134,7 @@ def test_copilot_run_audits_every_turn_in_the_ledger():
                 tool_calls=[
                     {
                         "id": "tc",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],

@@ -11,7 +11,7 @@ from provenance import (
 def _results():
     return [
         {
-            "tool": "get_threat_score",
+            "tool": "get_enforcement_state",
             "ok": True,
             "result": {"score": 0.9},
             "record_ids": ["score:s1"],

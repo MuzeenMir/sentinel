@@ -33,12 +33,10 @@ def test_incident_summary_fills_variables():
     text = render(
         "incident_summary",
         entity_id="host-42",
-        threat_score="0.91",
         audit_excerpt="login from new ASN",
         enforcement_state="none",
     )
     assert "host-42" in text
-    assert "0.91" in text
     assert "login from new ASN" in text
     assert "{{" not in text  # no unrendered placeholders
 
