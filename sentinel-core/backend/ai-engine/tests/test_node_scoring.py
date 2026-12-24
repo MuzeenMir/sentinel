@@ -336,6 +336,7 @@ def test_shared_directories_and_removed_bits_are_not(mode):
 
 def test_file_names_are_not_mistaken_for_modes():
     assert not _alerts("chmod", "644", "notes.txt", "release-s", "my=files", "2026")
+    assert not _alerts("chmod", "644", "a-very-long-file-name-" * 5 + ".txt")
     assert not _alerts("install", "-m", "644", "sm4755.conf", "/etc/app/")
 
 
@@ -352,6 +353,11 @@ def test_file_names_are_not_mistaken_for_modes():
         ("install", "-S", "-d", "-m", "2755", "a", "/srv/tool"),
         ("install", "-m", "2755", "--", "-d", "/srv/tool"),
         ("chmod", "u+" + "s" * 200, "/srv/tool"),
+        ("chmod", "u=" + "s" * 200, "/srv/tool"),
+        ("chmod", "0" * 70 + "4755", "/srv/tool"),
+        ("install", "-m", "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "-Dm" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mode=" + "0" * 70 + "4755", "a", "/srv/tool"),
     ],
 )
 def test_option_tricks_do_not_hide_a_mode(argv):

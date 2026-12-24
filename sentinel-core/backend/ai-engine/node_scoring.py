@@ -191,8 +191,10 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
         if comm == "chmod" and word.startswith("--ref"):
             uid = True  # copies a mode we cannot see
         if len(word) > _LONGEST_MODE:
-            # No real mode is this long, and chmod does accept a padded one.
-            uid = uid or ("/" not in word and "s" in word and "+" in word)
+            # No real mode is this long, but chmod accepts a padded one. Made only
+            # of what modes are made of, it is no file name either.
+            bare = word.removeprefix("--mode=")
+            uid = uid or bool(re.fullmatch(r"[-+=,ugoarwxXstmDbCpv0-7]*", bare))
             continue
         candidates = [word, word.partition("=")[2] if word.startswith("--") else ""]
         if comm == "install":
