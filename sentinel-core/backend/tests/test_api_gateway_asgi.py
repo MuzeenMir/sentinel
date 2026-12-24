@@ -1220,6 +1220,7 @@ def test_copilot_proxy_forwards_verified_identity_and_json(mock_post, asgi_clien
     assert upstream_call.kwargs["headers"] == {
         "X-Internal-Service-Token": "shared-token",
         "X-Actor": "user:42",
+        "X-Role": "security_analyst",
         "X-Tenant-Id": "7",
     }
     assert upstream_call.kwargs["json"] == {"entity_id": "incident-1"}
@@ -1232,7 +1233,14 @@ def test_copilot_proxy_maps_upstream_down_to_503(mock_post, asgi_client):
         if "/auth/verify" in url:
             return _response(
                 200,
-                {"user": {"id": 42, "username": "analyst", "tenant_id": 7}},
+                {
+                    "user": {
+                        "id": 42,
+                        "role": "operator",
+                        "username": "analyst",
+                        "tenant_id": 7,
+                    }
+                },
             )
         raise _requests_lib.exceptions.ConnectionError("down")
 
@@ -1255,7 +1263,14 @@ def test_copilot_proxy_maps_upstream_5xx_to_502(mock_post, asgi_client):
         if "/auth/verify" in url:
             return _response(
                 200,
-                {"user": {"id": 42, "username": "analyst", "tenant_id": 7}},
+                {
+                    "user": {
+                        "id": 42,
+                        "role": "operator",
+                        "username": "analyst",
+                        "tenant_id": 7,
+                    }
+                },
             )
         return _response(500, {"error": "model failure"})
 
@@ -1276,7 +1291,7 @@ def test_copilot_proxy_maps_upstream_5xx_to_502(mock_post, asgi_client):
 def test_copilot_proxy_rejects_unknown_operation(mock_post, asgi_client):
     mock_post.return_value = _response(
         200,
-        {"user": {"id": 42, "username": "analyst", "tenant_id": 7}},
+        {"user": {"id": 42, "role": "operator", "username": "analyst", "tenant_id": 7}},
     )
 
     response = asgi_client.post(

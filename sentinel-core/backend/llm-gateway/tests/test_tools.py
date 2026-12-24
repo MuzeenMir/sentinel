@@ -46,7 +46,9 @@ def _registry(session, **cfg):
         "policy_url": "http://policy-orchestrator:5004",
     }
     config.update(cfg)
-    return ToolRegistry(config=config, session=session, service_token="tok-123")
+    return ToolRegistry(
+        config=config, session=session, service_token="tok-123", may_read_audit=True
+    )
 
 
 def test_definitions_expose_the_tools_with_schemas():
@@ -278,7 +280,7 @@ def test_get_node_alerts_fail_soft_on_db_error():
 # --- audit events ----------------------------------------------------------
 
 
-def _audit_registry(rows=(), tenant_id=7):
+def _audit_registry(rows=(), tenant_id=7, may_read_audit=True):
     sink = []
     registry = ToolRegistry(
         config={"policy_url": "x"},
@@ -286,6 +288,7 @@ def _audit_registry(rows=(), tenant_id=7):
         service_token="t",
         db_connect=_node_db(list(rows), sink),
         tenant_id=tenant_id,
+        may_read_audit=may_read_audit,
     )
     return registry, sink
 
@@ -317,5 +320,12 @@ def test_audit_events_need_a_tenant():
 def test_audit_events_refuse_an_unclear_window(window):
     registry, sink = _audit_registry()
     out = registry.execute("get_audit_events", {"entity_id": "h1", "window": window})
+    assert out["ok"] is False
+    assert sink == []
+
+
+def test_audit_events_are_for_admins():
+    registry, sink = _audit_registry(may_read_audit=False)
+    out = registry.execute("get_audit_events", {"entity_id": "h1"})
     assert out["ok"] is False
     assert sink == []

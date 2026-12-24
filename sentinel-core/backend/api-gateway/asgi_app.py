@@ -1133,7 +1133,13 @@ async def _role_proxy(request: Request, base_url: str, path_suffix: str) -> Resp
 
 async def _copilot_proxy(request: Request, path: str) -> Response:
     """Forward an authenticated copilot request with verified internal identity."""
-    current_user = require_current_user(request)
+    # The copilot quotes the same command lines as the chain pages. Confirming
+    # records a human approval, so it takes the role that may approve.
+    current_user = (
+        require_role(request, "admin")
+        if path == "confirm"
+        else _require_chain_reader(request)
+    )
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -1151,6 +1157,7 @@ async def _copilot_proxy(request: Request, path: str) -> Response:
         headers = {
             "X-Internal-Service-Token": core.get_internal_service_token(),
             "X-Actor": f"user:{user_id}",
+            "X-Role": str(current_user.get("role") or ""),
         }
     except RuntimeError:
         return JSONResponse({"error": "Copilot service unavailable"}, status_code=503)
@@ -1183,7 +1190,7 @@ async def _copilot_proxy_get(request: Request, path: str) -> Response:
     """Forward a read-only copilot GET (the approval queue) with verified
     internal identity. Mirrors _copilot_proxy but never carries a body and only
     honors the GET-allowlisted paths."""
-    current_user = require_current_user(request)
+    current_user = _require_chain_reader(request)
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -1201,6 +1208,7 @@ async def _copilot_proxy_get(request: Request, path: str) -> Response:
         headers = {
             "X-Internal-Service-Token": core.get_internal_service_token(),
             "X-Actor": f"user:{user_id}",
+            "X-Role": str(current_user.get("role") or ""),
         }
     except RuntimeError:
         return JSONResponse({"error": "Copilot service unavailable"}, status_code=503)

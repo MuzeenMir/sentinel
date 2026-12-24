@@ -165,9 +165,12 @@ class ToolRegistry:
         service_token: Optional[str] = None,
         db_connect: Optional[Callable[[], Any]] = None,
         tenant_id: Optional[int] = None,
+        may_read_audit: bool = False,
     ):
         self.config = config or config_from_env()
         self.tenant_id = tenant_id
+        # As on the audit page, only an admin may see who did what.
+        self.may_read_audit = may_read_audit
         # Injectable connection factory for the database read tools. Defaults to
         # the shared _lib.db.connect (lazy import keeps psycopg2 off the import
         # path for tests/HTTP-only callers).
@@ -184,7 +187,11 @@ class ToolRegistry:
         )
 
     def definitions(self) -> list[dict]:
-        return _definitions()
+        return [
+            tool
+            for tool in _definitions()
+            if self.may_read_audit or tool["name"] != "get_audit_events"
+        ]
 
     def _headers(self) -> dict:
         return {SERVICE_TOKEN_HEADER: self.service_token}
@@ -226,6 +233,8 @@ class ToolRegistry:
         window = _WINDOW_RE.fullmatch(str(args.get("window") or "24h"))
         if window is None:
             raise ValueError("window must be a number of hours or days, like 24h or 7d")
+        if not self.may_read_audit:
+            raise PermissionError("only an admin may read the audit log")
         if self.tenant_id is None:
             raise ValueError("no tenant for this request")
         hours = int(window[1]) * (24 if window[2] == "d" else 1)
