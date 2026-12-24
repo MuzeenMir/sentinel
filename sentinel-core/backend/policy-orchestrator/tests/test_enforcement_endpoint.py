@@ -13,7 +13,9 @@ failure mode -- forgery, replay, expiry, no human, wrong role, dead adapter --
 fails CLOSED with nothing enforced.
 """
 
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -32,8 +34,9 @@ class _FakeRedis:
         self.store: dict[str, str] = {}
 
     def set(self, key, value, ex=None, nx=False):
-        if nx and key in self.store:
-            return None
+        if nx:
+            mine = object()  # setdefault, so that threads cannot both win
+            return True if self.store.setdefault(key, mine) is mine else None
         self.store[key] = value
         return True
 
@@ -67,19 +70,21 @@ class _FakeVendorFactory:
 
 class _FakeStore:
     def __init__(self):
+        self.pending: list[dict] = []
         self.created: list[dict] = []
         self.entity_rows: list[dict] = []
         self.queried: list = []
 
-    def create_active_record(self, **kwargs):
-        self.created.append(kwargs)
-        return {
-            "action_id": "enf_test123",
-            "expires_at": kwargs["expires_at"],
-            "policy_id": kwargs["policy_id"],
-            "vendor_name": kwargs["vendor_name"],
-            "rollback_state": "active",
-        }
+    def create_pending_record(self, **kwargs):
+        self.pending.append(kwargs)
+        return "enf_test123"
+
+    def activate(self, action_id, **kwargs):
+        self.created.append({**self.pending[-1], **kwargs})
+        return True
+
+    def discard(self, action_id, *, tenant_id):
+        self.pending.pop()
 
     def get_active_for_entity(self, entity, *, tenant_id=None):
         self.queried.append((entity, tenant_id))
@@ -234,6 +239,64 @@ def test_replay_of_a_used_proposal_is_refused(client, admin_user, signing_env, f
     assert len(fakes.store.created) == 1
 
 
+def test_an_attempt_that_changed_nothing_does_not_use_up_the_proposal(
+    client, admin_user, signing_env, fakes, monkeypatch
+):
+    p = _signed_proposal(entity_id="alert-1", action_type="freeze")
+    rule = {"kind": "process", "pid": 42, "seen_at": 1.0, "name": "x"}
+
+    class Evidence:
+        def alert_process(self, reference):
+            raise RuntimeError("the database is restarting")
+
+    monkeypatch.setattr(app_module, "evidence_store", Evidence())
+    assert _post(client, p).status_code == 500
+
+    monkeypatch.setattr(Evidence, "alert_process", lambda self, reference: rule)
+    working = app_module.audit_log
+
+    def broken(*a, **k):
+        raise RuntimeError("audit log down")
+
+    monkeypatch.setattr(app_module, "audit_log", broken)
+    assert _post(client, p).status_code == 500
+
+    monkeypatch.setattr(app_module, "audit_log", working)
+    assert fakes.vendor.applied == []
+    assert _post(client, p).status_code == 201
+
+
+def test_a_proposal_approved_twice_at_once_acts_once(
+    admin_user, signing_env, fakes, monkeypatch
+):
+    p = _signed_proposal()
+    together = threading.Barrier(8)
+    real = app_module._rules_from_proposal
+
+    def resolved(proposal):
+        rules = real(proposal)
+        together.wait(5)  # every request is past the checks before any acts
+        return rules
+
+    monkeypatch.setattr(app_module, "_rules_from_proposal", resolved)
+    with ThreadPoolExecutor(8) as pool:
+        replies = pool.map(
+            lambda _: _post(app_module.app.test_client(), p).status_code, range(8)
+        )
+        assert sorted(replies) == [201] + [403] * 7
+    assert len(fakes.vendor.applied) == 1
+
+
+def test_a_forged_proposal_is_refused_before_its_target_is_looked_up(
+    client, admin_user, signing_env, fakes, monkeypatch
+):
+    def lookup(_proposal):
+        raise AssertionError("looked up")
+
+    monkeypatch.setattr(app_module, "_rules_from_proposal", lookup)
+    assert _post(client, {**_signed_proposal(), "ttl_seconds": 9}).status_code == 403
+
+
 def test_unauthenticated_request_is_rejected(client, signing_env, fakes):
     resp = _post(client, _signed_proposal(), token=None)
 
@@ -278,8 +341,8 @@ def test_adapter_failure_records_no_reversible_action(
     resp = _post(client, _signed_proposal())
 
     assert resp.status_code == 502
-    # nothing to roll back, so no reversible record is created
-    assert fakes.store.created == []
+    # nothing to roll back, so no reversible record is left behind
+    assert fakes.store.created == [] and fakes.store.pending == []
 
 
 def test_unenforceable_entity_id_is_rejected(client, admin_user, signing_env, fakes):
@@ -295,15 +358,15 @@ def test_unenforceable_entity_id_is_rejected(client, admin_user, signing_env, fa
 def test_record_failure_rolls_back_the_applied_rule(
     client, admin_user, signing_env, fakes, monkeypatch
 ):
-    # If the durable record can't be written after the rule is applied, the
+    # If the durable record can't be completed after the rule is applied, the
     # applied rule must be rolled back immediately -- never leave an
     # un-revertible firewall change. The reaper only reverts *recorded* actions,
     # so an un-recorded applied rule would silently break the reversibility the
     # proposal promised.
-    def _boom(**kwargs):
+    def _boom(action_id, **kwargs):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(fakes.store, "create_active_record", _boom)
+    monkeypatch.setattr(fakes.store, "activate", _boom)
 
     resp = _post(client, _signed_proposal())
 

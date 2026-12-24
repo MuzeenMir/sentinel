@@ -27,7 +27,7 @@ from audit_logger import audit_log, AuditCategory  # noqa: E402
 from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, POLICIES_APPLIED  # noqa: E402
 from _lib.net import bind_host  # noqa: E402
-from _lib.proposal_sig import NonceGuard, ProposalError  # noqa: E402
+from _lib.proposal_sig import NonceGuard, ProposalError, ProposalSigner  # noqa: E402
 from containment import (  # noqa: E402
     Containment,
     ContainmentError,
@@ -677,23 +677,11 @@ def enforce_proposal():
         if not approver:
             return jsonify({"error": "authenticated approver required"}), 403
 
-        # Verify authenticity + freshness + single-use AND a human approver.
-        # Raises before any enforcement; ApprovalError subclasses ProposalError.
-        try:
-            approval = verify_approved_proposal(
-                proposal,
-                approver=approver,
-                nonce_guard=NonceGuard(redis_client),
-            )
-        except ProposalError as exc:
-            logger.warning("Refusing enforcement: %s", _safe_log(exc))
-            # Generic client message: don't leak which check failed (avoids an
-            # oracle) or raw exception text. Details are in the server log above.
-            return jsonify(
-                {"error": "proposal verification failed", "enforced": False}
-            ), 403
+        # Nothing in it is acted on, or even looked up, until it is authentic
+        # and unexpired.
+        ProposalSigner().verify(proposal)
 
-        # Verified + human-approved -> translate to firewall rules. A proposal
+        # Verified -> translate to firewall rules. A proposal
         # that can't be expressed as a network rule fails closed (not silently
         # mis-enforced).
         try:
@@ -715,9 +703,16 @@ def enforce_proposal():
             vendor_name=app.config["ENFORCEMENT_DEFAULT_VENDOR"],
             reference=proposal["proposal_id"],
             ttl_seconds=_enforcement_ttl_seconds(proposal),
-            approver=approval["approver"],
+            approver=approver,
             tenant_id=get_tenant_id(),
             detail=detail,
+            # The full check, single use included. Raises before any
+            # enforcement; ApprovalError subclasses ProposalError.
+            spend_approval=lambda: verify_approved_proposal(
+                proposal,
+                approver=approver,
+                nonce_guard=NonceGuard(redis_client),
+            ),
         )
         return jsonify(
             {
@@ -731,6 +726,13 @@ def enforce_proposal():
             }
         ), 201
 
+    except ProposalError as exc:
+        logger.warning("Refusing enforcement: %s", _safe_log(exc))
+        # Generic client message: don't leak which check failed (avoids an
+        # oracle) or raw exception text. Details are in the server log above.
+        return jsonify(
+            {"error": "proposal verification failed", "enforced": False}
+        ), 403
     except ContainmentError as exc:
         return jsonify({"error": exc.message, "enforced": False}), exc.status
     except Exception as exc:

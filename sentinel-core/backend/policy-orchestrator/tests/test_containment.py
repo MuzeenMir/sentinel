@@ -24,15 +24,30 @@ FROZEN = {"boot_id": "b1", "processes": [[42, 7], [43, 9]]}
 
 
 class Store:
-    def __init__(self, fail=False, row=None):
-        self.fail, self.row = fail, row
-        self.created, self.marks = [], []
+    """Undo records. ``fail`` names one operation that raises."""
 
-    def create_active_record(self, **kwargs):
-        if self.fail:
+    def __init__(self, fail=None, row=None, steps=None):
+        self.fail, self.row = fail, row
+        self.steps = [] if steps is None else steps
+        self.pending, self.created, self.marks = [], [], []
+
+    def _step(self, name):
+        self.steps.append(name)
+        if self.fail == name:
             raise RuntimeError("database gone")
-        self.created.append(kwargs)
-        return {"action_id": "enf_1"}
+
+    def create_pending_record(self, **kwargs):
+        self._step("pending")
+        self.pending.append(kwargs)
+        return "enf_1"
+
+    def activate(self, action_id, **kwargs):
+        self._step("activate")
+        self.created.append({**self.pending[-1], **kwargs})
+        return True
+
+    def discard(self, action_id, *, tenant_id):
+        self._step("discard")
 
     def claim_for_release(self, action_id, *, tenant_id):
         return self.row
@@ -47,12 +62,12 @@ class Store:
 @pytest.fixture
 def responder(monkeypatch):
     """Records calls to the node responder; set ``fail`` to refuse one."""
-    state = SimpleNamespace(calls=[], fail=None)
+    state = SimpleNamespace(calls=[], fail=None, error=responder_wire.NotDone)
 
     def call(operation, timeout=15.0, **arguments):
         state.calls.append((operation, arguments))
         if operation == state.fail:
-            raise responder_wire.ResponderError("refused by test")
+            raise state.error("refused by test")
         return FROZEN if operation == "freeze" else {}
 
     monkeypatch.setattr(responder_wire, "call", call)
@@ -102,19 +117,91 @@ def test_authorisation_is_recorded_before_anything_happens(responder):
     assert responder.calls == []
 
 
-def test_action_is_taken_back_when_it_cannot_be_recorded(responder, audits):
+def test_how_to_undo_it_is_stored_before_the_host_changes(responder, monkeypatch):
+    steps = []
+    store = Store(steps=steps)
+    call = responder_wire.call
+    monkeypatch.setattr(
+        responder_wire, "call", lambda op, **kw: steps.append(op) or call(op, **kw)
+    )
+    Containment(
+        store, VendorFactory(), lambda _c, event, **kw: steps.append(event)
+    ).apply(
+        rules=[{"kind": "process", "pid": 42, "seen_at": 1.0}], vendor_name="host",
+        reference="r", ttl_seconds=60, approver="mir", tenant_id=1, detail={},
+    )  # fmt: skip
+    assert steps == ["enforcement_authorized", "pending", "freeze", "activate",
+                     "enforcement_applied"]  # fmt: skip
+    # What the record holds is enough to undo the freeze that was asked for.
+    recorded = store.pending[0]["rules"][0]["freeze_id"]
+    assert recorded and responder.calls[0][1]["freeze_id"] == recorded
+
+
+def test_nothing_happens_when_the_undo_cannot_be_recorded(responder, audits):
+    with pytest.raises(ContainmentError) as error:
+        _apply(Store(fail="pending"), audits)
+    assert error.value.status == 500 and responder.calls == []
+
+
+@pytest.mark.parametrize("lost", ["raises", "claimed by the reaper"])
+def test_action_is_taken_back_when_it_cannot_be_activated(responder, audits, lost):
+    store = Store(fail="activate" if lost == "raises" else None)
+    if lost != "raises":
+        store.activate = lambda action_id, **kw: False
     with pytest.raises(ContainmentError):
-        _apply(Store(fail=True), audits)
+        _apply(store, audits)
     assert [c[0] for c in responder.calls] == ["freeze", "thaw"]
     assert responder.calls[1][1] == FROZEN
+    assert store.steps[-1] == "discard"
 
 
-def test_refusal_by_the_host_is_reported_not_recorded(responder, audits):
+def test_refusal_by_the_host_leaves_no_record(responder, audits):
     responder.fail = "freeze"
     store = Store()
     with pytest.raises(ContainmentError, match="refused by test"):
         _apply(store, audits)
-    assert store.created == []
+    assert store.steps == ["pending", "discard"]
+    assert [c[0] for c in responder.calls] == ["freeze"]
+
+
+def test_an_action_whose_answer_was_lost_is_undone(responder, audits):
+    responder.fail, responder.error = "freeze", responder_wire.ResponderError
+    store = Store()
+    with pytest.raises(ContainmentError):
+        _apply(store, audits)
+    freeze, thaw = responder.calls
+    assert thaw == ("thaw", {"freeze_id": freeze[1]["freeze_id"]})
+    assert store.steps == ["pending", "discard"]
+
+
+def test_the_reaper_is_left_to_undo_what_could_not_be_taken_back(monkeypatch, audits):
+    def call(operation, **_arguments):
+        raise responder_wire.ResponderError("the responder died")
+
+    monkeypatch.setattr(responder_wire, "call", call)
+    store = Store()
+    with pytest.raises(ContainmentError):
+        _apply(store, audits)
+    assert store.marks == [("failed", "the responder died", 1)]
+    assert "discard" not in store.steps
+
+
+@pytest.mark.parametrize("fail", ["enforcement_applied", "enforcement_reverted"])
+def test_a_lost_audit_entry_does_not_hide_what_was_done(responder, fail):
+    def audit(_category, event, **_kw):
+        if event == fail:
+            raise RuntimeError("audit log down")
+
+    row = {"vendor_name": "host", "rules": [{"kind": "process", "frozen": FROZEN}]}
+    store = Store(row=row)
+    containment = Containment(store, VendorFactory(), audit)
+    applied = containment.apply(
+        rules=[{"kind": "process", "pid": 42, "seen_at": 1.0}], vendor_name="host",
+        reference="r", ttl_seconds=60, approver="mir", tenant_id=1, detail={},
+    )  # fmt: skip
+    assert applied["rollback_state"] == "active"
+    released = containment.release("enf_1", approver="mir", tenant_id=1)
+    assert released["rollback_state"] == "reverted"
 
 
 def test_dry_run_is_never_reported_as_enforced(audits):
@@ -126,7 +213,7 @@ def test_dry_run_is_never_reported_as_enforced(audits):
             vendor_name="iptables", reference="r", ttl_seconds=60, approver="mir",
             tenant_id=1, detail={},
         )  # fmt: skip
-    assert error.value.status == 409 and store.created == []
+    assert error.value.status == 409 and store.steps == ["pending", "discard"]
 
 
 def test_several_rules_apply_together_or_not_at_all(responder):

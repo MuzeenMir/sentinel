@@ -60,17 +60,6 @@ class EnforcementReaper:
                     action_id,
                     reason="ttl_expired_auto_rollback",
                 )
-                self.audit_log(
-                    AuditCategory.POLICY,
-                    "enforcement_reverted",
-                    tenant_id=action.get("tenant_id"),
-                    detail={
-                        "action_id": action_id,
-                        "policy_id": action.get("policy_id"),
-                        "vendor": action.get("vendor_name"),
-                        "reason": "ttl_expired_auto_rollback",
-                    },
-                )
                 result["reverted"] += 1
             except Exception as exc:
                 reason = str(exc)
@@ -106,6 +95,23 @@ class EnforcementReaper:
                         report()
                     except Exception:
                         logger.exception("could not report a failed undo")
+                continue
+
+            try:
+                self.audit_log(
+                    AuditCategory.POLICY,
+                    "enforcement_reverted",
+                    tenant_id=action.get("tenant_id"),
+                    detail={
+                        "action_id": action_id,
+                        "policy_id": action.get("policy_id"),
+                        "vendor": action.get("vendor_name"),
+                        "reason": "ttl_expired_auto_rollback",
+                    },
+                )
+            except Exception:
+                # It has been undone, whether or not the log says so.
+                logger.exception("could not audit the undo of %s", action_id)
 
         return result
 

@@ -205,3 +205,14 @@ def test_the_reaper_outlives_a_database_restart(monkeypatch):
         pass
     # The failed cycle does not count as a sign of life.
     assert (len(cycles), len(beats)) == (3, 2)
+
+
+def test_a_lost_audit_entry_does_not_turn_a_finished_undo_into_a_failure():
+    def audit(*_args, **_kwargs):
+        raise RuntimeError("audit log down")
+
+    store = FakeStore([_action()])
+    result = _reaper(store, audit_log=audit).run_once()
+
+    assert result == {"reverted": 1, "failed": 0, "claimed": 1}
+    assert store.failed == []

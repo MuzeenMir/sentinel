@@ -97,6 +97,86 @@ class EnforcementActionStore:
             cur.close()
             conn.close()
 
+    def create_pending_record(
+        self,
+        *,
+        policy_id: str,
+        vendor_name: str,
+        rules: list[dict[str, Any]],
+        tenant_id: int | None,
+    ) -> str:
+        """Record an action that is about to be applied, and return its id.
+
+        It is already due, so unless ``activate`` follows the reaper takes it
+        for unfinished and undoes it.
+        """
+        return self._tenant_query(
+            """
+            INSERT INTO enforcement_actions (
+                tenant_id, action_id, policy_id, vendor_name, rules,
+                expires_at, rollback_state
+            )
+            VALUES (
+                %(tenant_id)s, %(action_id)s, %(policy_id)s,
+                %(vendor_name)s, %(rules)s::jsonb, NOW(), 'pending'
+            )
+            RETURNING action_id
+            """,
+            {
+                "tenant_id": tenant_id,
+                "action_id": f"enf_{uuid.uuid4().hex[:24]}",
+                "policy_id": policy_id,
+                "vendor_name": vendor_name,
+                "rules": json.dumps(rules, default=str),
+            },
+        )[0]["action_id"]
+
+    def activate(
+        self,
+        action_id: str,
+        *,
+        rules: list[dict[str, Any]],
+        apply_result: dict[str, Any],
+        expires_at: datetime,
+        tenant_id: int | None,
+    ) -> bool:
+        """Put a pending action in force. False if the reaper is undoing it."""
+        return bool(
+            self._tenant_query(
+                """
+                UPDATE enforcement_actions
+                SET rollback_state = 'active', rules = %(rules)s::jsonb,
+                    apply_result = %(apply_result)s::jsonb,
+                    expires_at = %(expires_at)s, updated_at = NOW()
+                WHERE action_id = %(action_id)s
+                  AND tenant_id IS NOT DISTINCT FROM %(tenant_id)s
+                  AND rollback_state = 'pending'
+                  -- The reaper's claim is also pending, but later.
+                  AND updated_at = created_at
+                RETURNING action_id
+                """,
+                {
+                    "action_id": action_id,
+                    "tenant_id": tenant_id,
+                    "rules": json.dumps(rules, default=str),
+                    "apply_result": json.dumps(apply_result, default=str),
+                    "expires_at": expires_at,
+                },
+            )
+        )
+
+    def discard(self, action_id: str, *, tenant_id: int | None) -> None:
+        """Remove the record of an action that never took effect."""
+        self._tenant_query(
+            """
+            DELETE FROM enforcement_actions
+            WHERE action_id = %(action_id)s
+              AND tenant_id IS NOT DISTINCT FROM %(tenant_id)s
+            RETURNING action_id
+            """,
+            {"action_id": action_id, "tenant_id": tenant_id},
+        )
+
     def confirm_permanent(
         self,
         action_id: str,
@@ -212,7 +292,7 @@ class EnforcementActionStore:
                               AND next_retry_at IS NOT NULL
                               AND next_retry_at <= NOW()
                           )
-                          -- Claimed by a process that died before finishing.
+                          -- Being applied or undone by a process that died.
                           OR (
                               rollback_state = 'pending'
                               AND updated_at < NOW() - INTERVAL '5 minutes'
@@ -373,6 +453,7 @@ class EnforcementActionStore:
             """
             UPDATE enforcement_actions
             SET rollback_state = 'revert_failed',
+                expires_at = LEAST(expires_at, NOW()),
                 revert_reason = %(reason)s,
                 retry_count = retry_count + 1,
                 -- An hour at most. The exponent is what is capped, because the

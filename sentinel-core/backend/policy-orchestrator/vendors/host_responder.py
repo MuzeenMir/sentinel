@@ -51,7 +51,11 @@ class HostResponderAdapter(BaseVendorAdapter):
                 out.append(
                     {
                         "op": "freeze",
-                        "args": {"pid": rule["pid"], "seen_at": rule["seen_at"]},
+                        "args": {
+                            "pid": rule["pid"],
+                            "seen_at": rule["seen_at"],
+                            "freeze_id": rule["freeze_id"],
+                        },
                     }
                 )
             elif rule.get("action") in _APPLY:
@@ -62,7 +66,7 @@ class HostResponderAdapter(BaseVendorAdapter):
                     }
                 )
             else:
-                raise responder_wire.ResponderError(
+                raise responder_wire.NotDone(
                     f"this host cannot apply {rule.get('action')!r}"
                 )
         return out
@@ -71,7 +75,8 @@ class HostResponderAdapter(BaseVendorAdapter):
         """Apply all of ``rules`` or none.
 
         The result carries ``rules`` with what is needed to undo them, which for
-        a frozen process is only known afterwards.
+        a frozen process is only known afterwards. A failure is ``uncertain`` if
+        the host may have been changed all the same.
         """
         applied: List[Dict[str, Any]] = []
         try:
@@ -81,11 +86,18 @@ class HostResponderAdapter(BaseVendorAdapter):
                     rule = {**rule, "frozen": result}
                 applied.append(rule)
         except responder_wire.ResponderError as exc:
+            uncertain = not isinstance(exc, responder_wire.NotDone)
             if applied:
                 undone = self.remove_rules(applied)
                 if not undone["success"]:
                     logger.error("partial containment could not be undone: %s", undone)
-            return {"success": False, "message": str(exc), "errors": [str(exc)]}
+                    uncertain = True
+            return {
+                "success": False,
+                "message": str(exc),
+                "errors": [str(exc)],
+                "uncertain": uncertain,
+            }
         return {"success": True, "message": "applied to this host", "rules": applied}
 
     def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -96,6 +108,9 @@ class HostResponderAdapter(BaseVendorAdapter):
                 if rule.get("kind") == "process":
                     if rule.get("frozen"):
                         responder_wire.call("thaw", **rule["frozen"])
+                    elif rule.get("freeze_id"):
+                        # The answer was lost, but the responder knows.
+                        responder_wire.call("thaw", freeze_id=rule["freeze_id"])
                 elif rule.get("action") in _REMOVE:
                     responder_wire.call(_REMOVE[rule["action"]], address=_address(rule))
             except responder_wire.ResponderError as exc:
