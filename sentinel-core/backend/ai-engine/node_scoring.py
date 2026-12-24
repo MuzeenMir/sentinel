@@ -23,8 +23,6 @@ CREDENTIAL_FILES = ("/etc/shadow", "/etc/gshadow")
 DOWNLOADERS = ("curl", "wget", "fetch")
 THRESHOLD = 0.5
 
-# One clause of a symbolic mode, such as "ug+s" or "u=rwxs".
-_SYMBOLIC_MODE_RE = re.compile(r"([ugoa]*)([-+=][rwxXst]*)+")
 _PIPE_TO_SHELL_RE = re.compile(r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python\d?)\b")
 
 
@@ -59,9 +57,12 @@ def score_event(event: dict) -> dict:
     if "/etc/sudoers" in args and _writes(args):
         score = max(score, 0.95)
         reasons.append("write to /etc/sudoers (privilege escalation)")
-    if sets_special_bits(event)[0]:
+    setuid, setgid = sets_special_bits(event)
+    if setuid or (setgid and _setgid_program(event)):
         score = max(score, 0.75)
-        reasons.append("setuid bit added (privilege escalation)")
+        reasons.append(
+            f"{'setuid' if setuid else 'setgid'} bit added (privilege escalation)"
+        )
     if comm == "setcap" and "cap_" in args:
         score = max(score, 0.75)
         reasons.append("privilege-escalation: file capabilities granted (setcap)")
@@ -165,39 +166,96 @@ def _writes(args: str) -> bool:
     return ">>" in args or ">" in args or "tee " in args
 
 
-def sets_special_bits(event: dict) -> tuple[bool, bool]:
-    """(setuid, setgid) as requested by a chmod or ``install -m`` command.
+_CLAUSE_RE = re.compile(r"([ugoa]*)((?:[-+=](?:[rwxXst]*|[ugo]|[0-7]+))+)")
+_OPERATION_RE = re.compile(r"([-+=])([rwxXst]*|[ugo]|[0-7]+)(?=[-+=]|$)")
+# Where a setgid file is a program that runs with its group's rights, rather
+# than a directory shared with one.
+_PROGRAM_DIRS = {"bin", "sbin", "lib", "lib64", "libexec", "games"}
+_USER_PATHS = ("/home/", "/root/", *WORLD_WRITABLE_PREFIXES)
 
-    Only setuid is an alert. A setgid *directory* is how packages share a log or
-    config directory with a group, and argv cannot tell a directory from a file.
-    """
+
+def sets_special_bits(event: dict) -> tuple[bool, bool]:
+    """(setuid, setgid) as requested by a chmod or install command."""
     argv = [str(a) for a in event.get("args") or []]
     comm = (event.get("comm") or "").lower()
     if comm == "chmod":
-        # The mode is the first word that is not an option. A leading "-" may
-        # also begin a mode that removes bits, which grants nothing.
-        modes = [a for a in argv[1:] if not a.startswith("-")][:1]
+        modes = _chmod_mode(argv[1:])
     elif comm == "install":
-        modes = [b for a, b in zip(argv, argv[1:]) if a in ("-m", "--mode")]
-        modes += [a.removeprefix("--mode=") for a in argv if a.startswith("--mode=")]
-        modes += [a[2:] for a in argv if re.fullmatch(r"-m[0-7ugoa+=].*", a)]
+        modes = _install_mode(argv[1:])
     else:
         return False, False
+    found = [_special_bits(mode) for mode in modes]
+    return any(uid for uid, _ in found), any(gid for _, gid in found)
+
+
+def _chmod_mode(words: list[str]) -> list[str]:
+    """The first word that is not an option. "-x,u+s" is a mode, "-Rv" is not."""
+    for word in words:
+        if word.startswith("--reference"):
+            return []
+        if not re.fullmatch(r"-[RcfvHLP]+|--.*", word):
+            return [word]
+    return []
+
+
+def _install_mode(words: list[str]) -> list[str]:
+    """Values of -m, bundled ("-Dm4755") or abbreviated ("--mod=4755")."""
+    modes = []
+    rest = iter(words)
+    for word in rest:
+        if re.match(r"--m(o|od|ode)?(=|$)", word):
+            modes.append(word.split("=", 1)[1] if "=" in word else next(rest, ""))
+        elif re.match(r"-[^-]", word):
+            for i, letter in enumerate(word[1:], start=2):
+                if letter in "mogtS":  # takes a value: what follows, or the next word
+                    value = word[i:] or next(rest, "")
+                    if letter == "m":
+                        modes.append(value)
+                    break
+    return modes
+
+
+def _special_bits(mode: str) -> tuple[bool, bool]:
+    if re.fullmatch(r"[=+]?[0-7]+", mode):
+        bits = int(mode.lstrip("=+"), 8)
+        return bool(bits & 0o4000), bool(bits & 0o2000)
     uid = gid = False
-    for mode in modes:
-        if re.fullmatch(r"[0-7]+", mode):
-            bits = int(mode, 8)
-            uid, gid = uid or bool(bits & 0o4000), gid or bool(bits & 0o2000)
+    for clause in mode.split(","):
+        parsed = _CLAUSE_RE.fullmatch(clause)
+        if parsed is None:
+            # Not understood. Assume the worst of anything that adds an "s".
+            unclear = bool(re.search(r"[+=][^-]*s", clause))
+            uid, gid = uid or unclear, gid or unclear
             continue
-        for clause in mode.split(","):
-            if not _SYMBOLIC_MODE_RE.fullmatch(clause):
+        who, operations = parsed.groups()
+        for sign, what in _OPERATION_RE.findall(operations):
+            if sign == "-":
                 continue
-            who = re.match(r"[ugoa]*", clause).group()
-            if not re.search(r"[+=][rwxXt]*s", clause):
-                continue
-            uid = uid or not who or "u" in who or "a" in who
-            gid = gid or not who or "g" in who or "a" in who
+            if what.isdigit():
+                uid, gid = (
+                    uid or bool(int(what, 8) & 0o4000),
+                    gid or bool(int(what, 8) & 0o2000),
+                )
+            elif "s" in what:
+                uid = uid or not who or "u" in who or "a" in who
+                gid = gid or not who or "g" in who or "a" in who
     return uid, gid
+
+
+def _setgid_program(event: dict) -> bool:
+    """Whether a setgid bit went on a program. A setgid directory is how packages
+    share logs and settings with a group, and argv cannot tell the two apart
+    except by where they are."""
+    argv = [str(a) for a in event.get("args") or []]
+    if (event.get("comm") or "").lower() == "install":
+        return not any(
+            a.startswith("--dir") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", a)
+            for a in argv
+        )
+    return any(
+        a.startswith(_USER_PATHS) or _PROGRAM_DIRS & set(a.split("/")[:-1])
+        for a in argv[1:]
+    )
 
 
 def _exec_numeric(args: str) -> bool:

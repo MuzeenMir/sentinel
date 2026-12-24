@@ -8,7 +8,7 @@ COPY package.json package-lock.json* ./
 # up later as a missing command. Prefer IPv4, retry, and check the result.
 ENV NODE_OPTIONS="--dns-result-order=ipv4first --no-network-family-autoselection"
 RUN for try in 1 2 3; do \
-        npm ci --no-audit --no-fund --maxsockets 8 && [ -x node_modules/.bin/tsc ] && break; \
+        npm ci --ignore-scripts --no-audit --no-fund --maxsockets 8 && [ -x node_modules/.bin/tsc ] && break; \
     done; [ -x node_modules/.bin/tsc ]
 
 COPY . .

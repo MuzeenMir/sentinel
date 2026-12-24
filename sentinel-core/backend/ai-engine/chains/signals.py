@@ -88,7 +88,7 @@ _DETECTOR_TECHNIQUES: tuple[tuple[str, str, str, str], ...] = (
     ("world-writable path", "T1059", "Run from world-writable path", "execution"),
     ("interactive shell", "T1059.004", "Interactive shell", "execution"),
     ("sudoers", "T1548.003", "Sudoers modification", "privilege-escalation"),
-    ("setuid bit", "T1548.001", "Setuid bit added", "privilege-escalation"),
+    ("bit added (priv", "T1548.001", "Setuid bit added", "privilege-escalation"),
     ("setcap", "T1548.001", "File capability granted", "privilege-escalation"),
     ("escalation binary", "T1548", "Elevation helper", "privilege-escalation"),
     ("privileged group", "T1098", "Privileged group change", "persistence"),

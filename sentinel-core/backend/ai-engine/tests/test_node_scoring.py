@@ -313,6 +313,11 @@ def test_script_launched_from_temp_path_is_flagged():
         "6755",
         "7755",
         "u+xs",
+        "-x,u+s",
+        "u+x+s",
+        "+4000",
+        "=4755",
+        "u+rz+s",
     ],
 )
 def test_setuid_is_an_alert_however_it_is_spelled(mode):
@@ -331,3 +336,29 @@ def test_shared_directories_and_removed_bits_are_not(mode):
 
 def test_a_file_name_is_not_a_mode():
     assert not _alerts("chmod", "644", "4755", "u+s")
+
+
+@pytest.mark.parametrize(
+    "option", ["-Dm4755", "-m4755", "--mode=4755", "--mod=4755", "-bm4755"]
+)
+def test_install_modes_are_read_as_install_reads_them(option):
+    assert _alerts("install", option, "a", "/srv/tool")
+    assert _alerts("install", "-o", "root", "-Dm", "4755", "a", "/srv/tool")
+    assert not _alerts("install", "-o", "4755", "a", "/srv/tool")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("chmod", "2755", "/usr/local/bin/tool"),
+        ("chmod", "g+s", "/home/dev/tool"),
+        ("chmod", "g+s", "/tmp/tool"),
+        ("install", "-m", "2755", "a", "/srv/tool"),
+    ],
+)
+def test_setgid_on_a_program_is_an_alert(argv):
+    assert _alerts(*argv)
+
+
+def test_setgid_directories_made_by_install_are_not():
+    assert not _alerts("install", "-d", "-m", "2770", "/etc/redis")
