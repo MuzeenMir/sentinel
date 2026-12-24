@@ -37,7 +37,7 @@ Deployment, configuration, monitoring, and troubleshooting guide for SENTINEL pl
 cd sentinel-core
 
 # Copy and configure environment
-cp .env.example .env
+./scripts/generate_env.sh
 # Edit .env with production values:
 #   JWT_SECRET_KEY, POSTGRES_PASSWORD, ADMIN_PASSWORD, GRAFANA_PASSWORD, INTERNAL_SERVICE_TOKEN
 
