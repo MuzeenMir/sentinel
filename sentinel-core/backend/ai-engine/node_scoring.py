@@ -175,44 +175,29 @@ _USER_PATHS = ("/home/", "/root/", *WORLD_WRITABLE_PREFIXES)
 
 
 def sets_special_bits(event: dict) -> tuple[bool, bool]:
-    """(setuid, setgid) as requested by a chmod or install command."""
-    argv = [str(a) for a in event.get("args") or []]
+    """(setuid, setgid) as a chmod or install command could be requesting.
+
+    Every word that might be a mode is taken as one, wherever it stands. Working
+    out which word the program itself would use means copying all its option
+    rules, and each one missed is a way past. The price is an alert for a file
+    that is itself named like a setuid mode.
+    """
     comm = (event.get("comm") or "").lower()
-    if comm == "chmod":
-        modes = _chmod_mode(argv[1:])
-    elif comm == "install":
-        modes = _install_mode(argv[1:])
-    else:
+    if comm not in ("chmod", "install"):
         return False, False
-    found = [_special_bits(mode) for mode in modes]
-    return any(uid for uid, _ in found), any(gid for _, gid in found)
-
-
-def _chmod_mode(words: list[str]) -> list[str]:
-    """The first word that is not an option. "-x,u+s" is a mode, "-Rv" is not."""
-    for word in words:
-        if word.startswith("--reference"):
-            return []
-        if not re.fullmatch(r"-[RcfvHLP]+|--.*", word):
-            return [word]
-    return []
-
-
-def _install_mode(words: list[str]) -> list[str]:
-    """Values of -m, bundled ("-Dm4755") or abbreviated ("--mod=4755")."""
-    modes = []
-    rest = iter(words)
-    for word in rest:
-        if re.match(r"--m(o|od|ode)?(=|$)", word):
-            modes.append(word.split("=", 1)[1] if "=" in word else next(rest, ""))
-        elif re.match(r"-[^-]", word):
-            for i, letter in enumerate(word[1:], start=2):
-                if letter in "mogtS":  # takes a value: what follows, or the next word
-                    value = word[i:] or next(rest, "")
-                    if letter == "m":
-                        modes.append(value)
-                    break
-    return modes
+    uid = gid = False
+    for word in (str(a) for a in (event.get("args") or [])[1:]):
+        if comm == "chmod" and word.startswith("--ref"):
+            uid = True  # copies a mode we cannot see
+        candidates = [word, word.partition("=")[2] if word.startswith("--") else ""]
+        if comm == "install":
+            # "-Dm4755": what follows any "m" in a bundle of options.
+            candidates += [word[i + 1 :] for i, c in enumerate(word) if c == "m"]
+        for candidate in candidates:
+            if candidate and "/" not in candidate:
+                sets_uid, sets_gid = _special_bits(candidate)
+                uid, gid = uid or sets_uid, gid or sets_gid
+    return uid, gid
 
 
 def _special_bits(mode: str) -> tuple[bool, bool]:
@@ -224,7 +209,11 @@ def _special_bits(mode: str) -> tuple[bool, bool]:
         parsed = _CLAUSE_RE.fullmatch(clause)
         if parsed is None:
             # Not understood. Assume the worst of anything that adds an "s".
-            unclear = bool(re.search(r"[+=][^-]*s", clause))
+            unclear = bool(
+                re.fullmatch(
+                    r"-?[ugoa]*[-+=].*[+=][^-]*s.*|[ugoa]*[+=][^-]*s.*", clause
+                )
+            )
             uid, gid = uid or unclear, gid or unclear
             continue
         who, operations = parsed.groups()
@@ -248,8 +237,9 @@ def _setgid_program(event: dict) -> bool:
     except by where they are."""
     argv = [str(a) for a in event.get("args") or []]
     if (event.get("comm") or "").lower() == "install":
+        # Only the plain spellings count, so an odd one errs towards alerting.
         return not any(
-            a.startswith("--dir") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", a)
+            a == "--directory" or re.fullmatch(r"-[vCDp]*d[vCDp]*(m.*)?", a)
             for a in argv
         )
     return any(

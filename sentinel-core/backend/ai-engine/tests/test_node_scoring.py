@@ -334,8 +334,25 @@ def test_shared_directories_and_removed_bits_are_not(mode):
     assert not _alerts("chmod", mode, "/etc/redis")
 
 
-def test_a_file_name_is_not_a_mode():
-    assert not _alerts("chmod", "644", "4755", "u+s")
+def test_file_names_are_not_mistaken_for_modes():
+    assert not _alerts("chmod", "644", "notes.txt", "release-s", "my=files", "2026")
+    assert not _alerts("install", "-m", "644", "sm4755.conf", "/etc/app/")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("chmod", "-x", "u+s", "/srv/tool"),
+        ("chmod", "--", "u+s", "/srv/tool"),
+        ("chmod", "--reference=/usr/bin/su", "/srv/tool"),
+        ("chmod", "--ref", "/usr/bin/su", "/srv/tool"),
+        ("install", "--owner", "root", "-m", "4755", "a", "/srv/tool"),
+        ("install", "-t", "/srv/d", "-Dm4755", "a"),
+        ("install", "-gd", "-m", "2755", "a", "/srv/tool"),
+    ],
+)
+def test_option_tricks_do_not_hide_a_mode(argv):
+    assert _alerts(*argv)
 
 
 @pytest.mark.parametrize(
@@ -344,7 +361,6 @@ def test_a_file_name_is_not_a_mode():
 def test_install_modes_are_read_as_install_reads_them(option):
     assert _alerts("install", option, "a", "/srv/tool")
     assert _alerts("install", "-o", "root", "-Dm", "4755", "a", "/srv/tool")
-    assert not _alerts("install", "-o", "4755", "a", "/srv/tool")
 
 
 @pytest.mark.parametrize(
