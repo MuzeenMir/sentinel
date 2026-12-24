@@ -12,7 +12,7 @@ class VendorFactory:
     """
     Central registry of vendor adapters.
 
-    Built-in adapters (iptables, nftables, AWS Security Group) are
+    Built-in adapters (this host, iptables, nftables, AWS Security Group) are
     registered automatically.  Additional adapters can be added at
     runtime via :meth:`register`.
     """
@@ -26,6 +26,9 @@ class VendorFactory:
         from vendors.nftables import NftablesAdapter
         from vendors.aws_security_group import AWSSecurityGroupAdapter
 
+        from vendors.host_responder import HostResponderAdapter
+
+        self._adapters["host"] = HostResponderAdapter
         self._adapters["iptables"] = IptablesAdapter
         self._adapters["nftables"] = NftablesAdapter
         self._adapters["aws_security_group"] = AWSSecurityGroupAdapter

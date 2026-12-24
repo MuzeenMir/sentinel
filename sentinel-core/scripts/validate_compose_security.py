@@ -34,6 +34,7 @@ FORBIDDEN_DEFAULTS = [
     "ADMIN_PASSWORD:-",
     "GRAFANA_PASSWORD:-",
     "INTERNAL_SERVICE_TOKEN:-",
+    "NODE_RESPONDER_KEY:-",
     "change-this-in-production",
     "ChangeMe!2026",
     "sentinel_password",
@@ -47,6 +48,7 @@ REQUIRED_SECRETS = {
     "ADMIN_PASSWORD",
     "GRAFANA_PASSWORD",
     "INTERNAL_SERVICE_TOKEN",
+    "NODE_RESPONDER_KEY",
 }
 
 FORBIDDEN_FALLBACK_SECRET_NAMES = REQUIRED_SECRETS | {
@@ -66,6 +68,8 @@ INTERNAL_SERVICES = {
     "data-collector",
     "node-collector",
     "node-consumer",
+    "node-responder",
+    "exec-tap",
     "chain-worker",
     "triage-worker",
     "xdp-collector",
@@ -91,7 +95,12 @@ INTERNAL_SERVICES = {
 PUBLIC_SERVICES = {"api-gateway", "admin-console", "tempo"}
 
 # Services permitted to run privileged: true (genuine kernel-attach needs).
-PRIVILEGED_ALLOWED = {"xdp-collector", "hardening-service"}
+PRIVILEGED_ALLOWED = {"xdp-collector", "hardening-service", "exec-tap"}
+
+# Services permitted to share the host's network. node-responder edits the
+# host's own firewall, which exists only there. In return it must publish
+# nothing and drop every capability it does not name.
+HOST_NETWORK_ALLOWED = {"node-responder"}
 
 SYSTEMD_HARDENING_FLAGS = (
     "NoNewPrivileges=yes",
@@ -275,8 +284,10 @@ def main() -> int:
         has_host_network = re.search(
             r"^    network_mode:\s*['\"]?host['\"]?\s*$", block, flags=re.MULTILINE
         )
-        if has_host_network:
+        if has_host_network and name not in HOST_NETWORK_ALLOWED:
             errors.append(f"host network mode is forbidden: {name}")
+        if has_host_network and not re.search(r"cap_drop:\s*\n\s*-\s*ALL", block):
+            errors.append(f"{name} shares the host network and must drop ALL caps")
         has_privileged = re.search(
             r"^\s*privileged:\s*true\s*$", block, flags=re.MULTILINE
         )

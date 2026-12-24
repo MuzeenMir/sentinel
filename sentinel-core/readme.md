@@ -57,7 +57,7 @@ Security platform for server/endpoint telemetry, AI-assisted detection, policy o
 ### Dev setup
 
 ```bash
-cp .env.example .env   # edit before start
+./scripts/generate_env.sh       # creates .env with new secrets
 docker compose up -d
 ```
 

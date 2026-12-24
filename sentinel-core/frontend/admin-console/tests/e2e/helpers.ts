@@ -39,7 +39,18 @@ export const mockAuthRoutes = async (page: Page) => {
   })
 }
 
+const NODE_JSON = {
+  last_event_at: '2026-12-24T10:00:00Z',
+  seconds_since_event: 1,
+  chains_by_severity: { high: 2 },
+  alerts_by_hour: [{ hour: '2026-12-24T10:00:00Z', alerts: 5 }],
+}
+
 export const mockDashboardRoutes = async (page: Page) => {
+  await page.route(/\/api\/v1\/node\/overview/, (route) => route.fulfill({ json: NODE_JSON }))
+  await page.route(/\/api\/v1\/chains$/, (route) => route.fulfill({ json: { chains: [] } }))
+  await page.route(/\/api\/v1\/containment$/, (route) =>
+    route.fulfill({ json: { target: { name: 'host', available: true, dry_run: false }, actions: [] } }))
   await page.route(/\/api\/v1\/(statistics|traffic)/, async (route) => {
     const url = route.request().url()
     if (url.includes('statistics')) {
@@ -350,7 +361,7 @@ export const mockFallback = async (page: Page) => {
 }
 
 /** Heading text that appears on the dashboard when loaded (used as post-login assertion). */
-const DASHBOARD_HEADING = 'Security Overview'
+const DASHBOARD_HEADING = 'Overview'
 
 /** Seed localStorage with authenticated state so app loads already logged in (avoids post-login render issues in E2E). */
 export const seedAuthState = async (page: Page) => {

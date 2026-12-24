@@ -5,7 +5,8 @@ commands do *together*. They link each command to what started it, then open a
 chain when linked commands add up to an intrusion, even if no single command
 raised an alert.
 
-Chains are advisory. Nothing here blocks, kills or changes anything.
+Opening a chain changes nothing on the host. An admin can freeze a process from
+one; see [Containment](enforcement.md).
 
 ## Reading a chain
 

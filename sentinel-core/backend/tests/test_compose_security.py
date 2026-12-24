@@ -12,6 +12,7 @@ REQUIRED_SECRETS = (
     "ADMIN_PASSWORD",
     "GRAFANA_PASSWORD",
     "INTERNAL_SERVICE_TOKEN",
+    "NODE_RESPONDER_KEY",
 )
 
 
@@ -50,6 +51,7 @@ services:
     image: sentinel-flink-drl-feed
     environment:
       - INTERNAL_SERVICE_TOKEN=${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN}
+      - NODE_RESPONDER_KEY=${NODE_RESPONDER_KEY:?set NODE_RESPONDER_KEY}
 """
 
 
@@ -76,6 +78,7 @@ def test_docker_compose_rejects_empty_required_secrets():
         "ADMIN_PASSWORD": "",
         "GRAFANA_PASSWORD": "",
         "INTERNAL_SERVICE_TOKEN": "",
+        "NODE_RESPONDER_KEY": "",
     }
     result = subprocess.run(
         ["docker", "compose", "config"],
@@ -294,6 +297,7 @@ def test_xdp_profile_config_renders_without_stale_localhost_dependencies():
             "ADMIN_PASSWORD": "z",
             "GRAFANA_PASSWORD": "g",
             "INTERNAL_SERVICE_TOKEN": "t",
+            "NODE_RESPONDER_KEY": "t",
         }
     )
 

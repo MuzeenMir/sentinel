@@ -86,7 +86,17 @@ export interface ChainDetail extends ChainSummary {
   alerts: ChainAlert[];
 }
 
+export interface NodeOverview {
+  /** When the sensor last reported anything; null if it never has. */
+  last_event_at: string | null;
+  /** Measured by the server, so a wrong browser clock does not matter. */
+  seconds_since_event: number | null;
+  chains_by_severity: Record<string, number>;
+  alerts_by_hour: { hour: string; alerts: number }[];
+}
+
 export const chainsApi = {
+  overview: () => api.get<NodeOverview>("/api/v1/node/overview"),
   list: () => api.get<{ chains: ChainSummary[] }>("/api/v1/chains"),
   get: (id: string) =>
     api.get<ChainDetail>(`/api/v1/chains/${encodeURIComponent(id)}`),

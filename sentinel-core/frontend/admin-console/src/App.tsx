@@ -23,6 +23,9 @@ const Compliance = lazy(() =>
 const Alerts = lazy(() =>
   import("./pages/Alerts").then((m) => ({ default: m.Alerts })),
 );
+const Containment = lazy(() =>
+  import("./pages/Containment").then((m) => ({ default: m.Containment })),
+);
 const Copilot = lazy(() =>
   import("./pages/CopilotPage").then((m) => ({ default: m.CopilotPage })),
 );
@@ -121,6 +124,7 @@ function App() {
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/chains" element={<Chains />} />
           <Route path="/chains/:id" element={<ChainDetail />} />
+          <Route path="/containment" element={<Containment />} />
           <Route path="/copilot" element={<Copilot />} />
           <Route path="/approvals" element={<Approvals />} />
           <Route path="/policies" element={<Policies />} />

@@ -1,0 +1,302 @@
+"""The node responder, against real processes and a real socket."""
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+_HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(_HERE, ".."))
+sys.path.insert(0, os.path.join(_HERE, "..", ".."))
+
+import firewall
+import processes
+import responder
+from _lib import responder_wire as wire
+
+KEY = "k" * 40
+
+
+def _wait(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def spawn():
+    started = []
+
+    def run(script):
+        proc = subprocess.Popen(["bash", "-c", script], start_new_session=True)
+        started.append(proc)
+        return proc
+
+    yield run
+    for proc in started:
+        for number in (signal.SIGCONT, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, number)
+            except ProcessLookupError:
+                break  # already gone, which is what we want
+        proc.wait()
+
+
+@pytest.fixture
+def control():
+    return processes.ProcessControl()
+
+
+def _states(control, frozen):
+    return {control.table.get(pid).state for pid, _ in frozen["processes"]}
+
+
+# --- processes ------------------------------------------------------------------
+
+
+def test_a_tree_is_frozen_and_resumes_where_it_was(spawn, control, tmp_path):
+    ticks = tmp_path / "ticks"
+    proc = spawn(f"while :; do echo x >> {ticks}; sleep 0.02; done & sleep 60 & wait")
+    _wait(
+        lambda: ticks.exists()
+        and len(processes.tree(control.table.all(), proc.pid)) >= 3
+    )
+
+    frozen = control.freeze(proc.pid, time.time())
+    for pid, _ in frozen["processes"]:
+        assert processes.wait_stopped(control.table, pid)
+    size = ticks.stat().st_size
+    time.sleep(0.2)
+    assert ticks.stat().st_size == size, "a frozen process kept working"
+
+    control.thaw(**frozen)
+    _wait(lambda: ticks.stat().st_size > size)
+
+
+def test_a_tree_that_keeps_forking_is_fully_stopped(spawn, control, tmp_path):
+    count = tmp_path / "count"
+    proc = spawn(f"f() {{ echo x >> {count}; sleep 0.001; f & }}; f & f & f & sleep 60")
+    _wait(lambda: count.exists() and count.stat().st_size > 20)
+    control.freeze(proc.pid, time.time())
+    time.sleep(0.1)
+    before = count.stat().st_size
+    time.sleep(0.2)
+    # Orphans that reparented away before the freeze are outside the tree and
+    # may continue; what is in the tree must not.
+    inside = processes.tree(control.table.all(), proc.pid)
+    assert {p.state for p in inside} <= {"T", "Z"}
+    assert before >= 20
+
+
+def test_a_reused_pid_is_not_frozen(spawn, control):
+    proc = spawn("sleep 60")
+    with pytest.raises(processes.Refused, match="reused"):
+        control.freeze(proc.pid, time.time() - 3600)
+    assert control.table.get(proc.pid).state in "RS"
+
+
+def test_an_exited_process_is_reported(control):
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    with pytest.raises(processes.Refused, match="exited"):
+        control.freeze(gone.pid, time.time())
+
+
+@pytest.mark.parametrize("pid", [1, os.getpid(), os.getppid()])
+def test_init_and_sentinel_itself_are_refused(control, pid):
+    with pytest.raises(processes.Refused):
+        control.freeze(pid, time.time())
+
+
+def test_a_protected_program_anywhere_in_the_tree_stops_nothing(
+    spawn, control, monkeypatch
+):
+    proc = spawn("sleep 61 & sleep 60")
+    _wait(lambda: len(processes.tree(control.table.all(), proc.pid)) == 3)
+    leaf = processes.tree(control.table.all(), proc.pid)[-1].pid
+    real = control.table.executable
+    monkeypatch.setattr(
+        control.table,
+        "executable",
+        lambda pid: "/usr/bin/dockerd" if pid == leaf else real(pid),
+    )
+    monkeypatch.setattr(control.table, "runs_as_host_root", lambda pid: pid == leaf)
+    with pytest.raises(processes.Refused, match="dockerd"):
+        control.freeze(proc.pid, time.time())
+    assert "T" not in {p.state for p in processes.tree(control.table.all(), proc.pid)}
+
+
+def test_a_decoy_cannot_make_a_tree_unfreezable(spawn, control, monkeypatch):
+    """An ordinary user may run a copy of sshd. That protects nothing."""
+    proc = spawn("sleep 60")
+    monkeypatch.setattr(control.table, "executable", lambda pid: "/usr/sbin/sshd")
+    assert control.freeze(proc.pid, time.time())["processes"]
+
+
+def test_what_cannot_be_identified_is_not_frozen(spawn, control, monkeypatch):
+    proc = spawn("sleep 60")
+    monkeypatch.setattr(control.table, "executable", lambda pid: "")
+    with pytest.raises(processes.Refused, match="identified"):
+        control.freeze(proc.pid, time.time())
+
+
+def test_services_that_undo_our_work_are_recognised():
+    line = "36 35 0:52 /vol/_data /run/sentinel rw - ext4 /dev/sda rw"
+    marker = "37 35 0:52 /m/_data /run/sentinel-protected ro - ext4 /dev/sda rw"
+    assert processes._shared_mounts(f"{line}\n{marker}") == {
+        ("0:52", "/vol/_data"),
+        ("0:52", "/m/_data"),
+    }
+    assert processes._shared_mounts("36 35 0:52 / /tmp rw - tmpfs x rw") == set()
+
+
+def test_a_job_the_user_paused_is_not_resumed_by_thaw(spawn, control):
+    proc = spawn("sleep 60 & echo; wait")
+    _wait(lambda: len(processes.tree(control.table.all(), proc.pid)) == 2)
+    child = processes.tree(control.table.all(), proc.pid)[1].pid
+    os.kill(child, signal.SIGSTOP)
+    assert processes.wait_stopped(control.table, child)
+    control.thaw(**control.freeze(proc.pid, time.time()))
+    _wait(lambda: control.table.get(proc.pid).state == "S")
+    assert control.table.get(child).state == "T"
+
+
+def test_thaw_is_repeatable_and_ignores_strangers(spawn, control):
+    proc = spawn("sleep 60")
+    frozen = control.freeze(proc.pid, time.time())
+    assert control.thaw(**frozen)["resumed"] == len(frozen["processes"])
+    assert control.thaw(**frozen)["resumed"] >= 0
+    stranger = [[proc.pid, 1]]  # same pid, different start time
+    assert control.thaw(stranger, frozen["boot_id"]) == {"resumed": 0, "gone": 1}
+    assert control.thaw(frozen["processes"], "another-boot")["resumed"] == 0
+
+
+# --- firewall ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "address, reason",
+    [
+        ("0.0.0.0/0", "too broad"),
+        ("10.0.0.0/8", "too broad"),
+        ("2001:db8::/32", "too broad"),
+        ("127.0.0.1", "loopback"),
+        ("::1", "loopback"),
+        ("169.254.169.254", "link-local"),
+        ("example.com", "not an IP"),
+        ("1.2.3.4; flush ruleset", "not an IP"),
+    ],
+)
+def test_unsafe_addresses_are_refused(address, reason):
+    with pytest.raises(firewall.Refused, match=reason):
+        firewall.parse(address)
+
+
+def test_the_host_cannot_cut_itself_off():
+    own = {"own address": {"192.168.1.10"}, "gateway": {"192.168.1.1"}}
+    for address in ("192.168.1.10", "192.168.1.1", "192.168.1.0/24"):
+        with pytest.raises(firewall.Refused, match="this host's"):
+            firewall.refuse_self_harm(firewall.parse(address), own)
+    firewall.refuse_self_harm(firewall.parse("192.168.1.77"), own)
+
+
+# --- wire --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    path = str(tmp_path / "r.sock")
+    monkeypatch.setenv(wire.KEY_ENV, KEY)
+    monkeypatch.setenv(wire.SOCKET_ENV, path)
+    service = responder.Responder(fw=object())
+    service.operations = {"echo": lambda value: {"value": value}}
+    server = responder.make_server(path, KEY.encode(), service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_signed_request_is_answered(served):
+    answer = wire.call("echo", value=[1, 2])
+    assert answer == {"value": [1, 2]}
+
+
+def test_another_key_is_rejected(served, monkeypatch):
+    monkeypatch.setenv(wire.KEY_ENV, "z" * 40)
+    with pytest.raises(wire.ResponderError, match="bad signature"):
+        wire.call("echo", value=1)
+
+
+def test_unknown_operations_and_arguments_are_refused(served):
+    with pytest.raises(wire.ResponderError, match="unknown operation"):
+        wire.call("kill", pid=1)
+    with pytest.raises(wire.ResponderError, match="bad arguments"):
+        wire.call("echo", nope=1)
+
+
+def test_a_captured_request_cannot_be_replayed():
+    opener = wire.Opener(KEY.encode())
+    raw = wire.seal(KEY.encode(), "echo", {})
+    first = opener.open(raw)
+    assert first == ("echo", {})
+    with pytest.raises(wire.ResponderError, match="repeated"):
+        opener.open(raw)
+    with pytest.raises(wire.ResponderError, match="stale"):
+        wire.Opener(KEY.encode()).open(raw, now=time.time() + 60)
+
+
+@pytest.mark.parametrize("raw", [b"", b"x\n", b"[]\n", b'{"body": 1, "mac": 2}\n'])
+def test_garbage_is_rejected(raw):
+    with pytest.raises(wire.ResponderError):
+        wire.Opener(KEY.encode()).open(raw)
+
+
+@pytest.mark.parametrize("key", ["", "short", "replace-with-64-random-characters-xxxx"])
+def test_a_missing_or_placeholder_key_is_fatal(monkeypatch, key):
+    monkeypatch.setenv(wire.KEY_ENV, key)
+    with pytest.raises(wire.ResponderError):
+        wire.load_key()
+
+
+def test_work_is_undone_when_the_caller_has_gone(tmp_path):
+    undone = []
+
+    class Slow(responder.Responder):
+        def undo(self, operation, result):
+            undone.append((operation, result))
+
+    service = Slow(fw=object())
+    release = threading.Event()
+    service.operations = {"freeze": lambda: release.wait(5) and {"boot_id": "b"}}
+    path = str(tmp_path / "r.sock")
+    server = responder.make_server(path, KEY.encode(), service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with socket.socket(socket.AF_UNIX) as caller:
+        caller.connect(path)
+        caller.sendall(wire.seal(KEY.encode(), "freeze", {}))
+        time.sleep(0.1)
+    release.set()
+    _wait(lambda: undone)
+    assert undone == [("freeze", {"boot_id": "b"})]
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_dns_server_is_protected(tmp_path):
+    conf = tmp_path / "resolv.conf"
+    conf.write_text("# x\nnameserver 8.8.8.8\nnameserver fe80::1%eth0\nsearch a\n")
+    assert firewall.resolvers(str(conf)) == {"8.8.8.8", "fe80::1"}
+
+
+def test_an_absent_responder_is_an_error_not_a_success(monkeypatch, tmp_path):
+    monkeypatch.setenv(wire.KEY_ENV, KEY)
+    monkeypatch.setenv(wire.SOCKET_ENV, str(tmp_path / "none.sock"))
+    with pytest.raises(wire.ResponderError, match="unavailable"):
+        wire.call("status")

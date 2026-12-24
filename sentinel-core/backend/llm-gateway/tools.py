@@ -144,10 +144,18 @@ def _definitions() -> list[dict]:
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "entity_id": {"type": "string"},
+                    "entity_id": {
+                        "type": "string",
+                        "description": (
+                            "What to act on. For block, quarantine and "
+                            "rate_limit: an IP address. For freeze: "
+                            "alert-<id> of the node alert whose process "
+                            "should be paused."
+                        ),
+                    },
                     "action_type": {
                         "type": "string",
-                        "enum": ["block", "quarantine", "rate_limit"],
+                        "enum": ["block", "quarantine", "rate_limit", "freeze"],
                     },
                     "ttl_seconds": {"type": "integer", "default": 900},
                     "rationale": {"type": "string"},

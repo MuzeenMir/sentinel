@@ -1,67 +1,77 @@
-# Reversible Enforcement
+# Containment
 
-SENTINEL enforcement actions are reversible by construction when
-`USE_V2_REVERSIBLE_ENFORCEMENT=true`. A firewall or IPS apply records a durable
-rollback contract in PostgreSQL with an `expires_at` timestamp. The default TTL
-is 900 seconds, so an autonomous block or rate limit automatically expires after
-15 minutes unless an admin confirms it as permanent.
+An approved action changes the protected host, is recorded under the approver's
+name, and is undone automatically. Nothing acts without a signed-in admin.
 
-## Operator Model
+## What it can do
 
-The policy orchestrator writes an `enforcement_actions` row for each successful
-vendor apply. The row stores the policy id, vendor, original rules, apply
-result, rollback state, and TTL. The reaper process scans expired active rows
-with row locking and calls the adapter inverse operation, such as block to
-unblock or rate-limit to clear.
+| Action | Effect | Undone by |
+|---|---|---|
+| Freeze a process | Pauses it and everything it started. Nothing is lost | Resuming it where it was |
+| Block an address | Drops its traffic to and from the host and its containers | Removing the block |
+| Limit an address | Drops its traffic above 20 packets a second | Removing the limit |
 
-Rollback states:
+There is no kill, delete or quarantine-the-host action, because those cannot be
+undone.
 
-- `pending`: claimed or not yet active.
-- `active`: applied and waiting for TTL expiry or admin confirmation.
-- `reverted`: TTL expired and inverse operation succeeded.
-- `confirmed`: an admin made the action permanent.
-- `revert_failed`: inverse operation failed and is scheduled for retry.
+## How an action starts
 
-## Configuration
+- **From an attack chain.** Select a process and choose *Freeze this process*.
+  The request names the chain and the process within it, never a pid, so it can
+  only reach something Sentinel observed.
+- **From Approvals.** High and critical alerts are triaged into a signed
+  proposal to freeze the process that raised the alert. The model writes the
+  explanation. It never chooses the target.
 
-Set these environment variables for the policy orchestrator and reaper:
+Both are in force for 15 minutes by default. Under **Containment** an admin can
+release an action early or keep it.
 
-```env
-USE_V2_REVERSIBLE_ENFORCEMENT=true
-ENFORCEMENT_DEFAULT_TTL_SECONDS=900
-ENFORCEMENT_REAPER_INTERVAL_SECONDS=30
-ENFORCEMENT_REAPER_BATCH_SIZE=100
+## How it is carried out
+
+```
+console -> api-gateway -> policy-orchestrator -> node-responder -> host
+                          checks the admin,      the only service
+                          records, sets expiry   that can change it
 ```
 
-`ENFORCEMENT_DEFAULT_TTL_SECONDS` controls the default apply-time TTL. Requests
-may override it with `enforcement_ttl_seconds` or `ttl_seconds`; otherwise the
-default is used.
+`node-responder` runs in the host's pid and network namespaces with three
+capabilities (`KILL`, `NET_ADMIN`, `SYS_PTRACE`). It listens on a unix socket
+shared only with the policy orchestrator and the reaper, and every request is
+signed with `NODE_RESPONDER_KEY`. It makes no decisions.
 
-## Confirm Permanent
+The order is always: record who authorised it, act, store how to undo it. If the
+undo record cannot be stored, the action is taken back. If the responder's reply
+cannot be delivered, it undoes its own work.
 
-Admins can confirm an enforcement action as permanent:
+`enforcement-reaper` undoes expired actions, retries any undo that failed, and
+puts address blocks back if a reboot or another tool removed them.
 
-```http
-POST /api/v1/enforcement-actions/{action_id}/confirm
-Authorization: Bearer <admin-token>
-```
+## What it refuses
 
-Confirmation sets `confirmed_permanent=true`, clears `expires_at`, and moves the
-row to `rollback_state='confirmed'`. The action is then ignored by the reaper.
-Confirmation is audited with `audit_log()` like apply and revert events.
+- Freezing init, the kernel, the container runtime, `sshd`, `auditd` or Sentinel.
+- Blocking the host's own addresses, gateway or DNS servers, loopback, or a
+  range wider than /24 (IPv4) or /64 (IPv6).
+- A proposal that is altered, expired or already used.
+- A process that has exited, or whose pid now belongs to another.
+- Anything while a firewall adapter is in dry-run mode.
 
-## Reaper Operations
+## Limits
 
-Run the reaper as its own service:
+- A frozen process can be resumed by another process of the same user.
+- An alert's process has often exited by the time someone approves. The attack
+  chain shows its parents, which usually have not.
+- Pid reuse is detected by start time, allowing 30 seconds for clock
+  corrections on hosts with a large pid space, 2 seconds otherwise.
+- Freezing does not survive a reboot, because the process does not.
 
-```bash
-docker compose up enforcement-reaper
-```
+## Settings
 
-The reaper uses `FOR UPDATE SKIP LOCKED`, so multiple instances can run without
-processing the same action concurrently. Failed inverses move the row to
-`revert_failed`, emit an alert log, and schedule retry with backoff instead of
-crash-looping.
+| Variable | Default | Meaning |
+|---|---|---|
+| `NODE_RESPONDER_KEY` | none, required | Signs requests to the responder |
+| `ENFORCEMENT_DEFAULT_VENDOR` | `host` | Where approved proposals are applied |
+| `ENFORCEMENT_DEFAULT_TTL_SECONDS` | `900` | How long an action lasts. Between 60 and 86400 |
+| `ENFORCEMENT_REAPER_INTERVAL_SECONDS` | `30` | How often expiry is checked |
 
-The safest operating posture is to leave the default TTL short, investigate the
-event, and confirm permanent only after a human has checked blast radius.
+The other adapters (`iptables`, `nftables`, `aws_security_group`) apply address
+rules only, and do nothing unless `ENFORCE_MODE=true`.

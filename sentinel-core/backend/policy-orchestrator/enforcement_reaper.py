@@ -104,6 +104,34 @@ class EnforcementReaper:
 
         return result
 
+    def restore(self, vendor_name: str = "host") -> int:
+        """Put back address blocks that are still in force.
+
+        The kernel forgets them on reboot, and lifting one action also lifts any
+        other that covers the same address.
+        """
+        vendor = self.vendor_factory.get_vendor(vendor_name)
+        if vendor is None or not hasattr(vendor, "restore"):
+            return 0
+        restored = 0
+        for action in self.store.list_in_force(vendor_name):
+            try:
+                vendor.restore(action["rules"] or [])
+                if not self.store.is_in_force(action["action_id"]):
+                    # Released while we were putting it back.
+                    vendor.remove_rules(action["rules"] or [])
+                    continue
+                restored += 1
+            except Exception as exc:
+                self.alert_callback(
+                    {
+                        "type": "enforcement_restore_failed",
+                        "action_id": action["action_id"],
+                        "reason": str(exc),
+                    }
+                )
+        return restored
+
     @staticmethod
     def _log_alert(alert: dict[str, Any]) -> None:
         logger.error("enforcement_reaper_alert %s", alert)
@@ -127,6 +155,8 @@ def main() -> None:
 
     while True:
         reaper.run_once(limit=batch_size)
+        if os.environ.get("NODE_RESPONDER_KEY"):
+            reaper.restore()
         beat()
         time.sleep(interval)
 

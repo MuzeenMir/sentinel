@@ -29,7 +29,7 @@ Server and endpoint security platform: telemetry collection, AI-assisted detecti
 
 ```bash
 cd sentinel-core
-cp .env.example .env           # edit before starting
+./scripts/generate_env.sh       # creates .env with new secrets
 docker compose up -d
 ```
 

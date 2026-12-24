@@ -16,7 +16,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
     })
 
     const navTargets = [
-      { name: 'Dashboard', path: '/', heading: 'Security Overview' },
+      { name: 'Dashboard', path: '/', heading: 'Overview' },
       { name: 'Threats', path: '/threats', heading: 'Threats' },
       { name: 'Alerts', path: '/alerts', heading: 'Alerts' },
       { name: 'Policies', path: '/policies', heading: 'Active Policies' },
@@ -29,7 +29,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
     for (const { name, path, heading } of navTargets) {
       test(`sidebar link navigates to ${name} (${path})`, async ({ page }) => {
         await page.goto('/')
-        await expect(page.getByRole('heading', { name: 'Security Overview' })).toBeVisible({ timeout: 10_000 })
+        await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible({ timeout: 10_000 })
 
         const sidebarLink = page.locator('aside a', { hasText: name }).first()
         await sidebarLink.click()
@@ -113,7 +113,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
 
     test('profile dropdown shows username and logout option', async ({ page }) => {
       await page.goto('/')
-      await expect(page.getByRole('heading', { name: 'Security Overview' })).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible({ timeout: 10_000 })
 
       const profileButton = page.locator('[aria-label="User menu"]')
       await profileButton.click()
@@ -126,7 +126,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
 
     test('profile menu settings link navigates to settings', async ({ page }) => {
       await page.goto('/')
-      await expect(page.getByRole('heading', { name: 'Security Overview' })).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible({ timeout: 10_000 })
 
       await page.locator('[aria-label="User menu"]').click()
       await page.locator('[role="menu"]').getByText('Settings').click()

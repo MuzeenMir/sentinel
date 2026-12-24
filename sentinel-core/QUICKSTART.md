@@ -32,7 +32,7 @@ INTERNAL_SERVICE_TOKEN=<64+ random chars; same generator>
 Copy from the template:
 
 ```
-cp .env.example .env
+./scripts/generate_env.sh
 ```
 
 Open `.env` and replace every `replace-with-...` placeholder. The platform will not start otherwise.
@@ -113,7 +113,7 @@ echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-sentinel.conf
 ```bash
 git clone https://github.com/MuzeenMir/sentinel.git ~/sentinel
 cd ~/sentinel/sentinel-core
-cp .env.example .env
+./scripts/generate_env.sh
 ${EDITOR:-nano} .env       # fill in the 5 required vars
 docker compose up -d
 ```

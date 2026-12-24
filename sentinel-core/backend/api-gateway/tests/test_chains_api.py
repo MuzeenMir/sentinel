@@ -88,3 +88,28 @@ def test_unknown_and_malformed_ids_are_404(client):
 def test_database_outage_is_503_not_an_empty_list(client, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     assert client.get("/api/v1/chains").status_code == 503
+
+
+def test_overview_reports_when_the_sensor_was_last_heard(client):
+    stream = type(
+        "R", (), {"xrevrange": lambda self, name, count: [("1766570400000-0", {})]}
+    )()
+    with (
+        patch.object(asgi_app.core, "redis_client", stream),
+        patch.object(chain_store, "_query", side_effect=[[("high", 2)], [(NOW, 3)]]),
+    ):
+        body = client.get("/api/v1/node/overview").json()
+    assert body["last_event_at"] == "2025-12-24T10:00:00+00:00"
+    assert body["chains_by_severity"] == {"high": 2}
+    assert body["alerts_by_hour"] == [{"hour": NOW.isoformat(), "alerts": 3}]
+
+
+def test_overview_does_not_mistake_silence_for_an_outage(client):
+    silent = type("R", (), {"xrevrange": lambda self, name, count: []})()
+    with (
+        patch.object(asgi_app.core, "redis_client", silent),
+        patch.object(chain_store, "_query", return_value=[]),
+    ):
+        assert client.get("/api/v1/node/overview").json()["last_event_at"] is None
+    with patch.object(asgi_app.core, "redis_client", object()):
+        assert client.get("/api/v1/node/overview").status_code == 503

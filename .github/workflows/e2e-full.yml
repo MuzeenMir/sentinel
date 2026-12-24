@@ -44,6 +44,7 @@ jobs:
       DEFAULT_TENANT_ID: '1'
       DRL_SHADOW_MODE: 'true'
       INTERNAL_SERVICE_TOKEN: ci-e2e-internal-service-token
+      NODE_RESPONDER_KEY: ci-node-responder-key-not-a-secret-0001
       GRAFANA_PASSWORD: ci-e2e-grafana-password
       COMPOSE_FILE: docker-compose.yml:docker-compose.e2e.yml
       # The full pipeline e2e drives the legacy v1 services (data-collector,
@@ -72,6 +73,7 @@ jobs:
           ADMIN_EMAIL=${ADMIN_EMAIL}
           DRL_SHADOW_MODE=${DRL_SHADOW_MODE}
           INTERNAL_SERVICE_TOKEN=${INTERNAL_SERVICE_TOKEN}
+          NODE_RESPONDER_KEY=${NODE_RESPONDER_KEY}
           GRAFANA_PASSWORD=${GRAFANA_PASSWORD}
           EOF
       - name: Build full stack images

@@ -7,15 +7,18 @@ import { CopilotPage } from "./CopilotPage";
 
 const mockSummarize = vi.fn();
 const mockAsk = vi.fn();
-const mockConfirm = vi.fn();
+const mockApprove = vi.fn();
 
 vi.mock("../services/copilot", () => ({
   copilotApi: {
     summarize: (...args: unknown[]) => mockSummarize(...args),
     ask: (...args: unknown[]) => mockAsk(...args),
-    confirm: (...args: unknown[]) => mockConfirm(...args),
     propose: vi.fn(),
   },
+}));
+vi.mock("../services/containment", async (original) => ({
+  ...(await original<typeof import("../services/containment")>()),
+  containmentApi: { approve: (...args: unknown[]) => mockApprove(...args) },
 }));
 
 function renderPage() {
@@ -59,11 +62,13 @@ describe("CopilotPage", () => {
         ],
       },
     });
-    mockConfirm.mockResolvedValue({
+    mockApprove.mockResolvedValue({
       data: {
-        confirmed: true,
-        proposal: {},
-        forward_to: "policy-orchestrator/enforcement",
+        enforcement_action: {
+          action_id: "enf_1",
+          expires_at: "2026-12-24T12:15:00Z",
+          rollback_state: "active",
+        },
       },
     });
   });
@@ -82,7 +87,7 @@ describe("CopilotPage", () => {
     expect(screen.getByTestId("proposal-card")).toBeInTheDocument();
     expect(mockSummarize).toHaveBeenCalledWith("host-1");
     // Advisory only: nothing is confirmed/executed automatically.
-    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(mockApprove).not.toHaveBeenCalled();
   });
 
   it("confirms a proposal only after explicit human confirmation", async () => {
@@ -93,12 +98,14 @@ describe("CopilotPage", () => {
     await user.click(screen.getByRole("button", { name: /summarize/i }));
     await screen.findByTestId("proposal-card");
 
-    await user.click(screen.getByRole("button", { name: /review & confirm/i }));
-    expect(mockConfirm).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: /review and approve/i }),
+    );
+    expect(mockApprove).not.toHaveBeenCalled();
 
     await user.click(
-      screen.getByRole("button", { name: /confirm in enforcement/i }),
+      screen.getByRole("button", { name: /approve and apply/i }),
     );
-    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockApprove).toHaveBeenCalledTimes(1));
   });
 });

@@ -1,0 +1,128 @@
+"""Containment on the protected host itself, through the node responder.
+
+Unlike the firewall adapters this one has no dry-run mode: it either changed
+the host or reports failure. An approval that quietly does nothing is worse
+than one that is refused.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from typing import Any, Dict, List
+
+from vendors.base import BaseVendorAdapter
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+from _lib import responder_wire  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+_APPLY = {"DENY": "block", "RATE_LIMIT": "limit"}
+_REMOVE = {"DENY": "unblock", "RATE_LIMIT": "unlimit"}
+
+
+def _address(rule: Dict[str, Any]) -> str:
+    source = str(rule.get("source_ip") or "")
+    return source if "/" in source else source + str(rule.get("source_cidr") or "")
+
+
+class HostResponderAdapter(BaseVendorAdapter):
+    """Two kinds of rule: freeze a process tree, or block an address."""
+
+    @property
+    def name(self) -> str:
+        return "This host"
+
+    @property
+    def vendor_type(self) -> str:
+        return "host"
+
+    def translate_rules(self, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out = []
+        for rule in rules:
+            if rule.get("kind") == "process":
+                out.append(
+                    {
+                        "op": "freeze",
+                        "args": {"pid": rule["pid"], "seen_at": rule["seen_at"]},
+                    }
+                )
+            elif rule.get("action") in _APPLY:
+                out.append(
+                    {
+                        "op": _APPLY[rule["action"]],
+                        "args": {"address": _address(rule)},
+                    }
+                )
+            else:
+                raise responder_wire.ResponderError(
+                    f"this host cannot apply {rule.get('action')!r}"
+                )
+        return out
+
+    def apply_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Apply all of ``rules`` or none.
+
+        The result carries ``rules`` with what is needed to undo them, which for
+        a frozen process is only known afterwards.
+        """
+        applied: List[Dict[str, Any]] = []
+        try:
+            for rule, step in zip(rules, self.translate_rules(rules)):
+                result = responder_wire.call(step["op"], **step["args"])
+                if rule.get("kind") == "process":
+                    rule = {**rule, "frozen": result}
+                applied.append(rule)
+        except responder_wire.ResponderError as exc:
+            if applied:
+                undone = self.remove_rules(applied)
+                if not undone["success"]:
+                    logger.error("partial containment could not be undone: %s", undone)
+            return {"success": False, "message": str(exc), "errors": [str(exc)]}
+        return {"success": True, "message": "applied to this host", "rules": applied}
+
+    def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Undo ``rules``. Safe to repeat."""
+        errors = []
+        for rule in rules:
+            try:
+                if rule.get("kind") == "process":
+                    if rule.get("frozen"):
+                        responder_wire.call("thaw", **rule["frozen"])
+                elif rule.get("action") in _REMOVE:
+                    responder_wire.call(_REMOVE[rule["action"]], address=_address(rule))
+            except responder_wire.ResponderError as exc:
+                errors.append(str(exc))
+        return {
+            "success": not errors,
+            "message": "; ".join(errors) or "removed from this host",
+            "errors": errors,
+        }
+
+    def restore(self, rules: List[Dict[str, Any]]) -> None:
+        """Put address blocks back if a reboot or another action removed them.
+
+        Frozen processes are not restored: they do not outlive a reboot.
+        """
+        for step in self.translate_rules(
+            [r for r in rules if r.get("kind") != "process"]
+        ):
+            responder_wire.call(step["op"], **step["args"])
+
+    def get_status(self) -> Dict[str, Any]:
+        try:
+            return {
+                "vendor": self.vendor_type,
+                "available": True,
+                "enforce_mode": True,
+                **responder_wire.call("status", timeout=3),
+            }
+        except responder_wire.ResponderError as exc:
+            return {
+                "vendor": self.vendor_type,
+                "available": False,
+                "enforce_mode": True,
+                "error": str(exc),
+            }
