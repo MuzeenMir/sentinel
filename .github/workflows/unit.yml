@@ -118,7 +118,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for service in data-collector ai-engine api-gateway policy-orchestrator; do
+          for service in data-collector ai-engine api-gateway policy-orchestrator node-responder; do
             echo "::group::$service"
             # test_detect_e2e needs trained models, which ship out of band.
             (cd "$service" && PYTHONPATH="$PWD:$PWD/.." python -m pytest tests -q \

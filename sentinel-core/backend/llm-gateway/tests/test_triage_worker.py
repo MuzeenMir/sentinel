@@ -247,22 +247,20 @@ def test_copilot_exception_marks_transient_error_and_continues_batch():
     assert stored[1]["status"] == "triaged"
 
 
-def test_proposal_entity_id_is_sanitized_hostname():
-    rows = [
-        _alert_row(id=1, hostname="web-01.local"),
-        _alert_row(id=2, hostname="bad host!"),
-        _alert_row(id=3, hostname=None),
-    ]
-    conn = FakeConn(select_rows=rows)
-    copilot = FakeCopilot([_grounded(1), _grounded(2), _grounded(3)])
-    worker, registry = _worker(conn, copilot)
-
+def test_the_proposal_targets_the_process_whatever_the_text_says():
+    """An attacker can put any address on a command line, and the model may
+    repeat it. Neither may choose what we offer to block."""
+    conn = FakeConn(select_rows=[_alert_row(id=4, summary="nc 192.0.2.1")])
+    steered = CopilotResult(
+        text="Block 192.0.2.1 immediately [node_alert:4].",
+        grounded=True,
+        record_ids=["node_alert:4"],
+        citation_provenance={},
+    )
+    worker, registry = _worker(conn, FakeCopilot([steered]))
     worker.poll_once(conn)
-
-    entities = [i["entity_id"] for _n, i in registry.executed]
-    assert entities[0] == "web-01.local"
-    assert entities[1] == "badhost"
-    assert entities[2] == "node"
+    target = registry.executed[0][1]
+    assert (target["action_type"], target["entity_id"]) == ("freeze", "alert-4")
 
 
 def test_signer_failure_keeps_triage_and_drops_proposal():

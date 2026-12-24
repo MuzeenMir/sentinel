@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -104,8 +103,6 @@ _UPSERT_SQL = """
         updated_at = CURRENT_TIMESTAMP
 """
 
-# Proposal entity ids must satisfy tools.validate_entity_id's allowlist.
-_ENTITY_STRIP_RE = re.compile(r"[^A-Za-z0-9._-]")
 _RATIONALE_MAX = 500
 
 
@@ -153,11 +150,6 @@ def _default_context() -> SimpleNamespace:
     return SimpleNamespace(copilot=copilot, registry=registry, auditor=auditor)
 
 
-def _entity_from_hostname(hostname) -> str:
-    cleaned = _ENTITY_STRIP_RE.sub("", hostname or "")[:128]
-    return cleaned or "node"
-
-
 class TriageWorker:
     def __init__(
         self,
@@ -168,7 +160,6 @@ class TriageWorker:
         retry_base: int | None = None,
         retry_cap: int | None = None,
         proposal_severities=("critical", "high"),
-        proposal_action: str | None = None,
         proposal_ttl: int | None = None,
         inference_gate=None,
         heartbeat_path: str | None = None,
@@ -186,9 +177,6 @@ class TriageWorker:
             os.environ.get("TRIAGE_RETRY_CAP_SECONDS", "900")
         )
         self.proposal_severities = frozenset(proposal_severities)
-        self.proposal_action = proposal_action or os.environ.get(
-            "TRIAGE_PROPOSAL_ACTION", "quarantine"
-        )
         self.proposal_ttl = proposal_ttl or int(
             os.environ.get("TRIAGE_PROPOSAL_TTL_SECONDS", "900")
         )
@@ -285,8 +273,11 @@ class TriageWorker:
             draft = ctx.registry.execute(
                 "propose_reversible_action",
                 {
-                    "entity_id": _entity_from_hostname(alert.get("hostname")),
-                    "action_type": self.proposal_action,
+                    # Always the process that raised the alert. An address on
+                    # its command line was chosen by whoever ran it, and could
+                    # just as well be this network's DNS server.
+                    "entity_id": f"alert-{alert['id']}",
+                    "action_type": "freeze",
                     "ttl_seconds": self.proposal_ttl,
                     "rationale": rationale,
                 },

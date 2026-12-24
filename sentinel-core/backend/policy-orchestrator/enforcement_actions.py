@@ -115,11 +115,14 @@ class EnforcementActionStore:
                     rollback_state = 'confirmed',
                     updated_at = NOW()
                 WHERE action_id = %(action_id)s
+                  AND tenant_id IS NOT DISTINCT FROM %(tenant_id)s
+                  -- One that has ended cannot be made permanent.
+                  AND rollback_state = 'active' AND expires_at > NOW()
                 RETURNING
                     action_id, tenant_id, policy_id, vendor_name, rules,
                     expires_at, confirmed_permanent, rollback_state
                 """,
-                {"action_id": action_id},
+                {"action_id": action_id, "tenant_id": tenant_id},
             )
             row = cur.fetchone()
             conn.commit()
@@ -205,6 +208,11 @@ class EnforcementActionStore:
                               AND next_retry_at IS NOT NULL
                               AND next_retry_at <= NOW()
                           )
+                          -- Claimed by a process that died before finishing.
+                          OR (
+                              rollback_state = 'pending'
+                              AND updated_at < NOW() - INTERVAL '5 minutes'
+                          )
                       )
                     ORDER BY expires_at ASC
                     LIMIT %(limit)s
@@ -232,7 +240,92 @@ class EnforcementActionStore:
             cur.close()
             conn.close()
 
-    def mark_reverted(self, action_id: str, *, reason: str) -> None:
+    def claim_for_release(
+        self, action_id: str, *, tenant_id: int | None
+    ) -> dict[str, Any] | None:
+        """Take an action for an early undo, or None if it is not in force.
+
+        It is also made due now, so if this process dies or the undo fails the
+        reaper finishes the job, even for one that had been made permanent.
+        """
+        rows = self._tenant_query(
+            """
+            UPDATE enforcement_actions
+            SET rollback_state = 'pending', confirmed_permanent = false,
+                expires_at = NOW(), updated_at = NOW()
+            WHERE action_id = %(action_id)s
+              AND tenant_id IS NOT DISTINCT FROM %(tenant_id)s
+              AND rollback_state IN ('active', 'confirmed', 'revert_failed')
+            RETURNING action_id, vendor_name, rules
+            """,
+            {"action_id": action_id, "tenant_id": tenant_id},
+        )
+        return rows[0] if rows else None
+
+    def list_actions(
+        self, *, tenant_id: int | None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Actions in force first, then the most recently finished."""
+        return self._tenant_query(
+            """
+            SELECT action_id, policy_id, vendor_name, rules, created_at,
+                   expires_at, confirmed_permanent, rollback_state,
+                   reverted_at, revert_reason
+            FROM enforcement_actions
+            WHERE tenant_id IS NOT DISTINCT FROM %(tenant_id)s
+            ORDER BY (rollback_state = 'reverted'), created_at DESC
+            LIMIT %(limit)s
+            """,
+            {"tenant_id": tenant_id, "limit": max(1, min(limit, 500))},
+        )
+
+    def list_in_force(self, vendor_name: str) -> list[dict[str, Any]]:
+        """Every tenant's unexpired actions for one vendor. Owner role only."""
+        return self._tenant_query(
+            """
+            SELECT action_id, rules FROM enforcement_actions
+            WHERE vendor_name = %(vendor)s
+              AND rollback_state IN ('active', 'confirmed')
+              AND (confirmed_permanent OR expires_at > NOW())
+            """,
+            {"vendor": vendor_name},
+        )
+
+    def is_in_force(self, action_id: str) -> bool:
+        return bool(
+            self._tenant_query(
+                """
+                SELECT 1 FROM enforcement_actions
+                WHERE action_id = %(action_id)s
+                  AND rollback_state IN ('active', 'confirmed')
+                """,
+                {"action_id": action_id},
+            )
+        )
+
+    def _tenant_query(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        conn = self._connect()
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            if params.get("tenant_id") is not None:
+                cur.execute(
+                    "SELECT set_config('app.tenant_id', %(tenant_id)s, true)",
+                    {"tenant_id": str(params["tenant_id"])},
+                )
+            cur.execute(sql, params)
+            rows = [dict(row) for row in cur.fetchall()]
+            conn.commit()
+            return rows
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+            conn.close()
+
+    def mark_reverted(
+        self, action_id: str, *, reason: str, tenant_id: int | None = None
+    ) -> None:
         self._update_state(
             action_id,
             """
@@ -244,9 +337,12 @@ class EnforcementActionStore:
             WHERE action_id = %(action_id)s
             """,
             {"action_id": action_id, "reason": reason},
+            tenant_id,
         )
 
-    def mark_revert_failed(self, action_id: str, *, reason: str) -> None:
+    def mark_revert_failed(
+        self, action_id: str, *, reason: str, tenant_id: int | None = None
+    ) -> None:
         self._update_state(
             action_id,
             """
@@ -260,6 +356,7 @@ class EnforcementActionStore:
             WHERE action_id = %(action_id)s
             """,
             {"action_id": action_id, "reason": reason},
+            tenant_id,
         )
 
     def _update_state(
@@ -267,10 +364,18 @@ class EnforcementActionStore:
         action_id: str,
         sql: str,
         params: dict[str, Any],
+        tenant_id: int | None = None,
     ) -> None:
+        """The reaper connects as the owner and needs no tenant. Anyone else is
+        subject to row-level security, which hides the row without one."""
         conn = self._connect()
         cur = conn.cursor()
         try:
+            if tenant_id is not None:
+                cur.execute(
+                    "SELECT set_config('app.tenant_id', %(tenant_id)s, true)",
+                    {"tenant_id": str(tenant_id)},
+                )
             cur.execute(sql, params)
             conn.commit()
         except Exception:

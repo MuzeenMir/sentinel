@@ -48,6 +48,7 @@ NODE_DEFAULT = {
     "enforcement-reaper",
     "node-collector",
     "node-consumer",
+    "node-responder",
     "chain-worker",
     "llm-gateway",
 }
@@ -90,6 +91,23 @@ def test_every_long_running_service_returns_after_a_reboot():
     one_shot = {"db-migrate"}
     stuck = {n for n, s in services.items() if s.get("restart") in (None, "no")}
     assert stuck == one_shot
+
+
+def test_host_control_is_confined_to_the_responder():
+    """One small service may act on the host. Everything that can reach it is
+    listed here on purpose."""
+    services = _services()
+    svc = services["node-responder"]
+    assert svc["cap_drop"] == ["ALL"]
+    assert set(svc["cap_add"]) == {"KILL", "NET_ADMIN", "SYS_PTRACE"}
+    assert "privileged" not in svc and "ports" not in svc and svc["read_only"]
+    holders = {
+        name
+        for name, s in services.items()
+        if any("responder_socket" in str(v) for v in s.get("volumes") or [])
+        or any("NODE_RESPONDER_KEY" in str(e) for e in s.get("environment") or [])
+    }
+    assert holders == {"node-responder", "policy-orchestrator", "enforcement-reaper"}
 
 
 def test_gateway_can_read_what_it_serves():

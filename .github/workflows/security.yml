@@ -307,6 +307,7 @@ jobs:
       ADMIN_PASSWORD: Admin@123!DastCI
       ADMIN_EMAIL: admin@example.com
       INTERNAL_SERVICE_TOKEN: ci-dast-internal-service-token
+      NODE_RESPONDER_KEY: ci-node-responder-key-not-a-secret-0001
       GRAFANA_PASSWORD: dast_grafana_password
       DEFAULT_TENANT_ID: "1"
       BOOTSTRAP_TENANT_ID: "1"

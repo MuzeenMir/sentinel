@@ -28,7 +28,14 @@ from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, POLICIES_APPLIED  # noqa: E402
 from _lib.net import bind_host  # noqa: E402
 from _lib.proposal_sig import NonceGuard, ProposalError  # noqa: E402
-from enforcement_actions import EnforcementActionStore  # noqa: E402
+from containment import (  # noqa: E402
+    Containment,
+    ContainmentError,
+    EvidenceStore,
+    clamp_ttl,
+    describe,
+)
+from enforcement_actions import EnforcementActionStore, _connect_pg  # noqa: E402
 from proposal_approval import verify_approved_proposal  # noqa: E402
 
 # Initialize Flask app
@@ -96,6 +103,11 @@ rule_generator = RuleGenerator()
 vendor_factory = VendorFactory()
 policy_validator = PolicyValidator()
 enforcement_store = EnforcementActionStore.from_env()
+evidence_store = EvidenceStore(_connect_pg)
+
+
+def _containment() -> Containment:
+    return Containment(enforcement_store, vendor_factory, audit_log)
 
 
 def _enforcement_ttl_seconds(data):
@@ -154,8 +166,11 @@ def _rules_from_proposal(proposal):
     adapter acts on network identifiers, so ``entity_id`` must be an IP/CIDR.
     Raises ``ValueError`` if the action_type is unsupported or the entity is not
     an enforceable network identifier (the caller turns that into a 4xx and
-    enforces nothing).
+    enforces nothing). The exception is ``freeze``, whose entity is the alert
+    that names the process.
     """
+    if proposal.get("action_type") == "freeze":
+        return [evidence_store.alert_process(proposal.get("entity_id"))]
     action = _PROPOSAL_ACTION_MAP.get(proposal.get("action_type"))
     if action is None:
         raise ValueError(f"unsupported action_type: {proposal.get('action_type')!r}")
@@ -597,6 +612,7 @@ def rollback_policy(policy_id):
 
 @app.route("/api/v1/enforcement-actions/<action_id>/confirm", methods=["POST"])
 @require_role("admin")
+@require_tenant
 def confirm_enforcement_action(action_id):
     """Confirm a TTL-bound enforcement action as permanent."""
     try:
@@ -682,113 +698,147 @@ def enforce_proposal():
         # mis-enforced).
         try:
             rules = _rules_from_proposal(proposal)
-        except ValueError as exc:
+        except (ValueError, ContainmentError) as exc:
             logger.warning("Approved proposal is not enforceable: %s", _safe_log(exc))
             return jsonify(
                 {"error": "proposal is not enforceable", "enforced": False}
             ), 422
 
-        vendor_name = app.config["ENFORCEMENT_DEFAULT_VENDOR"]
-        vendor = vendor_factory.get_vendor(vendor_name)
-        if vendor is None:
-            return jsonify({"error": f"Unknown vendor: {vendor_name}"}), 500
-
-        # T-031 audit-then-act: record the authorized enforcement BEFORE any
-        # firewall side effect. If this audit write fails, nothing is applied and
-        # no record is created (mirrors the create_policy() ordering).
-        audit_log(
-            AuditCategory.POLICY,
-            "enforcement_authorized",
+        detail = {
+            "proposal_id": proposal["proposal_id"],
+            "entity_id": proposal.get("entity_id"),
+            "action_type": proposal.get("action_type"),
+            "source": "copilot_proposal",
+        }
+        action = _containment().apply(
+            rules=rules,
+            vendor_name=app.config["ENFORCEMENT_DEFAULT_VENDOR"],
+            reference=proposal["proposal_id"],
+            ttl_seconds=_enforcement_ttl_seconds(proposal),
+            approver=approval["approver"],
             tenant_id=get_tenant_id(),
-            detail={
-                "proposal_id": proposal["proposal_id"],
-                "approver": approval["approver"],
-                "entity_id": proposal.get("entity_id"),
-                "action_type": proposal.get("action_type"),
-            },
+            detail=detail,
         )
-
-        apply_result = vendor.apply_rules(rules)
-        if not apply_result.get("success"):
-            # The adapter didn't apply anything, so there is nothing to make
-            # reversible -- fail closed without a dangling record.
-            logger.error(
-                "Enforcement adapter %s failed for %s: %s",
-                vendor_name,
-                _safe_log(proposal.get("proposal_id")),
-                apply_result,
-            )
-            return jsonify(
-                {"error": "enforcement adapter failed", "details": apply_result}
-            ), 502
-
-        # Record the reversible contract so the reaper rolls it back at TTL.
-        expires_at = datetime.now(timezone.utc) + timedelta(
-            seconds=_enforcement_ttl_seconds(proposal)
-        )
-        try:
-            record = enforcement_store.create_active_record(
-                policy_id=proposal["proposal_id"],
-                vendor_name=vendor_name,
-                rules=rules,
-                apply_result=apply_result,
-                expires_at=expires_at,
-                tenant_id=get_tenant_id(),
-            )
-        except Exception as exc:
-            # The rule is applied but its reversible record didn't persist, so
-            # the reaper would never roll it back. Compensate immediately --
-            # remove the just-applied rule rather than leave an un-revertible
-            # enforcement change. Best-effort; a failed rollback is logged loudly.
-            logger.error(
-                "Failed to record enforcement for %s; rolling back applied rule: %s",
-                _safe_log(proposal.get("proposal_id")),
-                exc,
-            )
-            try:
-                vendor.remove_rules(rules)
-            except Exception:
-                logger.exception(
-                    "Compensating rollback FAILED for %s -- manual review required",
-                    _safe_log(proposal.get("proposal_id")),
-                )
-            return jsonify({"error": "Failed to record enforcement"}), 500
-
-        audit_log(
-            AuditCategory.POLICY,
-            "enforcement_applied",
-            tenant_id=get_tenant_id(),
-            detail={
-                "action_id": record["action_id"],
-                "proposal_id": proposal["proposal_id"],
-                "approver": approval["approver"],
-                "entity_id": proposal.get("entity_id"),
-                "action_type": proposal.get("action_type"),
-                "vendor": vendor_name,
-                "expires_at": expires_at.isoformat(),
-                "rollback_state": "active",
-                "source": "copilot_proposal",
-            },
-        )
-
         return jsonify(
             {
                 "message": "Proposal enforced (reversible, TTL-bound)",
                 "enforcement_action": {
-                    "action_id": record["action_id"],
+                    **action,
                     "proposal_id": proposal["proposal_id"],
-                    "approver": approval["approver"],
                     "entity_id": proposal.get("entity_id"),
                     "action_type": proposal.get("action_type"),
-                    "expires_at": expires_at.isoformat(),
-                    "rollback_state": "active",
                 },
             }
         ), 201
 
+    except ContainmentError as exc:
+        return jsonify({"error": str(exc), "enforced": False}), exc.status
     except Exception as exc:
         logger.error("Enforce proposal error: %s", exc)
         return jsonify({"error": "Failed to enforce proposal"}), 500
+
+
+# --- containment: what is in force, and direct action on evidence -------------
+
+
+@app.route("/api/v1/containment", methods=["GET"])
+@require_role("admin", "operator", "security_analyst")
+@require_tenant
+def list_containment():
+    """Actions in force, then recent ones, and whether this host can be reached."""
+    try:
+        rows = enforcement_store.list_actions(tenant_id=get_tenant_id())
+    except Exception as exc:
+        logger.error("List containment error: %s", exc)
+        return jsonify({"error": "Failed to read containment"}), 500
+    vendor = vendor_factory.get_vendor(app.config["ENFORCEMENT_DEFAULT_VENDOR"])
+    status = vendor.get_status() if vendor else {}
+    return jsonify(
+        {
+            "target": {
+                "name": app.config["ENFORCEMENT_DEFAULT_VENDOR"],
+                "available": bool(status.get("available")),
+                "dry_run": status.get("enforce_mode") is False,
+            },
+            "actions": [
+                {
+                    "action_id": row["action_id"],
+                    "state": row["rollback_state"],
+                    "permanent": row["confirmed_permanent"],
+                    "created_at": row["created_at"].isoformat(),
+                    "expires_at": row["expires_at"].isoformat()
+                    if row["expires_at"]
+                    else None,
+                    "ended_at": row["reverted_at"].isoformat()
+                    if row["reverted_at"]
+                    else None,
+                    "reason": row["revert_reason"],
+                    **describe(row["rules"]),
+                }
+                for row in rows
+            ],
+        }
+    ), 200
+
+
+@app.route("/api/v1/containment/process", methods=["POST"])
+@require_role("admin")
+@require_tenant
+def freeze_chain_process():
+    """Freeze a process that an attack chain points at.
+
+    The body names a chain and a process within it, not a pid, so this can only
+    reach processes Sentinel holds evidence about. No model output is involved:
+    chains are computed, and the approver is the signed-in admin.
+    """
+    data = request.get_json(silent=True) or {}
+    approver = (getattr(g, "current_user", {}) or {}).get("username")
+    if not approver:
+        return jsonify({"error": "authenticated approver required"}), 403
+    chain_id, node_id = str(data.get("chain_id", "")), str(data.get("node_id", ""))
+    try:
+        rule = evidence_store.chain_process(chain_id, node_id)
+        action = _containment().apply(
+            rules=[rule],
+            vendor_name="host",
+            reference=f"chain:{chain_id}",
+            ttl_seconds=clamp_ttl(
+                data.get("ttl_seconds"), app.config["ENFORCEMENT_DEFAULT_TTL_SECONDS"]
+            ),
+            approver=approver,
+            tenant_id=get_tenant_id(),
+            detail={
+                "action_type": "freeze",
+                "source": "attack_chain",
+                "chain_id": chain_id,
+                "process": rule["name"],
+                "pid": rule["pid"],
+            },
+        )
+    except ContainmentError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except Exception as exc:
+        logger.error("Freeze error: %s", exc)
+        return jsonify({"error": "Failed to freeze the process"}), 500
+    return jsonify({"enforcement_action": action}), 201
+
+
+@app.route("/api/v1/containment/<action_id>/release", methods=["POST"])
+@require_role("admin")
+@require_tenant
+def release_containment(action_id):
+    """Undo an action before it expires."""
+    approver = (getattr(g, "current_user", {}) or {}).get("username") or "admin"
+    try:
+        released = _containment().release(
+            action_id, approver=approver, tenant_id=get_tenant_id()
+        )
+    except ContainmentError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except Exception as exc:
+        logger.error("Release error: %s", exc)
+        return jsonify({"error": "Failed to release"}), 500
+    return jsonify({"enforcement_action": released}), 200
 
 
 @app.route("/enforcement/<entity>", methods=["GET"])
