@@ -63,14 +63,46 @@ class ProcessTable:
         ) as f:
             return f.read()
 
-    def get(self, pid: int) -> Proc | None:
+    def _stat(self, directory: str) -> list[str] | None:
+        """The fields after the name, or None if it has gone."""
         try:
-            stat = self._read(str(pid), "stat")
+            stat = self._read(directory, "stat")
         except OSError:
             return None
         # The name is in parentheses and may itself contain spaces and ")".
-        fields = stat[stat.rindex(")") + 2 :].split()
-        return Proc(pid, int(fields[1]), fields[0], int(fields[19]))
+        return stat[stat.rindex(")") + 2 :].split()
+
+    def _working_thread(self, pid: int) -> str | None:
+        """The /proc directory of a thread of ``pid`` that has not ended.
+
+        A process whose first thread ended looks like a zombie, with no
+        executable or mounts, for as long as its other threads keep working.
+        """
+        try:
+            threads = os.listdir(os.path.join(self.root, str(pid), "task"))
+        except OSError:
+            return None
+        for thread in threads:
+            directory = os.path.join(str(pid), "task", thread)
+            fields = self._stat(directory)
+            if fields is not None and fields[0] not in "ZX":
+                return directory
+        return None
+
+    def _directory(self, pid: int) -> str:
+        fields = self._stat(str(pid))
+        if fields is not None and fields[0] in "ZX":
+            return self._working_thread(pid) or str(pid)
+        return str(pid)
+
+    def get(self, pid: int) -> Proc | None:
+        fields = self._stat(str(pid))
+        if fields is None:
+            return None
+        state = fields[0]
+        if state in "ZX" and (thread := self._working_thread(pid)):
+            state = (self._stat(thread) or fields)[0]
+        return Proc(pid, int(fields[1]), state, int(fields[19]))
 
     def all(self) -> dict[int, Proc]:
         pids = (int(name) for name in os.listdir(self.root) if name.isdigit())
@@ -79,7 +111,7 @@ class ProcessTable:
 
     def _link(self, pid: int, *parts: str) -> str:
         try:
-            return os.readlink(os.path.join(self.root, str(pid), *parts))
+            return os.readlink(os.path.join(self.root, self._directory(pid), *parts))
         except OSError:
             return ""
 
@@ -98,7 +130,7 @@ class ProcessTable:
     def is_sentinel(self, pid: int) -> bool:
         """Whether this process belongs to a service that undoing depends on."""
         ours = _shared_mounts(self._read_or_empty("self", "mountinfo"))
-        theirs = _shared_mounts(self._read_or_empty(str(pid), "mountinfo"))
+        theirs = _shared_mounts(self._read_or_empty(self._directory(pid), "mountinfo"))
         return bool(ours & theirs)
 
     def _read_or_empty(self, *parts: str) -> str:
@@ -263,11 +295,11 @@ class ProcessControl:
 
 
 def wait_stopped(table: ProcessTable, pid: int, timeout: float = 2.0) -> bool:
-    """Whether ``pid`` reaches the stopped state. The signal is asynchronous."""
+    """Whether ``pid`` stops, or ends first. The signal is asynchronous."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         proc = table.get(pid)
-        if proc is None or proc.state in "Tt":
+        if proc is None or proc.state in "TtZX":
             return True
         time.sleep(0.01)
     return False
