@@ -181,19 +181,45 @@ class TestLockout:
             )
         assert _login(client, user).status_code == 200
 
-    def test_one_password_against_many_accounts_is_slowed(self, client, monkeypatch):
+    @pytest.fixture
+    def counting(self, monkeypatch):
         monkeypatch.setattr(auth_mod.limiter, "enabled", True)
         monkeypatch.setattr(
             auth_mod.limiter, "_limiter", FixedWindowRateLimiter(MemoryStorage())
         )
-        codes = [
-            client.post(
-                "/api/v1/auth/login", json={"username": f"user{n}", "password": 1}
-            ).status_code
-            for n in range(61)
-        ]
-        assert 429 not in codes[:60]
-        assert codes[60] == 429
+
+    @pytest.mark.parametrize(
+        "path, body",
+        [
+            ("login", {"username": "nobody{n}", "password": 1}),
+            ("mfa/challenge", {"mfa_token": "bogus{n}", "code": "1"}),
+            ("refresh", {}),
+            ("sso/oidc/callback", {}),
+        ],
+    )
+    def test_strangers_cannot_use_up_everyones_allowance(
+        self, client, counting, monkeypatch, path, body
+    ):
+        """All of them arrive from the gateway, which limits each client."""
+        user = _create_user(mfa=path == "mfa/challenge")
+        url = f"/api/v1/auth/{path}"
+        for n in range(70):
+            forged = {k: str(v).format(n=n) for k, v in body.items()}
+            client.post(url, json=forged)
+
+        if path == "sso/oidc/callback":
+            assert client.post(url, json={}).status_code == 501
+            return
+        if path == "refresh":
+            token = auth_mod.create_refresh_token(identity=str(user.id))
+            assert client.post(url, headers=_auth_header(token)).status_code == 200
+            return
+        resp = _login(client, user)
+        assert resp.status_code == 200
+        if path == "mfa/challenge":
+            code = pyotp.TOTP(user.mfa_secret).now()
+            answer = {"mfa_token": resp.json["mfa_token"], "code": code}
+            assert client.post(url, json=answer).status_code == 200
 
 
 class TestSecondFactor:

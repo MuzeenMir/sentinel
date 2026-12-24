@@ -108,10 +108,11 @@ def _caller_key() -> str:
 
     Everyone arrives through the gateway, from one address. Counting by address
     alone would let one busy user, or one guessing at codes, use up everybody's
-    allowance.
+    allowance. Limits per client are the gateway's, which sees who is asking.
     """
     try:
-        verify_jwt_in_request(optional=True)
+        # Refresh tokens too, or renewing a session would count by address.
+        verify_jwt_in_request(optional=True, verify_type=False)
         identity = get_jwt_identity()
     except Exception:  # noqa: BLE001 - any unusable token means "not signed in"
         identity = None
@@ -504,8 +505,6 @@ def register():
 
 @app.route("/api/v1/auth/login", methods=["POST"])
 @limiter.limit("5 per minute", key_func=_login_key)
-# One password tried against many accounts never reaches the limit above.
-@limiter.limit("60 per minute", key_func=get_remote_address)
 def login():
     try:
         data = request.get_json()
@@ -627,7 +626,6 @@ def login():
 
 @app.route("/api/v1/auth/mfa/challenge", methods=["POST"])
 @limiter.limit("5 per minute; 30 per hour", key_func=_challenge_key)
-@limiter.limit("60 per minute")
 def mfa_challenge():
     """Complete MFA challenge: exchange mfa_token + TOTP code for full JWT."""
     try:
@@ -1195,6 +1193,10 @@ for _name in ("mfa.mfa_verify", "mfa.mfa_disable", "mfa.mfa_backup_codes"):
         app.view_functions[_name] = limiter.limit("5 per minute; 30 per hour")(
             app.view_functions[_name]
         )
+# Used before anyone is signed in, so an allowance here would be shared by all.
+for _name in ("oidc", "saml", "scim"):
+    if _name in app.blueprints:
+        limiter.exempt(app.blueprints[_name])
 # Probed every few seconds. A 429 here marks a healthy service as failed.
 for _name in ("health_check", "prometheus_metrics"):
     if _name in app.view_functions:
