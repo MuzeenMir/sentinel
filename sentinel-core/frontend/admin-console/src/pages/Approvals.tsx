@@ -86,6 +86,13 @@ export function Approvals() {
         </div>
       )}
 
+      {items.length >= 200 && (
+        <p className="text-sm text-amber-200">
+          Showing the 200 most urgent, critical first. There may be more:
+          approve or fix the source of these to see the rest.
+        </p>
+      )}
+
       <div className="space-y-4">
         {items.map((item: PendingProposal) => (
           <div key={item.proposal.proposal_id} className="space-y-2">

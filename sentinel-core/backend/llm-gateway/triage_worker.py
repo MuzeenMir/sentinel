@@ -79,13 +79,18 @@ _UNOFFERED_SQL = (
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
     + " FROM node_alerts a"
     + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
-    + " WHERE t.id IS NULL AND a.severity = ANY(%s)"
+    # What counts is a stored proposal, not a triage row, so that one which could
+    # not be made is tried again. Older alerts are past approving.
+    + " WHERE COALESCE(t.proposal, 'null'::jsonb) = 'null'::jsonb"
+    + " AND a.severity = ANY(%s) AND NOT a.id = ANY(%s)"
+    + " AND a.created_at > CURRENT_TIMESTAMP - make_interval(secs => %s)"
     + " ORDER BY (a.severity <> 'critical'), a.id DESC LIMIT 200"
 )
 _OFFER_SQL = """
     INSERT INTO node_alert_triage (alert_id, status, attempts, proposal, provider, model)
     VALUES (%s, 'pending', 0, %s::jsonb, %s, %s)
-    ON CONFLICT (alert_id) DO NOTHING
+    ON CONFLICT (alert_id) DO UPDATE SET proposal = EXCLUDED.proposal
+    WHERE COALESCE(node_alert_triage.proposal, 'null'::jsonb) = 'null'::jsonb
 """
 
 UPSERT_COLS = (
@@ -313,27 +318,40 @@ class TriageWorker:
         later answers. An attacker influences what the model reads and how long
         it takes, so neither may decide whether an admin gets to act.
         """
-        with conn.cursor() as cur:
-            cur.execute(_UNOFFERED_SQL, (list(self.proposal_severities),))
-            alerts = [dict(zip(ALERT_COLS, row)) for row in cur.fetchall()]
-        offered = 0
-        for alert in alerts:
-            summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
-            try:
-                proposal, problem = self._draft_proposal(ctx, alert, summary)
-                if proposal is None:
-                    raise RuntimeError(problem)
-                with conn.cursor() as cur:
-                    cur.execute(
-                        _OFFER_SQL,
-                        (alert["id"], json.dumps(proposal), self.provider, self.model),
-                    )
-                conn.commit()
-                offered += 1
-            except Exception as exc:  # noqa: BLE001 - one bad alert must not hide the rest
-                conn.rollback()
-                logger.error("No proposal for alert %s: %r", alert["id"], exc)
+        offered, failed = 0, []
+        while alerts := self._unoffered(conn, failed):
+            for alert in alerts:
+                if self._offer_one(conn, ctx, alert):
+                    offered += 1
+                else:
+                    failed.append(alert["id"])  # tried again next cycle
         return offered
+
+    def _unoffered(self, conn, skip: list[int]) -> list[dict]:
+        with conn.cursor() as cur:
+            cur.execute(
+                _UNOFFERED_SQL,
+                (list(self.proposal_severities), skip, self.approval_seconds),
+            )
+            return [dict(zip(ALERT_COLS, row)) for row in cur.fetchall()]
+
+    def _offer_one(self, conn, ctx, alert: dict) -> bool:
+        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
+        try:
+            proposal, problem = self._draft_proposal(ctx, alert, summary)
+            if proposal is None:
+                raise RuntimeError(problem)
+            with conn.cursor() as cur:
+                cur.execute(
+                    _OFFER_SQL,
+                    (alert["id"], json.dumps(proposal), self.provider, self.model),
+                )
+            conn.commit()
+            return True
+        except Exception as exc:  # noqa: BLE001 - one bad alert must not hide the rest
+            conn.rollback()
+            logger.error("No proposal for alert %s: %r", alert["id"], exc)
+            return False
 
     def _draft_proposal(self, ctx, alert: dict, summary: str):
         """Draft (never execute) a signed reversible action for human review."""

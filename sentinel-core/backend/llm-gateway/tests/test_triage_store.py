@@ -107,7 +107,7 @@ def test_query_lists_every_proposal_but_only_grounded_text():
     assert "status = 'triaged'" not in flat
     assert "CASE WHEN t.grounded THEN t.triage_text END" in flat
     # newest first, bounded
-    assert "ORDER BY t.alert_id DESC" in flat
+    assert "ORDER BY (a.severity <> 'critical'), t.alert_id DESC" in flat
     assert params == (10,)
 
 

@@ -49,7 +49,7 @@ _SELECT_SQL = (
     "AND COALESCE((t.proposal->>'approve_by')::numeric, "
     "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
     " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) "
-    "ORDER BY t.alert_id DESC LIMIT %s"
+    "ORDER BY (a.severity <> 'critical'), t.alert_id DESC LIMIT %s"
 )
 
 

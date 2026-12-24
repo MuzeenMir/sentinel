@@ -65,12 +65,12 @@ class FakeCursor:
 
     def fetchall(self):
         if "severity = ANY" in self._sql:  # alerts with nothing to approve yet
-            wanted = self._conn.executed[-1][1][0]
+            wanted, skip, _window = self._conn.executed[-1][1]
             offered = _offers(self._conn)
             return [
                 row
                 for row in self._conn.select_rows
-                if row[3] in wanted and row[0] not in offered
+                if row[3] in wanted and row[0] not in offered and row[0] not in skip
             ]
         return self._conn.select_rows
 
@@ -178,7 +178,7 @@ def _upserts(conn):
     return [
         (sql, p)
         for sql, p in conn.executed
-        if "INSERT INTO node_alert_triage" in sql and "DO UPDATE" in sql
+        if "INSERT INTO node_alert_triage" in sql and "triage_text" in sql
     ]
 
 
