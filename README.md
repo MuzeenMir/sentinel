@@ -34,8 +34,9 @@ sudo sentinel-core/deploy/node/sentinel-node install
 
 It installs what is missing, creates new secrets, builds and starts the
 services, and then checks the whole path from a command run on the host to an
-approved action reaching it. Run `doctor` instead of `install` to repeat those
-checks, or `uninstall` to undo everything. The console listens on this host only.
+approved action reaching it. It runs from `/opt/sentinel`. Afterwards
+`sudo sentinel-node doctor` repeats the checks and `sudo sentinel-node uninstall`
+undoes everything. The console listens on this host only.
 
 ## Quick start (dev)
 

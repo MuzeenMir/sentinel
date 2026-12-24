@@ -10,6 +10,10 @@
 set -euo pipefail
 
 CORE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+# Root runs this at boot, so it must not run from a checkout someone else can
+# edit. Installing copies it here, owned by root, and everything runs from here.
+HOME_DIR=/opt/sentinel
+LINK=/usr/local/sbin/sentinel-node
 ENV_FILE="$CORE/.env"
 UNIT=/etc/systemd/system/sentinel.service
 RULES=/etc/audit/rules.d/sentinel.rules
@@ -98,8 +102,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$CORE/deploy/node/sentinel-node start
-ExecStop=$CORE/deploy/node/sentinel-node stop
+ExecStart=$HOME_DIR/deploy/node/sentinel-node start
+ExecStop=$HOME_DIR/deploy/node/sentinel-node stop
 TimeoutStartSec=600
 
 [Install]
@@ -109,7 +113,26 @@ EOF
   systemctl enable docker sentinel >/dev/null 2>&1
 }
 
+install_files() {
+  mkdir -p "$HOME_DIR"
+  # Files dropped from a newer version should not linger. The settings stay.
+  find "$HOME_DIR" -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf {} +
+  tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
+    --exclude=__pycache__ -cf - . | tar -C "$HOME_DIR" --no-same-owner -xf -
+  if [[ -f "$CORE/.env" && ! -f "$HOME_DIR/.env" ]]; then
+    install -m 0600 "$CORE/.env" "$HOME_DIR/.env"
+  fi
+  chown -R root:root "$HOME_DIR"
+  chmod -R go-w "$HOME_DIR"
+  ln -sfn "$HOME_DIR/deploy/node/sentinel-node" "$LINK"
+}
+
 cmd_install() {
+  if [[ "$CORE" != "$HOME_DIR" ]]; then
+    say "Copying to $HOME_DIR"
+    install_files
+    exec "$HOME_DIR/deploy/node/sentinel-node" install
+  fi
   install_packages
   if ! docker info >/dev/null 2>&1 && has_systemd; then systemctl start docker; fi
   docker info >/dev/null 2>&1 || fail "Docker is installed but not running"
@@ -123,6 +146,7 @@ cmd_install() {
   cmd_doctor
   say ""
   say "Console:  http://localhost:3000 (this host only; use an SSH tunnel from elsewhere)"
+  say "Check it: sudo sentinel-node doctor"
   say "Sign in:  $(setting ADMIN_USERNAME), password is ADMIN_PASSWORD in $ENV_FILE"
 }
 
@@ -205,6 +229,7 @@ cmd_uninstall() {
     compose down --volumes --remove-orphans
     rm -rf "$TAP_DIR"
     say "Removed Sentinel and its data. $ENV_FILE is kept."
+    rm -f "$LINK"
   else
     compose down --remove-orphans
     say "Removed Sentinel. Its data is kept; add --purge to delete it."
@@ -218,6 +243,15 @@ cmd_uninstall() {
 usage() { sed -n '2,9s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
 command="${1:-help}"
+# From a checkout, act on what is installed rather than on the checkout.
+case "$command" in
+  doctor | uninstall | start | stop)
+    if [[ "$CORE" != "$HOME_DIR" && $EUID -eq 0 ]]; then
+      [[ -x "$HOME_DIR/deploy/node/sentinel-node" ]] || fail "not installed"
+      exec "$HOME_DIR/deploy/node/sentinel-node" "$@"
+    fi
+    ;;
+esac
 case "$command" in
   install | doctor | uninstall | start | stop)
     [[ $EUID -eq 0 ]] || fail "run this with sudo"

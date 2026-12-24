@@ -30,20 +30,24 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - name: Install
         run: sudo "$NODE/sentinel-node" install
+      - name: Nothing root runs can be changed by anyone else
+        run: |
+          test -z "$(sudo find /opt/sentinel \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
+          test "$(sudo stat -c %a /opt/sentinel/.env)" = 600
       - name: Contain a process and let it go
-        run: sudo python3 "$NODE/containment_check.py"
+        run: sudo python3 /opt/sentinel/deploy/node/containment_check.py
       - name: Restart Docker, as a reboot would
         run: |
           sudo systemctl restart docker
-          sudo "$NODE/sentinel-node" doctor
+          sudo sentinel-node doctor
       - name: Logs
         if: failure()
         run: |
-          sudo docker compose --project-directory sentinel-core ps -a
-          sudo docker compose --project-directory sentinel-core logs --tail 40
+          sudo docker compose --project-directory /opt/sentinel ps -a
+          sudo docker compose --project-directory /opt/sentinel logs --tail 40
           sudo tail -5 /var/log/audit/audit.log || true
       - name: Uninstall
         run: |
-          sudo "$NODE/sentinel-node" uninstall --purge
+          sudo sentinel-node uninstall --purge
           test -z "$(sudo docker ps -aq --filter name=sentinel-)"
           ! sudo nft list table inet sentinel 2>/dev/null

@@ -29,6 +29,7 @@ _SEP = "\x1f"
 _JOIN_MAX_ARGS, _JOIN_MAX_BYTES = 16, 1000  # what bpftrace's join() keeps
 _MAX_CMDLINE = 65_536  # so that one command cannot flush the log
 _CUT = "[arguments truncated]"
+_UNPROVEN = "[later arguments as reported by the process]"
 _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 
 # Strings from the process come last in each message, and bpftrace emits every
@@ -92,12 +93,13 @@ class Proc:
     def argv(self, pid: int) -> list[str]:
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                raw = f.read(_MAX_CMDLINE)
+                raw = f.read(_MAX_CMDLINE + 1)
         except OSError:
             return []
+        cut = len(raw) > _MAX_CMDLINE
+        raw = raw[:_MAX_CMDLINE].removesuffix(b"\0")
         argv = [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0")]
-        # A complete command line ends with the separator.
-        return argv[:-1] if raw.endswith(b"\0") else [*argv, _CUT]
+        return [*argv, _CUT] if cut else argv
 
 
 def _size(argument: str) -> int:
@@ -152,9 +154,11 @@ class Pairing:
         if argv and not _may_be_cut(argv):
             return argv
         full = self._proc.argv(pid)
-        # A process can rewrite its own copy, so it may only add to what the
-        # kernel saw at launch, never replace it.
-        if full and _extends(full, argv):
+        # A process can rewrite its own copy, so that may only add to what the
+        # kernel saw at launch, and what it adds is marked as unproven.
+        if argv and full and _extends(full, argv):
+            return full if full[-1] == _CUT else [*full, _UNPROVEN]
+        if full and not argv:
             return full
         return [*argv, _CUT] if argv else []
 

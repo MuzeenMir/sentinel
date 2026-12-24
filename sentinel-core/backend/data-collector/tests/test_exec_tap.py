@@ -87,7 +87,7 @@ def test_padding_cannot_hide_the_end_of_a_command():
     whole = [*padded, "-T", "/etc/shadow"]
     alive = Pairing(Host(argv=whole))
     launch = _feed(alive, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
-    assert launch.argv == whole
+    assert launch.argv == [*whole, "[later arguments as reported by the process]"]
     gone = Pairing(Host())
     launch = _feed(gone, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
     assert launch.argv[-1] == "[arguments truncated]"
@@ -98,6 +98,20 @@ def test_a_process_cannot_rewrite_what_the_kernel_saw():
     tap = Pairing(Host(argv=["curl", *["harmless"] * 20]))
     launch = _feed(tap, *_enter(9, "/usr/bin/curl", *seen), _return(9, 0, "curl"))
     assert launch.argv == [*seen, "[arguments truncated]"]
+
+
+def test_a_bounded_read_cannot_end_looking_complete(monkeypatch, tmp_path):
+    """Argument sizes are the attacker's, so one can end exactly at the bound."""
+    import exec_tap
+
+    monkeypatch.setattr(exec_tap, "_MAX_CMDLINE", 8)
+    real = open
+    path = tmp_path / "cmdline"
+    monkeypatch.setattr("builtins.open", lambda *a, **k: real(path, "rb"))
+    path.write_bytes(b"sh\0aaaa\0rest\0")
+    assert exec_tap.Proc().argv(1)[-1] == "[arguments truncated]"
+    path.write_bytes(b"sh\0aaaa\0")
+    assert exec_tap.Proc().argv(1) == ["sh", "aaaa"]
 
 
 def test_length_is_measured_in_bytes():
