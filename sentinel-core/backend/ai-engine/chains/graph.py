@@ -102,6 +102,17 @@ class Process:
 
 
 @dataclass(frozen=True)
+class Step:
+    """One signal observed on one process."""
+
+    ts: float
+    event_id: str
+    proc: Process
+    signal: Signal
+    image: Image
+
+
+@dataclass(frozen=True)
 class ArtifactEdge:
     writer: Process
     runner: Process

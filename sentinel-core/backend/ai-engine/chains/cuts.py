@@ -17,20 +17,18 @@ commands outside the chain that started later are, as ``collateral``.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import Iterable, Optional
 
-if TYPE_CHECKING:
-    from chains.engine import Step
-    from chains.graph import ArtifactEdge, Process
+from chains.graph import ArtifactEdge, Process, Step
 
 _MAX_WALK = 20_000
 _COLLATERAL_COST = 0.02  # weight given up per other command blocked
 
 
 def compute_cuts(
-    members: Iterable["Process"],
-    steps: list["Step"],
-    artifacts: list["ArtifactEdge"],
+    members: Iterable[Process],
+    steps: list[Step],
+    artifacts: list[ArtifactEdge],
     detected_at: float,
 ) -> tuple[dict[str, dict], Optional[str]]:
     """Return ({process key: cut}, key of the best cut or None)."""
@@ -42,14 +40,14 @@ def compute_cuts(
     # Blocking those is the point, not a cost.
     involved = set()
     for step in steps:
-        node: Optional["Process"] = step.proc
+        node: Optional[Process] = step.proc
         while node is not None and node.key not in involved:
             involved.add(node.key)
             node = node.parent
-    by_proc: dict[str, list["Step"]] = defaultdict(list)
+    by_proc: dict[str, list[Step]] = defaultdict(list)
     for step in later:
         by_proc[step.proc.key].append(step)
-    feeds: dict[str, list["ArtifactEdge"]] = defaultdict(list)
+    feeds: dict[str, list[ArtifactEdge]] = defaultdict(list)
     for edge in artifacts:
         feeds[edge.writer.key].append(edge)
 
@@ -89,8 +87,8 @@ def compute_cuts(
 
 
 def _stopped_or_prevented(
-    target: "Process", feeds: dict[str, list["ArtifactEdge"]], cut_at: float
-) -> tuple[dict[str, "Process"], bool]:
+    target: Process, feeds: dict[str, list[ArtifactEdge]], cut_at: float
+) -> tuple[dict[str, Process], bool]:
     """Everything stopped with ``target`` or unable to start afterwards, and
     whether that relies on a parent link we inferred rather than observed."""
     reached = {target.key: target}

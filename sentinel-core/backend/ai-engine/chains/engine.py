@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional
 
 from chains.cuts import compute_cuts
-from chains.graph import ArtifactEdge, Image, Process, ProcessGraph
+from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
 from chains.signals import (
     PACKAGE_MANAGERS,
     ROUTINE_FOR_PACKAGES,
@@ -34,17 +34,6 @@ from chains.signals import (
 _CHAIN_NAMESPACE = uuid.UUID("5a5b0f1e-4c1d-5e0b-9f0a-7d1c2e3f4a5b")
 _CONTEXT_CHILDREN = 25  # plain children shown under an alert-level process
 _MAX_NODES = 300
-
-
-@dataclass(frozen=True)
-class Step:
-    """One signal observed on one process."""
-
-    ts: float
-    event_id: str
-    proc: Process
-    signal: Signal
-    image: Image
 
 
 @dataclass
