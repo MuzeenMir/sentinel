@@ -63,13 +63,36 @@ _SELECT_SQL = (
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
     + " FROM node_alerts a"
     + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
-    + " WHERE t.id IS NULL"
+    + " WHERE t.id IS NULL OR t.status = 'pending'"
     + " OR (t.status = 'failed' AND t.attempts < %s)"
     + " OR (t.status = 'error' AND t.updated_at <"
     + " CURRENT_TIMESTAMP - make_interval(secs =>"
     + " LEAST(%s, %s * POWER(2, t.attempts))))"
-    + " ORDER BY (t.id IS NOT NULL), a.id LIMIT %s"
+    + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE, a.id LIMIT %s"
 )
+
+# Alerts that warrant containment and have nothing to approve yet. Not limited
+# to what is about to be explained: explaining can take minutes each, and a
+# burst of decoys must not keep the one that matters out of Approvals.
+_UNOFFERED_SQL = (
+    "SELECT "
+    + ", ".join(f"a.{c}" for c in ALERT_COLS)
+    + " FROM node_alerts a"
+    + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
+    # What counts is a stored proposal, not a triage row, so that one which could
+    # not be made is tried again. Older alerts are past approving.
+    + " WHERE COALESCE(t.proposal, 'null'::jsonb) = 'null'::jsonb"
+    + " AND a.severity = ANY(%s) AND NOT a.id = ANY(%s)"
+    + " AND a.created_at > CURRENT_TIMESTAMP - make_interval(secs => %s)"
+    + " ORDER BY (a.severity <> 'critical'), a.id DESC LIMIT 200"
+)
+_OFFER_SECONDS = 20.0
+_OFFER_SQL = """
+    INSERT INTO node_alert_triage (alert_id, status, attempts, proposal, provider, model)
+    VALUES (%s, 'pending', 0, %s::jsonb, %s, %s)
+    ON CONFLICT (alert_id) DO UPDATE SET proposal = EXCLUDED.proposal
+    WHERE COALESCE(node_alert_triage.proposal, 'null'::jsonb) = 'null'::jsonb
+"""
 
 UPSERT_COLS = (
     "alert_id",
@@ -95,7 +118,9 @@ _UPSERT_SQL = """
         triage_text = EXCLUDED.triage_text,
         citations = EXCLUDED.citations,
         citation_provenance = EXCLUDED.citation_provenance,
-        proposal = EXCLUDED.proposal,
+        -- The first one stands: a retry must not offer again what was approved.
+        proposal = COALESCE(NULLIF(node_alert_triage.proposal, 'null'::jsonb),
+                            EXCLUDED.proposal),
         provider = EXCLUDED.provider,
         model = EXCLUDED.model,
         error = EXCLUDED.error,
@@ -180,6 +205,8 @@ class TriageWorker:
         self.proposal_ttl = proposal_ttl or int(
             os.environ.get("TRIAGE_PROPOSAL_TTL_SECONDS", "900")
         )
+        # How long an admin has to decide, as opposed to how long it then lasts.
+        self.approval_seconds = int(os.environ.get("TRIAGE_APPROVAL_SECONDS", "86400"))
         self.inference_gate = inference_gate or _inference_enabled
         self.heartbeat_path = heartbeat_path or os.environ.get(
             "TRIAGE_HEARTBEAT_PATH", "/tmp/triage-heartbeat"
@@ -191,6 +218,19 @@ class TriageWorker:
             else os.environ.get("ANTHROPIC_MODEL", "")
         )
         self.upsert_cols = UPSERT_COLS
+
+    @staticmethod
+    def registry_only() -> SimpleNamespace:
+        """What drafting a proposal needs, without building a model client."""
+        from audit import CopilotAuditor
+        from tools import ToolRegistry, config_from_env
+
+        return SimpleNamespace(
+            registry=ToolRegistry(config=config_from_env()),
+            auditor=CopilotAuditor(
+                actor="triage-worker", tenant_id=os.environ.get("DEFAULT_TENANT_ID")
+            ),
+        )
 
     # --- fetch -------------------------------------------------------------
 
@@ -248,13 +288,8 @@ class TriageWorker:
                 "text": result.text,
                 "citations": result.record_ids,
                 "provenance": {},
-                "proposal": None,
                 "error": f"ungrounded triage: {result.reason}",
             }
-
-        proposal, error = None, None
-        if alert.get("severity") in self.proposal_severities:
-            proposal, error = self._draft_proposal(ctx, alert, result.text)
 
         return {
             "status": "triaged",
@@ -262,13 +297,68 @@ class TriageWorker:
             "text": result.text,
             "citations": result.record_ids,
             "provenance": result.citation_provenance,
-            "proposal": proposal,
-            "error": error,
+            "error": None,
         }
 
-    def _draft_proposal(self, ctx, alert: dict, triage_text: str):
+    @staticmethod
+    def unexplained(_ctx, alert: dict) -> dict:
+        """Triage without a model: the detector's own summary has to do."""
+        return {
+            "status": "triaged",
+            "grounded": False,
+            "text": None,
+            "citations": [f"node_alert:{alert['id']}"],
+            "provenance": {},
+            "error": None,
+        }
+
+    def offer(self, conn, ctx) -> int:
+        """Give every alert that warrants it something to approve, now.
+
+        Built from the alert alone, before any model is asked and whatever it
+        later answers. An attacker influences what the model reads and how long
+        it takes, so neither may decide whether an admin gets to act.
+        """
+        offered, failed = 0, []
+        deadline = time.monotonic() + _OFFER_SECONDS  # the rest next cycle
+        while time.monotonic() < deadline and (alerts := self._unoffered(conn, failed)):
+            self._heartbeat()
+            for alert in alerts:
+                if self._offer_one(conn, ctx, alert):
+                    offered += 1
+                else:
+                    failed.append(alert["id"])  # tried again next cycle
+        return offered
+
+    def _unoffered(self, conn, skip: list[int]) -> list[dict]:
+        with conn.cursor() as cur:
+            cur.execute(
+                _UNOFFERED_SQL,
+                (list(self.proposal_severities), skip, self.approval_seconds),
+            )
+            return [dict(zip(ALERT_COLS, row)) for row in cur.fetchall()]
+
+    def _offer_one(self, conn, ctx, alert: dict) -> bool:
+        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
+        try:
+            proposal, problem = self._draft_proposal(ctx, alert, summary)
+            if proposal is None:
+                raise RuntimeError(problem)
+            with conn.cursor() as cur:
+                cur.execute(
+                    _OFFER_SQL,
+                    (alert["id"], json.dumps(proposal), self.provider, self.model),
+                )
+            conn.commit()
+            return True
+        except Exception as exc:  # noqa: BLE001 - one bad alert must not hide the rest
+            conn.rollback()
+            logger.error("No proposal for alert %s: %r", alert["id"], exc)
+            return False
+
+    def _draft_proposal(self, ctx, alert: dict, summary: str):
         """Draft (never execute) a signed reversible action for human review."""
-        rationale = f"auto-triage: {triage_text}"[:_RATIONALE_MAX]
+        rationale = summary[:_RATIONALE_MAX]
         try:
             draft = ctx.registry.execute(
                 "propose_reversible_action",
@@ -279,6 +369,7 @@ class TriageWorker:
                     "entity_id": f"alert-{alert['id']}",
                     "action_type": "freeze",
                     "ttl_seconds": self.proposal_ttl,
+                    "approval_seconds": self.approval_seconds,
                     "rationale": rationale,
                 },
             )
@@ -315,14 +406,18 @@ class TriageWorker:
     # --- loop --------------------------------------------------------------
 
     def poll_once(self, conn) -> int:
+        offers = self.registry_only()
+        self.offer(conn, offers)
         alerts = self.fetch_untriaged(conn)
         if not alerts:
             return 0
-        ctx = self.context_factory()
+        explain = self.inference_gate()
+        ctx = self.context_factory() if explain else offers
         triaged = 0
         for alert in alerts:
             try:
-                outcome = self.triage_alert(ctx, alert)
+                triage = self.triage_alert if explain else self.unexplained
+                outcome = triage(ctx, alert)
             except Exception as exc:  # noqa: BLE001 - one bad alert must not stall the batch
                 logger.warning("Triage failed for alert %s: %r", alert.get("id"), exc)
                 outcome = {
@@ -331,10 +426,11 @@ class TriageWorker:
                     "text": None,
                     "citations": [],
                     "provenance": {},
-                    "proposal": None,
                     "error": str(exc),
                 }
+            outcome["proposal"] = None  # already offered; the stored one stands
             self.record(conn, alert, outcome)
+            self.offer(conn, offers)  # for alerts raised while the model was busy
             # Beat inside the batch: one slow local-inference call must not
             # push the heartbeat past the healthcheck's stale threshold.
             self._heartbeat()
@@ -349,18 +445,15 @@ class TriageWorker:
         """One poll cycle. Always heartbeats — a config-idle or DB-down worker
         is alive, not unhealthy; the alert backlog metric covers the rest."""
         count = 0
-        if not self.inference_gate():
-            logger.info("Inference disabled (no provider configured); idling")
-        else:
-            conn = None
-            try:
-                conn = self.db_connect()
-                count = self.poll_once(conn)
-            except Exception as exc:  # noqa: BLE001 - transient DB/LLM outage
-                logger.warning("Triage cycle failed: %r", exc)
-            finally:
-                if conn is not None:
-                    conn.close()
+        conn = None
+        try:
+            conn = self.db_connect()
+            count = self.poll_once(conn)
+        except Exception as exc:  # noqa: BLE001 - transient DB/LLM outage
+            logger.warning("Triage cycle failed: %r", exc)
+        finally:
+            if conn is not None:
+                conn.close()
         self._heartbeat()
         return count
 

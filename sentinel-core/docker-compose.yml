@@ -583,6 +583,34 @@ services:
         condition: service_started
     networks:
       - sentinel-network
+      - model-network
+    restart: unless-stopped
+
+  # Optional language model on this host, set up by `sentinel-node add-model`.
+  # Its only network has no way out, so what it is shown cannot leave.
+  local-llm:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:51eedc876589a6ac3f0d99b62aa37a538250801c3045e9fdf344cd3c3bdd63fe
+    container_name: sentinel-local-llm
+    profiles: ["local-llm"]
+    command: ["-m", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080",
+              "-c", "8192", "-np", "1", "--jinja", "--no-webui"]
+    volumes:
+      - ${LOCAL_LLM_DIR:-/var/lib/sentinel/models}:/models:ro
+    networks:
+      - model-network
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
     restart: unless-stopped
 
   # Node spine, third hop: auto-triage every detector alert with the grounded
@@ -627,6 +655,7 @@ services:
         condition: service_completed_successfully
     networks:
       - sentinel-network
+      - model-network
     # No HTTP surface — probe heartbeat-file freshness instead (reaper
     # pattern). The worker heartbeats after EVERY alert (and on idle cycles,
     # including inference-disabled / PG-down ones), so the stale threshold
@@ -924,6 +953,8 @@ services:
 networks:
   sentinel-network:
     driver: bridge
+  model-network:
+    internal: true
 
 volumes:
   responder_socket:

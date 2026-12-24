@@ -38,6 +38,10 @@ approved action reaching it. It runs from `/opt/sentinel`. Afterwards
 `sudo sentinel-node doctor` repeats the checks and `sudo sentinel-node uninstall`
 undoes everything. The console listens on this host only.
 
+`sudo sentinel-node add-model` adds a language model that explains each alert. It
+runs on the host, on a network with no way out, and never decides anything. On a
+machine without internet access, pass it a `.gguf` file.
+
 ## Quick start (dev)
 
 ```bash

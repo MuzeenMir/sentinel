@@ -13,9 +13,10 @@ This is where the project's #1 hard constraint is enforced in code.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Optional
 
-from _lib.proposal_sig import ProposalError, ProposalSigner
+from _lib.proposal_sig import ProposalError, ProposalSigner, approval_deadline
 
 
 class ApprovalError(ProposalError):
@@ -55,7 +56,8 @@ def verify_approved_proposal(
         raise ApprovalError(
             "nonce_guard is required; replay protection cannot be skipped"
         )
-    if not nonce_guard.consume(proposal.get("nonce", "")):
+    remaining = int(approval_deadline(proposal) - (now or time.time())) + 60
+    if not nonce_guard.consume(proposal.get("nonce", ""), max(0, remaining)):
         raise ApprovalError("proposal already used (replay)")
     return {
         "approved": True,

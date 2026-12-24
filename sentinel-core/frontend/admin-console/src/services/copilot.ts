@@ -61,6 +61,9 @@ export interface ProposalsResponse {
  */
 // Routed through the api-gateway under the standard /api/v1 prefix; the gateway
 // proxies /api/v1/copilot/* to the llm-gateway's /copilot/* endpoints.
+/** The most the server returns at once. */
+export const MAX_PROPOSALS = 200;
+
 export const copilotApi = {
   summarize: (entityId: string) =>
     api.post<SummarizeResponse>("/api/v1/copilot/summarize", {
@@ -85,7 +88,7 @@ export const copilotApi = {
     }),
   // Read-only approval queue: the reversible actions the auto-triage worker
   // drafted from detector alerts, awaiting one-click human confirmation.
-  listProposals: (limit = 50) =>
+  listProposals: (limit = MAX_PROPOSALS) =>
     api.get<ProposalsResponse>("/api/v1/copilot/proposals", {
       params: { limit },
     }),

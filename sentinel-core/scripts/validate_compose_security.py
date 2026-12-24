@@ -69,6 +69,7 @@ INTERNAL_SERVICES = {
     "node-collector",
     "node-consumer",
     "node-responder",
+    "local-llm",
     "exec-tap",
     "chain-worker",
     "triage-worker",

@@ -64,6 +64,14 @@ class FakeCursor:
         self._sql = sql
 
     def fetchall(self):
+        if "severity = ANY" in self._sql:  # alerts with nothing to approve yet
+            wanted, skip, _window = self._conn.executed[-1][1]
+            offered = _offers(self._conn)
+            return [
+                row
+                for row in self._conn.select_rows
+                if row[3] in wanted and row[0] not in offered and row[0] not in skip
+            ]
         return self._conn.select_rows
 
 
@@ -79,6 +87,9 @@ class FakeConn:
 
     def commit(self):
         self.commits += 1
+
+    def rollback(self):
+        self.rollbacks = getattr(self, "rollbacks", 0) + 1
 
     def close(self):
         self.closed = True
@@ -141,19 +152,33 @@ def _grounded(alert_id=2):
 def _worker(conn, copilot, registry=None, **kw):
     registry = registry if registry is not None else FakeRegistry()
     ctx = SimpleNamespace(copilot=copilot, registry=registry)
+    kw.setdefault("inference_gate", lambda: True)
     kw.setdefault(
         "heartbeat_path", os.path.join(tempfile.gettempdir(), "test-triage-hb")
     )
-    return TriageWorker(
+    worker = TriageWorker(
         db_connect=lambda: conn,
         context_factory=lambda: ctx,
         **kw,
-    ), registry
+    )
+    worker.registry_only = lambda: SimpleNamespace(registry=registry)
+    return worker, registry
+
+
+def _offers(conn):
+    """alert id -> proposal, as first stored."""
+    out = {}
+    for sql, params in conn.executed:
+        if "'pending'" in sql and "INSERT" in sql:
+            out.setdefault(params[0], json.loads(params[1]))
+    return out
 
 
 def _upserts(conn):
     return [
-        (sql, p) for sql, p in conn.executed if "INSERT INTO node_alert_triage" in sql
+        (sql, p)
+        for sql, p in conn.executed
+        if "INSERT INTO node_alert_triage" in sql and "triage_text" in sql
     ]
 
 
@@ -180,7 +205,7 @@ def test_poll_once_stores_grounded_triage_with_citations_and_proposal():
     assert row["grounded"] is True
     assert "node_alert:2" in json.loads(row["citations"])
     assert json.loads(row["citation_provenance"]) == {"node_alert:2": "deadbeef"}
-    proposal = json.loads(row["proposal"])
+    proposal = _offers(conn)[2]
     assert proposal["executed"] is False
     assert proposal["reversible"] is True
     assert conn.commits >= 1
@@ -204,9 +229,8 @@ def test_high_and_critical_get_proposals_medium_does_not():
     ]
     assert len(proposed) == 2
     stored = [dict(zip(worker.upsert_cols, p)) for _sql, p in _upserts(conn)]
-    assert json.loads(stored[0]["proposal"]) is not None
-    assert json.loads(stored[1]["proposal"]) is not None
-    assert json.loads(stored[2]["proposal"]) is None
+    assert set(_offers(conn)) == {1, 2}
+    assert len(stored) == 3
 
 
 def test_ungrounded_triage_is_marked_failed_for_retry():
@@ -223,9 +247,8 @@ def test_ungrounded_triage_is_marked_failed_for_retry():
     assert row["status"] == "failed"
     assert row["grounded"] is False
     assert "no citation" in (row["error"] or "")
-    # A failed triage must never carry a proposal.
-    assert json.loads(row["proposal"]) is None
-    assert registry.executed == []
+    # What to contain never depended on the answer, so it is still offered.
+    assert _offers(conn)[5]["entity_id"] == "alert-5"
 
 
 def test_copilot_exception_marks_transient_error_and_continues_batch():
@@ -274,8 +297,7 @@ def test_signer_failure_keeps_triage_and_drops_proposal():
     assert n == 1
     row = dict(zip(worker.upsert_cols, _upserts(conn)[0][1]))
     assert row["status"] == "triaged"
-    assert json.loads(row["proposal"]) is None
-    assert "no signing key" in (row["error"] or "")
+    assert _offers(conn) == {} and conn.rollbacks
 
 
 def test_fetch_untriaged_passes_attempts_and_batch_limits():
@@ -319,7 +341,7 @@ def test_fetch_orders_fresh_alerts_before_retries():
     worker.fetch_untriaged(conn)
 
     sql, _params = conn.executed[0]
-    assert "ORDER BY (t.id IS NOT NULL), a.id" in sql
+    assert "ORDER BY (t.status IN ('failed', 'error')) IS TRUE, a.id" in sql
 
 
 def test_poll_once_heartbeats_after_each_alert(tmp_path):
@@ -341,7 +363,7 @@ def test_poll_once_heartbeats_after_each_alert(tmp_path):
     assert heartbeat.exists()
 
 
-def test_cycle_skips_polling_when_inference_disabled(tmp_path):
+def test_cycle_still_polls_when_inference_disabled(tmp_path):
     heartbeat = tmp_path / "hb"
     connects = []
 
@@ -361,7 +383,7 @@ def test_cycle_skips_polling_when_inference_disabled(tmp_path):
     n = worker.cycle()
 
     assert n == 0
-    assert connects == []
+    assert connects == [1]
     assert heartbeat.exists()
 
 
@@ -402,3 +424,64 @@ def test_cycle_survives_db_connect_failure(tmp_path):
 
     assert n == 0
     assert heartbeat.exists()
+
+
+def test_without_a_model_there_is_still_something_to_approve(monkeypatch):
+    """The default install has none. The model explains; it never decides."""
+    conn = FakeConn(select_rows=[_alert_row(id=4), _alert_row(id=5, severity="medium")])
+    worker, _ = _worker(conn, FakeCopilot([]), inference_gate=lambda: False)
+    registry = FakeRegistry()
+    monkeypatch.setattr(
+        worker, "registry_only", lambda: SimpleNamespace(registry=registry)
+    )
+    assert worker.poll_once(conn) == 2
+    first, second = [dict(zip(worker.upsert_cols, p)) for _s, p in _upserts(conn)]
+    assert _offers(conn)[4]["entity_id"] == "alert-4"
+    assert (first["status"], first["grounded"], first["triage_text"]) == (
+        "triaged",
+        False,
+        None,
+    )
+    assert 5 not in _offers(conn) and second["status"] == "triaged"
+    assert registry.executed[0][1]["approval_seconds"] == 86400
+
+
+def test_drafting_without_a_model_needs_no_model_client(monkeypatch):
+    monkeypatch.setenv("COPILOT_PROPOSAL_SIGNING_KEY", "k" * 32)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    context = TriageWorker(db_connect=lambda: None).registry_only()
+    draft = context.registry.execute(
+        "propose_reversible_action",
+        {"entity_id": "alert-1", "action_type": "freeze", "ttl_seconds": 900,
+         "rationale": "x", "approval_seconds": 3600},
+    )["result"]  # fmt: skip
+    assert draft["approve_by"] - draft["issued_at"] in (3599, 3600, 3601)
+
+
+def test_proposals_come_before_any_model_call():
+    """Decoys that keep a slow model busy must not delay the one that matters."""
+    conn = FakeConn(select_rows=[_alert_row(id=i) for i in range(1, 9)])
+    seen = []
+
+    class Slow(FakeCopilot):
+        def run(self, **kwargs):
+            seen.append(len(_offers(conn)))
+            return super().run(**kwargs)
+
+    worker, _ = _worker(conn, Slow([_grounded(i) for i in range(1, 9)]))
+    worker.poll_once(conn)
+    assert seen[0] == 8
+
+
+def test_one_alert_that_cannot_be_offered_does_not_hide_the_others():
+    conn = FakeConn(select_rows=[_alert_row(id=1), _alert_row(id=2)])
+
+    class Flaky(FakeRegistry):
+        def execute(self, name, tool_input):
+            if tool_input["entity_id"] == "alert-1":
+                raise ConnectionError("audit log down")
+            return super().execute(name, tool_input)
+
+    worker, _ = _worker(conn, FakeCopilot([]), registry=Flaky())
+    assert worker.offer(conn, worker.registry_only()) == 1
+    assert set(_offers(conn)) == {2}
