@@ -37,6 +37,9 @@ jobs:
           - service: ai-engine
             context: sentinel-core/backend
             dockerfile: sentinel-core/backend/ai-engine/Dockerfile
+          - service: node-detector
+            context: sentinel-core/backend
+            dockerfile: sentinel-core/backend/ai-engine/Dockerfile.node
           - service: alert-service
             context: sentinel-core/backend
             dockerfile: sentinel-core/backend/alert-service/Dockerfile

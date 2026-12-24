@@ -1,0 +1,5 @@
+# What the node detector and chain worker import, and nothing else. The models
+# and their libraries belong to the ai-engine service, which a node does not run.
+# <8: redis-py 8.x turns idle blocked reads (XREADGROUP block=N) into errors.
+redis>=5.0.1,<8
+psycopg2-binary>=2.9.9
