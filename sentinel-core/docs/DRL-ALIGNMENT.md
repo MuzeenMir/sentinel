@@ -1,5 +1,8 @@
 # SENTINEL DRL Alignment Assessment
 
+> A plan from April 2026, not a description of shipped behaviour. It concerns the
+> research models and legacy services, which are not part of a node.
+
 *Status: v0.1 — initial draft, April 10, 2026*
 *Owner: drl-engine team*
 *Review cadence: per PPO checkpoint promoted to `canary` or higher*

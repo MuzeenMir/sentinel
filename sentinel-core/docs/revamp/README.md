@@ -1,5 +1,7 @@
 # SENTINEL Revamp — Specification Set v2
 
+> Status: a plan. What runs today is in [../architecture.md](../architecture.md).
+
 This folder contains the **v2 specification set** that supersedes the v1 documents in
 `docs/specifications/` for all work going forward. The v1 documents remain in-place as
 the historical record of how SENTINEL was originally scoped; they are **not** to be

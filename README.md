@@ -1,28 +1,23 @@
 # SENTINEL
 
-Server and endpoint security platform: telemetry collection, AI-assisted detection, policy orchestration, and compliance reporting. Deployed via Docker Compose (dev) or Terraform/AWS (infra scaffolded, not production-validated).
+A self-protecting Linux node: it watches the commands run on a host, links them into attack chains and, once an admin approves, contains them reversibly.
 
 > **Status:** active development. This repository is mid-revamp (v1 → v2). Claims below describe what currently ships. Target architecture and timeline live in `sentinel-core/docs/revamp/`. An April 2026 audit (`CODE-REVIEW-main-2026-04-18.md`) drives the v2 plan.
 
-## What ships today (v1)
+## What ships today
 
-- **Backend microservices** (Flask, Python): auth, API gateway, alert, AI engine, XAI, data collector, policy orchestrator, compliance engine, DRL engine (demoted to research), hardening service.
-- **Admin console** (React 18 + TypeScript + Vite): dashboard, policy, alert and attack chain views.
-- **Attack chains** (node path): links host commands by what started them, so a multi-step intrusion can surface even when no single command alerts. Advisory only. See `sentinel-core/docs/attack-chains.md`.
-- **Stream processing**: Apache Flink jobs over Kafka.
-- **ML detection**: XGBoost, LSTM, Isolation Forest, Autoencoder ensemble. Accuracy numbers are research-grade, not production benchmarks.
-- **Explainability**: SHAP integration via XAI service.
-- **Compliance engine**: framework scaffolding for GDPR / HIPAA / NIST CSF / PCI-DSS. Control mapping is partial; no external certification.
-- **Infrastructure**: Terraform modules for AWS (VPC, RDS, ElastiCache, MSK). Not deployed or validated end-to-end in production.
+- A sensor (auditd or exec-tap), a command detector and [attack chains](sentinel-core/docs/attack-chains.md).
+- Approvals and [reversible containment](sentinel-core/docs/enforcement.md).
+- A React admin console and an analyst copilot that only explains and proposes.
 
-## What does not yet ship (deferred to v2)
+The Kafka, Flink, DRL, XAI, compliance, HIDS and hardening services are legacy
+`--profile full` parts, not part of a node.
 
-- Real multi-tenant isolation with Postgres RLS.
-- Consolidated services (11 → 4 + llm-gateway is a v2 goal).
-- SSO / SCIM, billing, SOC2 certification.
-- Helm charts and Kubernetes production deploy.
-- SBOM + cosign signed releases (Phase 0 in progress).
-- Signed, append-only audit at the Postgres role level.
+## What does not ship
+
+- SSO / SCIM, billing, any certification.
+- Helm charts or a validated cloud deployment (Terraform is scaffolding).
+- TLS: the console and API listen on 127.0.0.1 unless `SENTINEL_BIND_ADDRESS` is set.
 
 ## Install on a host
 
@@ -56,13 +51,16 @@ Typical URLs (dev compose):
 - API gateway: http://localhost:8080
 - API docs: http://localhost:8080/docs
 
+Both listen on 127.0.0.1 only by default. Day-to-day care of a node is in
+`sentinel-core/docs/operations.md`.
+
 Initial admin credentials are set via `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` in `.env`.
 
 ## Repository layout
 
 ```
 sentinel-core/
-├── backend/                    # Flask microservices
+├── backend/                    # Python services
 ├── frontend/admin-console/     # React + Vite admin UI
 ├── stream-processing/          # Flink jobs
 ├── training/                   # ML / DRL training scripts
@@ -72,8 +70,6 @@ sentinel-core/
 ├── tests/                      # Integration + e2e
 └── docker-compose.yml
 ```
-
-A git-flatten of `sentinel-core/` → repo root is scheduled in Phase 0 of the revamp. After that lands, these paths move up one level.
 
 ## Documentation
 

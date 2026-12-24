@@ -20,7 +20,7 @@ scoped to the active workstream and read this whole page before opening a PR.
 - **Squash-merge only** onto `main`. **Signed commits are required** on `main`
   (`git commit -S`).
 - CI must be green before merge. Required checks include lint, typecheck, unit,
-  security, build, and migrations.
+  security, build, and integration-migrations.
 
 ## Commit messages
 

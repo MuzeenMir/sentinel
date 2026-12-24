@@ -29,7 +29,6 @@ The following documents remain tracked in git for quick developer reference:
 | [api-reference.md](api-reference.md) | Complete API endpoint reference for all services |
 | [ml-models.md](ml-models.md) | ML/DRL model architecture, training, and deployment |
 | [operations.md](operations.md) | Deployment, configuration, monitoring, and troubleshooting |
-| [compliance-readiness.md](compliance-readiness.md) | SOC 2, ISO 27001, audit scope, and pen-test guidelines |
 | [../sdk/README.md](../sdk/README.md) | Python SDK quick start and custom detector development |
 | [../training/README.md](../training/README.md) | Training pipeline setup and datasets |
 | [../readme.md](../readme.md) | Project overview and quick start |
@@ -48,13 +47,11 @@ release. They are the authoritative source for release gating decisions.
 | [MODEL-RED-TEAM.md](MODEL-RED-TEAM.md) | Adversarial red-team plan for the detector ensemble and PPO agent (RT-1 through RT-8). Analogue of Mythos §3.3 Frontier Red Team. |
 | [CONTAMINATION-POLICY.md](CONTAMINATION-POLICY.md) | Train/eval separation rules, feedback quarantine, memorisation detection. Analogue of Mythos §6.2 Contamination. |
 | [DRL-ALIGNMENT.md](DRL-ALIGNMENT.md) | Alignment assessment for the PPO agent — reward function review, staged rollout, kill switch, incident log. Analogue of Mythos §4 Alignment assessment. |
-| [IMPRESSIONS.md](IMPRESSIONS.md) | Qualitative operator anecdotes — good behaviour, bad behaviour, weird-but-not-wrong. Analogue of Mythos §7 Impressions. |
 | [EXTERNAL-TESTING.md](EXTERNAL-TESTING.md) | External reviewer program — pen testers, academic ML-security, MSSPs, compliance auditors. Analogue of Mythos §1.1.5 external testing. |
 
 A comparative analysis between SENTINEL and the Claude Mythos Preview System Card,
 along with a first-draft SENTINEL System Card PDF, lives at the repository root:
 
-- `SENTINEL-vs-Mythos-Comparison.md`
 - `SENTINEL-System-Card.pdf`
 
 ## Document Lifecycle

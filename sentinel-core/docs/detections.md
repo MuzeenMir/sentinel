@@ -61,11 +61,7 @@ Detection changes are normal pull requests:
 This keeps detection behavior reviewable, reproducible, and deployable from
 Git without silent embedded logic.
 
-## OPA/Rego Follow-Up
+## OPA/Rego
 
-The Phase 2 hardening follow-up adds Rego parity rules under
-`sentinel-core/backend/policy-orchestrator/rego/` and evaluates them through an
-OPA sidecar using `policy-orchestrator/detection_rules.py`. Runtime callers must
-treat OPA evaluation errors as fail-closed; the checked-in parity tests keep the
-seeded Python detectors and Rego rules behaviorally aligned until detector
-execution fully moves behind OPA.
+Rego parity rules are in `backend/policy-orchestrator/rego/`. The default compose
+stack runs no OPA sidecar.
