@@ -5,9 +5,12 @@ Enterprise-grade authentication and authorization service with JWT tokens,
 role-based access control, and security best practices.
 """
 
+import calendar
 import os
+import secrets
 import sys
 import re
+import uuid
 import bcrypt
 from datetime import datetime, timedelta
 from flask import Flask, request, jsonify
@@ -303,9 +306,13 @@ def rate_limit(key, limit=10, window=60):
 
 def login_attempts_exceeded(user):
     """Check if user has exceeded login attempts"""
-    if user.locked_until and user.locked_until > datetime.utcnow():
-        return True
-    return user.failed_login_attempts >= 5
+    if user.locked_until and user.locked_until <= datetime.utcnow():
+        # The lock has run out. Leaving the count at its limit would keep the
+        # account locked for good, since only a login clears it.
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        db.session.commit()
+    return bool(user.locked_until) or user.failed_login_attempts >= 5
 
 
 def increment_failed_login(user):
@@ -357,6 +364,38 @@ def reset_login_attempts(user):
     user.locked_until = None
     user.last_login = datetime.utcnow()
     db.session.commit()
+
+
+def issue_tokens(user):
+    """Start a session: an access and a refresh token sharing one session id,
+    so that logging out with either ends both."""
+    claims = {
+        "tenant_id": user.tenant_id,
+        "role": user.role.value,
+        "sid": str(uuid.uuid4()),
+    }
+    return (
+        create_access_token(identity=str(user.id), additional_claims=claims),
+        create_refresh_token(identity=str(user.id), additional_claims=claims),
+    )
+
+
+def start_mfa_challenge(user):
+    """Hold the login until the second factor is given."""
+    mfa_token = secrets.token_urlsafe(32)
+    redis_client.setex(f"mfa_challenge:{mfa_token}", 300, str(user.id))
+    return jsonify(
+        {
+            "mfa_required": True,
+            "mfa_token": mfa_token,
+            "message": "MFA verification required",
+        }
+    ), 200
+
+
+def _revoke(jti):
+    if TokenBlacklist.query.filter_by(jti=jti).first() is None:
+        db.session.add(TokenBlacklist(jti=jti))
 
 
 # Routes
@@ -477,13 +516,13 @@ def login():
         if not isinstance(username, str) or not isinstance(password, str):
             return jsonify({"error": "Username and password must be strings"}), 400
 
-        # Additional IP-based rate limiting
+        # Additional rate limiting, per account: everyone shares the gateway's address
         ip_addr = request.remote_addr
-        rate_limit_key = f"login_attempt:{ip_addr}"
+        rate_limit_key = f"login_attempt:{_login_key()}"
         if not rate_limit(
             rate_limit_key, limit=5, window=300
         ):  # 5 attempts per 5 minutes
-            logger.warning(f"Rate limit exceeded for IP: {ip_addr}")
+            logger.warning(f"Login rate limit exceeded from IP: {ip_addr}")
             return jsonify(
                 {"error": "Too many login attempts. Please try again later."}
             ), 429
@@ -553,34 +592,17 @@ def login():
             logger.exception("Audit failure blocked login")
             return jsonify({"error": "Audit log unavailable"}), 500
 
+        # If MFA is enabled, require second factor before issuing full tokens.
+        # Failures are cleared only once that is given: a known password must
+        # not buy a fresh set of guesses at the code.
+        if user.mfa_enabled and user.mfa_secret:
+            return start_mfa_challenge(user)
+
         # Reset login attempts and update last login
         reset_login_attempts(user)
 
-        # If MFA is enabled, require second factor before issuing full tokens
-        if getattr(user, "mfa_enabled", False) and user.mfa_secret:
-            import secrets as _secrets
-
-            mfa_token = _secrets.token_urlsafe(32)
-            redis_client.setex(f"mfa_challenge:{mfa_token}", 300, str(user.id))
-            return jsonify(
-                {
-                    "mfa_required": True,
-                    "mfa_token": mfa_token,
-                    "message": "MFA verification required",
-                }
-            ), 200
-
         # Generate access and refresh tokens with tenant context
-        additional_claims = {
-            "tenant_id": user.tenant_id,
-            "role": user.role.value,
-        }
-        access_token = create_access_token(
-            identity=str(user.id), additional_claims=additional_claims
-        )
-        refresh_token = create_refresh_token(
-            identity=str(user.id), additional_claims=additional_claims
-        )
+        access_token, refresh_token = issue_tokens(user)
 
         logger.info(f"Successful login for user: {user.username} from IP: {ip_addr}")
 
@@ -617,6 +639,8 @@ def mfa_challenge():
 
         mfa_token = data["mfa_token"]
         code = data["code"]
+        if not isinstance(mfa_token, str) or not isinstance(code, str):
+            return jsonify({"error": "mfa_token and code must be strings"}), 400
 
         # Look up pending MFA challenge
         user_id = redis_client.get(f"mfa_challenge:{mfa_token}")
@@ -627,6 +651,12 @@ def mfa_challenge():
         user = User.query.get(int(user_id))
         if not user or not user.mfa_secret:
             return jsonify({"error": "User not found or MFA not configured"}), 401
+        if user.status != UserStatus.ACTIVE:
+            return jsonify({"error": "Invalid or inactive user"}), 401
+        if login_attempts_exceeded(user):
+            return jsonify(
+                {"error": "Account temporarily locked due to too many failed attempts"}
+            ), 403
 
         # Try TOTP code first (secret stored encrypted at rest — T-027)
         totp = pyotp.TOTP(decrypt(user.mfa_secret))
@@ -642,23 +672,15 @@ def mfa_challenge():
                 verified = True
 
         if not verified:
+            increment_failed_login(user)
             return jsonify({"error": "Invalid TOTP code"}), 401
 
         # Consume the challenge token
         redis_client.delete(f"mfa_challenge:{mfa_token}")
 
-        # Issue full JWT tokens
-        additional_claims = {
-            "tenant_id": user.tenant_id,
-            "role": user.role.value,
-        }
-        access_token = create_access_token(
-            identity=str(user.id), additional_claims=additional_claims
-        )
-        refresh_token = create_refresh_token(
-            identity=str(user.id), additional_claims=additional_claims
-        )
-        db.session.commit()
+        # Issue full JWT tokens. The reset also saves a used backup code.
+        reset_login_attempts(user)
+        access_token, refresh_token = issue_tokens(user)
 
         return jsonify(
             {
@@ -695,6 +717,9 @@ def refresh():
             "tenant_id": user.tenant_id,
             "role": user.role.value,
         }
+        sid = get_jwt().get("sid")
+        if sid:
+            additional_claims["sid"] = sid
         access_token = create_access_token(
             identity=current_user_id, additional_claims=additional_claims
         )
@@ -726,9 +751,11 @@ def logout():
         if not jti:
             return jsonify({"error": "Invalid token"}), 400
 
-        # Blacklist the token
-        blacklist_entry = TokenBlacklist(jti=jti)
-        db.session.add(blacklist_entry)
+        # Blacklist the token, and with it the rest of its session: the refresh
+        # token would otherwise go on issuing new access tokens for weeks.
+        _revoke(jti)
+        if jwt_payload.get("sid"):
+            _revoke(jwt_payload["sid"])
         db.session.commit()
 
         # Also store in Redis for faster lookup
@@ -775,10 +802,26 @@ def change_password():
         if not data or "current_password" not in data or "new_password" not in data:
             return jsonify({"error": "Current and new password required"}), 400
 
+        if not all(
+            isinstance(data[f], str) for f in ("current_password", "new_password")
+        ):
+            return jsonify({"error": "Passwords must be strings"}), 400
+
         if not user.check_password(data["current_password"]):
             return jsonify({"error": "Current password incorrect"}), 401
 
-        user.set_password(data["new_password"])
+        try:
+            user.set_password(data["new_password"])
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+        # Whoever held the old password may hold a session from it. Tokens
+        # issued before this row's time are refused; everyone signs in again.
+        marker = TokenBlacklist.query.filter_by(jti=f"user:{user.id}").first()
+        if marker is None:
+            marker = TokenBlacklist(jti=f"user:{user.id}")
+            db.session.add(marker)
+        marker.revoked_at = datetime.utcnow()
         db.session.commit()
 
         logger.info(f"Password changed for user: {user.username}")
@@ -1114,7 +1157,25 @@ def check_if_token_revoked(jwt_header, jwt_payload):
     except Exception:
         pass
     # Fall back to database
-    return TokenBlacklist.query.filter_by(jti=jti).first() is not None
+    identity = jwt_payload.get("sub")
+    names = [jti, jwt_payload.get("sid"), f"user:{identity}"]
+    entries = TokenBlacklist.query.filter(
+        TokenBlacklist.jti.in_([n for n in names if n])
+    )
+    for entry in entries:
+        if entry.jti != f"user:{identity}":
+            return True
+        # Password changed: only tokens from before the change are revoked.
+        changed_at = calendar.timegm(entry.revoked_at.utctimetuple())
+        if jwt_payload.get("iat", 0) < changed_at:
+            return True
+    # A token outlives the account it was issued to. Refusing it here covers
+    # every route, not only those that remember to look at the status.
+    try:
+        user = User.query.get(int(identity))
+    except (TypeError, ValueError):
+        user = None
+    return user is None or user.status != UserStatus.ACTIVE
 
 
 # Ensure DB and initial admin (runs on import, e.g. gunicorn)

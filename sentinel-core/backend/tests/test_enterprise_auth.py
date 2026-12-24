@@ -435,7 +435,13 @@ class TestMFAEndpoints:
         with app.app_context():
             token = create_access_token(identity=str(user.id))
 
-        resp = client.post("/api/v1/auth/mfa/backup-codes", headers=_auth_header(token))
+        import pyotp
+
+        resp = client.post(
+            "/api/v1/auth/mfa/backup-codes",
+            headers=_auth_header(token),
+            json={"code": pyotp.TOTP(user.mfa_secret).now()},
+        )
         assert resp.status_code == 200
         assert len(resp.json["backup_codes"]) == 10
 

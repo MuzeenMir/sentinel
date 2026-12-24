@@ -11,6 +11,7 @@ environment variables (OIDC_ISSUER, SAML_IDP_METADATA_URL, etc.) are set.
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -24,12 +25,11 @@ import pyotp
 from flask import Blueprint, jsonify, redirect, request
 
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 
 from secret_crypto import decrypt, encrypt
 from schemas import ScimUserCreateSchema, ScimUserReplaceSchema
 from flask_jwt_extended import (
-    create_access_token,
-    create_refresh_token,
     jwt_required,
     get_jwt_identity,
 )
@@ -41,6 +41,8 @@ _db: Any = None
 _User: Any = None
 _UserRole: Any = None
 _UserStatus: Any = None
+_issue_tokens: Any = None
+_start_mfa_challenge: Any = None
 
 # SSO group→role mapping (JSON env var: {"admins": "admin", "analysts": "security_analyst"})
 SSO_GROUP_ROLE_MAP = json.loads(os.environ.get("SSO_GROUP_ROLE_MAP", "{}"))
@@ -90,26 +92,35 @@ def _find_or_create_sso_user(
     return user
 
 
-def _issue_sentinel_tokens(user):
-    """Issue Sentinel JWT access + refresh tokens for a user."""
-    additional_claims = {
-        "tenant_id": user.tenant_id,
-        "role": user.role.value,
-    }
-    access_token = create_access_token(
-        identity=str(user.id), additional_claims=additional_claims
-    )
-    refresh_token = create_refresh_token(
-        identity=str(user.id), additional_claims=additional_claims
-    )
+def _complete_sso_login(user, provider: str):
+    """Issue Sentinel JWT access + refresh tokens for a user.
+
+    The provider vouches for who this is. Whether the account may be used, and
+    whether it asks for a second factor, is still decided here.
+    """
+    if user.status != _UserStatus.ACTIVE:
+        return jsonify({"error": "Account is inactive or suspended"}), 403
+    if user.mfa_enabled and user.mfa_secret:
+        return _start_mfa_challenge(user)
+
+    access_token, refresh_token = _issue_tokens(user)
     user.last_login = datetime.utcnow()
     _db.session.commit()
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "user": user.to_dict(),
-        "token_type": "Bearer",
-    }
+    return jsonify(
+        {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "user": user.to_dict(),
+            "token_type": "Bearer",
+            "provider": provider,
+        }
+    ), 200
+
+
+def _code_from_request() -> Optional[str]:
+    data = request.get_json(silent=True)
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) and code else None
 
 
 # ── OIDC Blueprint ───────────────────────────────────────────────────
@@ -205,11 +216,14 @@ def oidc_callback():
         if not email:
             return jsonify({"error": "Email not provided by OIDC provider"}), 400
 
+        # Accounts are matched by address, so an address the provider has not
+        # confirmed would let anyone sign in as its owner.
+        if userinfo.get("email_verified") in (False, "false"):
+            return jsonify({"error": "Email address is not verified"}), 403
+
         groups = userinfo.get("groups", [])
         user = _find_or_create_sso_user(email, userinfo.get("name", ""), groups)
-        result = _issue_sentinel_tokens(user)
-        result["provider"] = "oidc"
-        return jsonify(result), 200
+        return _complete_sso_login(user, "oidc")
 
     except Exception as exc:
         logger.error("OIDC callback failed: %s", exc)
@@ -302,7 +316,7 @@ def saml_login():
         return redirect(sso_url)
     except Exception as exc:
         logger.error("SAML login initiation failed: %s", exc)
-        return jsonify({"error": "SAML login failed", "details": str(exc)}), 500
+        return jsonify({"error": "SAML login failed"}), 500
 
 
 @saml_bp.route("/acs", methods=["POST"])
@@ -356,18 +370,14 @@ def saml_acs():
             return jsonify({"error": "Email not provided in SAML assertion"}), 400
 
         user = _find_or_create_sso_user(email, name, groups)
-        result = _issue_sentinel_tokens(user)
-        result["provider"] = "saml"
-        return jsonify(result), 200
+        return _complete_sso_login(user, "saml")
 
     except ImportError:
         logger.error("python3-saml not installed")
         return jsonify({"error": "SAML support requires python3-saml"}), 501
     except Exception as exc:
         logger.error("SAML ACS failed: %s", exc)
-        return jsonify(
-            {"error": "SAML authentication failed", "details": str(exc)}
-        ), 401
+        return jsonify({"error": "SAML authentication failed"}), 401
 
 
 @saml_bp.route("/metadata", methods=["GET"])
@@ -417,6 +427,11 @@ def mfa_enroll():
     if not user:
         return jsonify({"error": "User not found"}), 404
 
+    # A new secret here would replace the working factor on the strength of the
+    # session alone. Disabling asks for the current code first.
+    if user.mfa_enabled:
+        return jsonify({"error": "MFA is already enabled. Disable it first"}), 409
+
     secret = pyotp.random_base32()
     totp = pyotp.TOTP(secret)
 
@@ -445,8 +460,7 @@ def mfa_verify():
     if not user.mfa_secret:
         return jsonify({"error": "MFA not enrolled. Call /enroll first"}), 400
 
-    data = request.get_json() or {}
-    code = data.get("code")
+    code = _code_from_request()
     if not code:
         return jsonify({"error": "code required"}), 400
 
@@ -474,8 +488,7 @@ def mfa_disable():
     if not user.mfa_enabled:
         return jsonify({"error": "MFA is not enabled"}), 400
 
-    data = request.get_json() or {}
-    code = data.get("code")
+    code = _code_from_request()
     if not code:
         return jsonify({"error": "Current TOTP code required to disable MFA"}), 400
 
@@ -493,13 +506,20 @@ def mfa_disable():
 @mfa_bp.route("/backup-codes", methods=["POST"])
 @jwt_required()
 def mfa_backup_codes():
-    """Generate 10 backup codes. Returns plaintext once; hashes stored in DB."""
+    """Generate 10 backup codes. Requires the current TOTP code. Returns plaintext once; hashes stored in DB."""
     user = _get_current_user()
     if not user:
         return jsonify({"error": "User not found"}), 404
 
     if not user.mfa_enabled:
         return jsonify({"error": "MFA must be enabled first"}), 400
+
+    # A backup code stands in for the authenticator, so it takes one to get one.
+    code = _code_from_request()
+    if not code:
+        return jsonify({"error": "Current TOTP code required"}), 400
+    if not pyotp.TOTP(decrypt(user.mfa_secret)).verify(code, valid_window=1):
+        return jsonify({"error": "Invalid TOTP code"}), 401
 
     codes = [secrets.token_hex(4).upper() for _ in range(10)]
     hashed = [hashlib.sha256(c.encode()).hexdigest() for c in codes]
@@ -551,9 +571,8 @@ def _scim_auth_required(f):
             ), 501
 
         auth_header = request.headers.get("Authorization", "")
-        if (
-            not auth_header.startswith("Bearer ")
-            or auth_header[7:] != SCIM_BEARER_TOKEN
+        if not hmac.compare_digest(
+            auth_header.encode(), f"Bearer {SCIM_BEARER_TOKEN}".encode()
         ):
             return jsonify(
                 {
@@ -660,7 +679,9 @@ def scim_create_user():
         username=username,
         email=email or f"{username}@scim.provisioned",
         role=_UserRole.VIEWER,
-        status=_UserStatus.ACTIVE,
+        status=(
+            _UserStatus.INACTIVE if payload.active is False else _UserStatus.ACTIVE
+        ),
         password_hash=bcrypt.hashpw(secrets.token_bytes(32), bcrypt.gensalt()).decode(
             "utf-8"
         ),
@@ -726,7 +747,11 @@ def scim_update_user(user_id: str):
     if payload.active is not None:
         user.status = _UserStatus.ACTIVE if payload.active else _UserStatus.INACTIVE
 
-    _db.session.commit()
+    try:
+        _db.session.commit()
+    except IntegrityError:
+        _db.session.rollback()
+        return _scim_error("userName or email already in use", 409)
     return jsonify(_user_to_scim(user)), 200
 
 
@@ -781,14 +806,18 @@ def register_enterprise_auth(app):
     avoiding circular imports.
     """
     global _db, _User, _UserRole, _UserStatus
+    global _issue_tokens, _start_mfa_challenge
 
     # Import from the app module that called us
     from app import db, User, UserRole, UserStatus
+    from app import issue_tokens, start_mfa_challenge
 
     _db = db
     _User = User
     _UserRole = UserRole
     _UserStatus = UserStatus
+    _issue_tokens = issue_tokens
+    _start_mfa_challenge = start_mfa_challenge
 
     app.register_blueprint(oidc_bp)
     app.register_blueprint(saml_bp)
