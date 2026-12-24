@@ -455,6 +455,11 @@ def test_ordinary_command_carries_no_signal(command):
     assert techniques(command) == set()
 
 
+def test_a_partly_hidden_command_line_is_itself_a_signal():
+    event = {"comm": "scp", "args": ["scp", "x", "u@h:/y"], "args_partial": True}
+    assert {s.technique for s in tag_event(event)} == {"T1048", "T1027"}
+
+
 def test_weak_signals_stay_below_the_alert_threshold():
     source = Host()
     quiet_intrusion(source)

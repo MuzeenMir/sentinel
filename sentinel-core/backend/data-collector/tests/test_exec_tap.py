@@ -18,7 +18,7 @@ class Host:
         return {"exe": self.exe, "cwd": "/srv"}[name]
 
     def argv(self, pid):
-        return self.args
+        return self.args, False
 
 
 def _feed(tap, *records):
@@ -87,17 +87,31 @@ def test_padding_cannot_hide_the_end_of_a_command():
     whole = [*padded, "-T", "/etc/shadow"]
     alive = Pairing(Host(argv=whole))
     launch = _feed(alive, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
-    assert launch.argv == whole
+    assert launch.argv == whole and launch.partial
     gone = Pairing(Host())
     launch = _feed(gone, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
-    assert launch.argv[-1] == "[arguments truncated]"
+    assert launch.argv == padded and launch.partial
 
 
 def test_a_process_cannot_rewrite_what_the_kernel_saw():
     seen = ["curl", *["-v"] * 14, "-T"]
     tap = Pairing(Host(argv=["curl", *["harmless"] * 20]))
     launch = _feed(tap, *_enter(9, "/usr/bin/curl", *seen), _return(9, 0, "curl"))
-    assert launch.argv == [*seen, "[arguments truncated]"]
+    assert launch.argv == seen and launch.partial
+
+
+def test_a_bounded_read_cannot_end_looking_complete(monkeypatch, tmp_path):
+    """Argument sizes are the attacker's, so one can end exactly at the bound."""
+    import exec_tap
+
+    monkeypatch.setattr(exec_tap, "_MAX_CMDLINE", 8)
+    real = open
+    path = tmp_path / "cmdline"
+    monkeypatch.setattr("builtins.open", lambda *a, **k: real(path, "rb"))
+    path.write_bytes(b"sh\0aaaa\0rest\0")
+    assert exec_tap.Proc().argv(1) == (["sh", "aaaa"], True)
+    path.write_bytes(b"sh\0aaaa\0")
+    assert exec_tap.Proc().argv(1) == (["sh", "aaaa"], False)
 
 
 def test_length_is_measured_in_bytes():
@@ -105,7 +119,7 @@ def test_length_is_measured_in_bytes():
     launch = _feed(
         Pairing(Host()), *_enter(9, "/bin/sh", "sh", padding), _return(9, 0, "sh")
     )
-    assert launch.argv[-1] == "[arguments truncated]"
+    assert launch.partial
 
 
 def test_processes_outside_our_namespace_are_skipped():
@@ -121,6 +135,15 @@ def test_records_survive_the_real_parser():
     assert event["args"] == argv
     assert (event["ppid"], event["ses"], event["cwd"]) == (5, None, "/srv/my app")
     assert event["comm"] == "sh" and event["success"]
+    assert event["args_partial"] is False
+
+
+def test_partial_arguments_are_flagged_beside_them_not_among_them():
+    """A marker inside argv would hide the destination from rules that read it."""
+    argv = ["scp", "-v", "x", "user@host:/y"]
+    launch = Launch(9, 5, 1, 0, "scp", "/usr/bin/scp", "/", argv, partial=True)
+    event = parse_event(render(launch, 1, 1_760_000_000.0).splitlines())
+    assert event["args"] == argv and event["args_partial"] is True
 
 
 def test_log_rotates_and_is_private(tmp_path):

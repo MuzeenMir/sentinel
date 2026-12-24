@@ -1,0 +1,53 @@
+name: node-acceptance
+
+# The product's promise, checked on a clean Ubuntu host: one command installs
+# it, it sees what runs, an approved action really contains a process, and it
+# comes back after a restart. Everything else tests the parts.
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: node-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  node-acceptance:
+    name: node-acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      NODE: sentinel-core/deploy/node
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room for the images
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Install
+        run: sudo "$NODE/sentinel-node" install
+      - name: Nothing root runs can be changed by anyone else
+        run: |
+          test -z "$(sudo find /opt/sentinel \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
+          test "$(sudo stat -c %a /opt/sentinel/.env)" = 600
+      - name: Contain a process and let it go
+        run: sudo python3 /opt/sentinel/deploy/node/containment_check.py
+      - name: Restart Docker, as a reboot would
+        run: |
+          sudo systemctl restart docker
+          sudo sentinel-node doctor
+      - name: Logs
+        if: failure()
+        run: |
+          sudo docker compose --project-directory /opt/sentinel ps -a
+          sudo docker compose --project-directory /opt/sentinel logs --tail 40
+          sudo tail -5 /var/log/audit/audit.log || true
+      - name: Uninstall
+        run: |
+          sudo sentinel-node uninstall --purge
+          test -z "$(sudo docker ps -aq --filter name=sentinel-)"
+          ! sudo nft list table inet sentinel 2>/dev/null

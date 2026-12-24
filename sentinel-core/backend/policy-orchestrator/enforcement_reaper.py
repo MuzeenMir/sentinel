@@ -104,6 +104,13 @@ class EnforcementReaper:
 
         return result
 
+    def release_all(self) -> int:
+        """Undo everything in force, for uninstalling. Returns what is left."""
+        self.store.expire_all()
+        while self.run_once()["reverted"]:
+            pass
+        return self.store.count_in_force()
+
     def restore(self, vendor_name: str = "host") -> int:
         """Put back address blocks that are still in force.
 
@@ -152,6 +159,9 @@ def main() -> None:
     interval = int(os.environ.get("ENFORCEMENT_REAPER_INTERVAL_SECONDS", "30"))
     batch_size = int(os.environ.get("ENFORCEMENT_REAPER_BATCH_SIZE", "100"))
     reaper = EnforcementReaper()
+    if "--release-all" in sys.argv:
+        left = reaper.release_all()
+        sys.exit(f"{left} action(s) could not be undone" if left else 0)
 
     while True:
         reaper.run_once(limit=batch_size)

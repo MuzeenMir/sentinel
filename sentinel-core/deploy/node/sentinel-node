@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Install and look after Sentinel on the host it protects.
+#
+#   sudo ./sentinel-node install      set everything up and check that it works
+#   sudo ./sentinel-node doctor       check each part, end to end
+#   sudo ./sentinel-node uninstall    stop and remove it; add --purge for its data
+#
+# Supports Ubuntu and Debian with systemd. Where auditd cannot run, as under
+# WSL2, the exec-tap sensor is used instead.
+set -euo pipefail
+
+CORE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+# Root runs this at boot, so it must not run from a checkout someone else can
+# edit. Installing copies it here, owned by root, and everything runs from here.
+HOME_DIR=/opt/sentinel
+LINK=/usr/local/sbin/sentinel-node
+ENV_FILE="$CORE/.env"
+UNIT=/etc/systemd/system/sentinel.service
+RULES=/etc/audit/rules.d/sentinel.rules
+TAP_DIR=/var/lib/sentinel/audit
+
+say() { printf '%s\n' "$*"; }
+fail() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+setting() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -1; }
+has_systemd() { [[ -d /run/systemd/system ]]; }
+
+compose() {
+  local profile=()
+  [[ "$(setting NODE_SENSOR)" == exec-tap ]] && profile=(--profile exec-tap)
+  docker compose --project-directory "$CORE" -f "$CORE/docker-compose.yml" \
+    "${profile[@]}" "$@"
+}
+
+set_env() { # name value
+  sed -i "/^$1=/d" "$ENV_FILE"
+  printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"
+}
+
+# --- install -----------------------------------------------------------------
+
+install_packages() {
+  local missing=()
+  command -v openssl >/dev/null || missing+=(openssl)
+  command -v curl >/dev/null || missing+=(curl)
+  command -v docker >/dev/null || missing+=(docker.io)
+  docker compose version >/dev/null 2>&1 || missing+=(docker-compose-v2)
+  command -v auditctl >/dev/null || missing+=(auditd)
+  ((${#missing[@]})) || return 0
+  command -v apt-get >/dev/null || fail "please install: ${missing[*]}"
+  say "Installing ${missing[*]}"
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
+}
+
+# auditd is preferred: it is the kernel's own record and needs no privileged
+# container. Accept it only once it has demonstrably logged a command.
+start_auditd() {
+  install -D -m 0640 "$CORE/deploy/audit/sentinel.rules" "$RULES"
+  if has_systemd; then systemctl enable --now auditd >/dev/null 2>&1 || return 1; fi
+  augenrules --load >/dev/null 2>&1 || return 1
+  local marker="sentinel-check-$RANDOM$RANDOM"
+  for _ in 1 2 3 4 5; do
+    /bin/echo "$marker" >/dev/null
+    sleep 1
+    grep -q "$marker" /var/log/audit/audit.log 2>/dev/null && return 0
+  done
+  return 1
+}
+
+choose_sensor() {
+  if start_auditd; then
+    set_env NODE_SENSOR auditd
+    set_env AUDIT_LOG_DIR /var/log/audit
+    say "Sensor: auditd"
+    return
+  fi
+  rm -f "$RULES"
+  [[ -e /sys/kernel/btf/vmlinux ]] ||
+    fail "auditd does not log commands here, and this kernel lacks the BTF data exec-tap needs"
+  mkdir -p "$TAP_DIR"
+  chmod 700 "$TAP_DIR"
+  set_env NODE_SENSOR exec-tap
+  set_env AUDIT_LOG_DIR "$TAP_DIR"
+  say "Sensor: exec-tap (auditd cannot log commands on this kernel)"
+}
+
+write_unit() {
+  if ! has_systemd; then
+    say "No systemd here: the containers restart with Docker"
+    return
+  fi
+  cat >"$UNIT" <<EOF
+[Unit]
+Description=Sentinel self-protecting node
+Requires=docker.service
+After=docker.service network-online.target auditd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$HOME_DIR/deploy/node/sentinel-node start
+ExecStop=$HOME_DIR/deploy/node/sentinel-node stop
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable docker sentinel >/dev/null 2>&1
+}
+
+install_files() {
+  # Unpacked where only root can reach it, so nobody can change a file between
+  # it being copied and being made safe, then swapped in.
+  local staging
+  umask 022
+  staging="$(mktemp -d /opt/.sentinel.XXXXXX)"
+  tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
+    --exclude=__pycache__ --owner=root --group=root --mode=go-w -cf - . |
+    tar -C "$staging" --no-same-owner --no-same-permissions -xf -
+  if [[ -f "$HOME_DIR/.env" ]]; then
+    install -m 0600 "$HOME_DIR/.env" "$staging/.env"
+  elif [[ -f "$CORE/.env" ]]; then
+    install -m 0600 "$CORE/.env" "$staging/.env"
+  fi
+  chmod 755 "$staging"
+  rm -rf "$HOME_DIR.previous"
+  if [[ -d "$HOME_DIR" ]]; then mv "$HOME_DIR" "$HOME_DIR.previous"; fi
+  mv "$staging" "$HOME_DIR"
+  rm -rf "$HOME_DIR.previous"
+  ln -sfn "$HOME_DIR/deploy/node/sentinel-node" "$LINK"
+}
+
+cmd_install() {
+  if [[ "$CORE" != "$HOME_DIR" ]]; then
+    say "Copying to $HOME_DIR"
+    install_files
+    exec "$HOME_DIR/deploy/node/sentinel-node" install
+  fi
+  install_packages
+  if ! docker info >/dev/null 2>&1 && has_systemd; then systemctl start docker; fi
+  docker info >/dev/null 2>&1 || fail "Docker is installed but not running"
+  "$CORE/scripts/generate_env.sh" "$CORE"
+  choose_sensor
+  say "Building. The first time takes several minutes."
+  compose build --quiet
+  write_unit
+  if has_systemd; then systemctl start sentinel; else compose up -d; fi
+  say ""
+  cmd_doctor
+  say ""
+  say "Console:  http://localhost:3000 (this host only; use an SSH tunnel from elsewhere)"
+  say "Check it: sudo sentinel-node doctor"
+  say "Sign in:  $(setting ADMIN_USERNAME), password is ADMIN_PASSWORD in $ENV_FILE"
+}
+
+# --- doctor ------------------------------------------------------------------
+
+problems=0
+check() { # description, command...
+  local what="$1" deadline=$((SECONDS + ${WAIT:-60}))
+  shift
+  until "$@" >/dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      say "  FAIL  $what"
+      problems=$((problems + 1))
+      return 0
+    fi
+    sleep 2
+  done
+  say "  ok    $what"
+}
+
+# db-migrate is meant to exit, and compose ps leaves out what has exited, so
+# compare what should be running with what is.
+all_running() {
+  local expected running
+  expected="$(compose config --services | grep -v '^db-migrate$' | sort)"
+  running="$(compose ps --status running --services | sort)"
+  [[ "$expected" == "$running" ]]
+}
+none_unhealthy() { [[ ! "$(compose ps --format '{{.Health}}')" =~ unhealthy|starting ]]; }
+answers() { curl -fsS -m 5 "http://127.0.0.1:$1"; }
+can_act_on_host() {
+  compose exec -T policy-orchestrator python -c \
+    'import sys; sys.path.insert(0, ".."); from _lib.responder_wire import call; call("status")'
+}
+# The whole path, from a command run on this host to an event Sentinel has read.
+sees_commands() {
+  local marker="sentinel-doctor-$RANDOM$RANDOM"
+  /bin/echo "$marker" >/dev/null
+  sleep 3
+  compose exec -T redis redis-cli --raw xrevrange node:events + - count 2000 |
+    grep "$marker" >/dev/null
+}
+schema_is_current() {
+  compose exec -T postgres psql -U "$(setting POSTGRES_USER)" \
+    -d "$(setting POSTGRES_DB)" -v ON_ERROR_STOP=1 -tAc 'select from node_chains limit 0'
+}
+
+cmd_doctor() {
+  [[ -f "$ENV_FILE" ]] || fail "not installed: $ENV_FILE is missing"
+  say "Checking"
+  WAIT=180 check "every service is running" all_running
+  WAIT=180 check "no service is unhealthy" none_unhealthy
+  check "the database is up to date" schema_is_current
+  check "the API answers" answers 8080/health
+  check "the console answers" answers 3000/
+  check "commands run on this host are seen" sees_commands
+  check "approved actions can reach this host" can_act_on_host
+  if ((problems)); then
+    say ""
+    say "$problems check(s) failed. For logs:"
+    say "  sudo docker compose --project-directory $CORE logs --tail 50"
+    return 1
+  fi
+  say "Sentinel is watching this host."
+}
+
+# --- the rest ----------------------------------------------------------------
+
+cmd_uninstall() {
+  if has_systemd && [[ -e "$UNIT" ]]; then
+    systemctl disable sentinel >/dev/null 2>&1 || true
+    rm -f "$UNIT"
+    systemctl daemon-reload
+  fi
+  # Resume what is frozen and lift every block before the means to do so goes.
+  compose exec -T enforcement-reaper python enforcement_reaper.py --release-all ||
+    fail "active containment could not be undone, so nothing was removed. Run doctor, then try again."
+  compose exec -T node-responder nft delete table inet sentinel >/dev/null 2>&1 || true
+  if [[ "${1:-}" == --purge ]]; then
+    compose down --volumes --remove-orphans
+    rm -rf "$TAP_DIR"
+    say "Removed Sentinel and its data. $ENV_FILE is kept."
+    rm -f "$LINK"
+  else
+    compose down --remove-orphans
+    say "Removed Sentinel. Its data is kept; add --purge to delete it."
+  fi
+  if [[ -e "$RULES" ]]; then
+    rm -f "$RULES"
+    augenrules --load >/dev/null 2>&1 || true
+  fi
+}
+
+usage() { sed -n '2,9s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+
+command="${1:-help}"
+# From a checkout, act on what is installed rather than on the checkout.
+case "$command" in
+  doctor | uninstall | start | stop)
+    if [[ "$CORE" != "$HOME_DIR" && $EUID -eq 0 ]]; then
+      [[ -x "$HOME_DIR/deploy/node/sentinel-node" ]] || fail "not installed"
+      exec "$HOME_DIR/deploy/node/sentinel-node" "$@"
+    fi
+    ;;
+esac
+case "$command" in
+  install | doctor | uninstall | start | stop)
+    [[ $EUID -eq 0 ]] || fail "run this with sudo"
+    ;;&
+  install) cmd_install ;;
+  doctor) cmd_doctor ;;
+  uninstall) cmd_uninstall "${2:-}" ;;
+  start) compose up -d ;;
+  stop) compose stop ;;
+  help | --help | -h) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

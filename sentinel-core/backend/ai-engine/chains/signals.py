@@ -325,4 +325,7 @@ def tag_event(event: dict) -> list[Signal]:
         if technique in best or not matches(cmd):
             continue
         best[technique] = Signal(technique, name, tactic, min(weight, WEAK_CAP), name)
+    if event.get("args_partial"):
+        name = "Command line partly hidden"
+        best.setdefault("T1027", Signal("T1027", name, "defense-evasion", 0.2, name))
     return list(best.values())
