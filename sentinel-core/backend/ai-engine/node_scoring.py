@@ -166,6 +166,7 @@ def _writes(args: str) -> bool:
     return ">>" in args or ">" in args or "tee " in args
 
 
+_LONGEST_MODE = 64
 _CLAUSE_RE = re.compile(r"([ugoa]*)((?:[-+=](?:[rwxXst]*|[ugo]|[0-7]+))+)")
 _OPERATION_RE = re.compile(r"([-+=])([rwxXst]*|[ugo]|[0-7]+)(?=[-+=]|$)")
 # Where a setgid file is a program that runs with its group's rights, rather
@@ -189,6 +190,10 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     for word in (str(a) for a in (event.get("args") or [])[1:]):
         if comm == "chmod" and word.startswith("--ref"):
             uid = True  # copies a mode we cannot see
+        if len(word) > _LONGEST_MODE:
+            # No real mode is this long, and chmod does accept a padded one.
+            uid = uid or ("/" not in word and "s" in word and "+" in word)
+            continue
         candidates = [word, word.partition("=")[2] if word.startswith("--") else ""]
         if comm == "install":
             # "-Dm4755": what follows any "m" in a bundle of options.
@@ -209,10 +214,9 @@ def _special_bits(mode: str) -> tuple[bool, bool]:
         parsed = _CLAUSE_RE.fullmatch(clause)
         if parsed is None:
             # Not understood. Assume the worst of anything that adds an "s".
-            unclear = bool(
-                re.fullmatch(
-                    r"-?[ugoa]*[-+=].*[+=][^-]*s.*|[ugoa]*[+=][^-]*s.*", clause
-                )
+            added = re.split(r"[+=]", clause)[1:]
+            unclear = bool(re.match(r"[ugoa]*[-+=]", clause)) and any(
+                "s" in part.split("-")[0] for part in added
             )
             uid, gid = uid or unclear, gid or unclear
             continue
@@ -237,10 +241,9 @@ def _setgid_program(event: dict) -> bool:
     except by where they are."""
     argv = [str(a) for a in event.get("args") or []]
     if (event.get("comm") or "").lower() == "install":
-        # Only the plain spellings count, so an odd one errs towards alerting.
-        return not any(
-            a == "--directory" or re.fullmatch(r"-[vCDp]*d[vCDp]*(m.*)?", a)
-            for a in argv
+        # Only when it comes first, where it cannot be some option's value.
+        return len(argv) < 2 or not re.fullmatch(
+            r"-[vCDp]*d[vCDp]*|--directory", argv[1]
         )
     return any(
         a.startswith(_USER_PATHS) or _PROGRAM_DIRS & set(a.split("/")[:-1])

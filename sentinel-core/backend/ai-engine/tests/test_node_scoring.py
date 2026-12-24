@@ -349,6 +349,9 @@ def test_file_names_are_not_mistaken_for_modes():
         ("install", "--owner", "root", "-m", "4755", "a", "/srv/tool"),
         ("install", "-t", "/srv/d", "-Dm4755", "a"),
         ("install", "-gd", "-m", "2755", "a", "/srv/tool"),
+        ("install", "-S", "-d", "-m", "2755", "a", "/srv/tool"),
+        ("install", "-m", "2755", "--", "-d", "/srv/tool"),
+        ("chmod", "u+" + "s" * 200, "/srv/tool"),
     ],
 )
 def test_option_tricks_do_not_hide_a_mode(argv):
@@ -378,3 +381,13 @@ def test_setgid_on_a_program_is_an_alert(argv):
 
 def test_setgid_directories_made_by_install_are_not():
     assert not _alerts("install", "-d", "-m", "2770", "/etc/redis")
+
+
+@pytest.mark.parametrize("unit", ["m", "+", "=s-", "u+", "7", "-m", "s,"])
+def test_hostile_words_are_cheap_to_check(unit):
+    import time
+
+    started = time.monotonic()
+    for comm in ("chmod", "install"):
+        _alerts(comm, (unit * 130_000)[:130_000], *[unit * 20] * 500)
+    assert time.monotonic() - started < 2
