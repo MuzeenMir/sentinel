@@ -141,6 +141,7 @@ def _grounded(alert_id=2):
 def _worker(conn, copilot, registry=None, **kw):
     registry = registry if registry is not None else FakeRegistry()
     ctx = SimpleNamespace(copilot=copilot, registry=registry)
+    kw.setdefault("inference_gate", lambda: True)
     kw.setdefault(
         "heartbeat_path", os.path.join(tempfile.gettempdir(), "test-triage-hb")
     )
@@ -341,7 +342,7 @@ def test_poll_once_heartbeats_after_each_alert(tmp_path):
     assert heartbeat.exists()
 
 
-def test_cycle_skips_polling_when_inference_disabled(tmp_path):
+def test_cycle_still_polls_when_inference_disabled(tmp_path):
     heartbeat = tmp_path / "hb"
     connects = []
 
@@ -361,7 +362,7 @@ def test_cycle_skips_polling_when_inference_disabled(tmp_path):
     n = worker.cycle()
 
     assert n == 0
-    assert connects == []
+    assert connects == [1]
     assert heartbeat.exists()
 
 
@@ -402,3 +403,35 @@ def test_cycle_survives_db_connect_failure(tmp_path):
 
     assert n == 0
     assert heartbeat.exists()
+
+
+def test_without_a_model_there_is_still_something_to_approve(monkeypatch):
+    """The default install has none. The model explains; it never decides."""
+    conn = FakeConn(select_rows=[_alert_row(id=4), _alert_row(id=5, severity="medium")])
+    worker, _ = _worker(conn, FakeCopilot([]), inference_gate=lambda: False)
+    registry = FakeRegistry()
+    monkeypatch.setattr(
+        worker, "registry_only", lambda: SimpleNamespace(registry=registry)
+    )
+    assert worker.poll_once(conn) == 2
+    first, second = [dict(zip(worker.upsert_cols, p)) for _s, p in _upserts(conn)]
+    assert json.loads(first["proposal"])["entity_id"] == "alert-4"
+    assert (first["status"], first["grounded"], first["triage_text"]) == (
+        "triaged",
+        False,
+        None,
+    )
+    assert json.loads(second["proposal"]) is None
+    assert registry.executed[0][1]["approval_seconds"] == 86400
+
+
+def test_drafting_without_a_model_needs_no_model_client(monkeypatch):
+    monkeypatch.setenv("COPILOT_PROPOSAL_SIGNING_KEY", "k" * 32)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    context = TriageWorker(db_connect=lambda: None).registry_only()
+    draft = context.registry.execute(
+        "propose_reversible_action",
+        {"entity_id": "alert-1", "action_type": "freeze", "ttl_seconds": 900,
+         "rationale": "x", "approval_seconds": 3600},
+    )["result"]  # fmt: skip
+    assert draft["approve_by"] - draft["issued_at"] in (3599, 3600, 3601)

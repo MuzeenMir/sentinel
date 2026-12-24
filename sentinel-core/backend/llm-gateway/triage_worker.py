@@ -180,6 +180,8 @@ class TriageWorker:
         self.proposal_ttl = proposal_ttl or int(
             os.environ.get("TRIAGE_PROPOSAL_TTL_SECONDS", "900")
         )
+        # How long an admin has to decide, as opposed to how long it then lasts.
+        self.approval_seconds = int(os.environ.get("TRIAGE_APPROVAL_SECONDS", "86400"))
         self.inference_gate = inference_gate or _inference_enabled
         self.heartbeat_path = heartbeat_path or os.environ.get(
             "TRIAGE_HEARTBEAT_PATH", "/tmp/triage-heartbeat"
@@ -191,6 +193,19 @@ class TriageWorker:
             else os.environ.get("ANTHROPIC_MODEL", "")
         )
         self.upsert_cols = UPSERT_COLS
+
+    @staticmethod
+    def registry_only() -> SimpleNamespace:
+        """What drafting a proposal needs, without building a model client."""
+        from audit import CopilotAuditor
+        from tools import ToolRegistry, config_from_env
+
+        return SimpleNamespace(
+            registry=ToolRegistry(config=config_from_env()),
+            auditor=CopilotAuditor(
+                actor="triage-worker", tenant_id=os.environ.get("DEFAULT_TENANT_ID")
+            ),
+        )
 
     # --- fetch -------------------------------------------------------------
 
@@ -266,9 +281,29 @@ class TriageWorker:
             "error": error,
         }
 
+    def unexplained(self, ctx, alert: dict) -> dict:
+        """Triage without a model: the detector's own summary and a proposal.
+
+        The model only ever explains. What to contain comes from the alert, so
+        having no model must not leave an admin with nothing to approve.
+        """
+        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
+        proposal, error = None, None
+        if alert.get("severity") in self.proposal_severities:
+            proposal, error = self._draft_proposal(ctx, alert, summary)
+        return {
+            "status": "triaged",
+            "grounded": False,
+            "text": None,
+            "citations": [f"node_alert:{alert['id']}"],
+            "provenance": {},
+            "proposal": proposal,
+            "error": error or "no model configured",
+        }
+
     def _draft_proposal(self, ctx, alert: dict, triage_text: str):
         """Draft (never execute) a signed reversible action for human review."""
-        rationale = f"auto-triage: {triage_text}"[:_RATIONALE_MAX]
+        rationale = triage_text[:_RATIONALE_MAX]
         try:
             draft = ctx.registry.execute(
                 "propose_reversible_action",
@@ -279,6 +314,7 @@ class TriageWorker:
                     "entity_id": f"alert-{alert['id']}",
                     "action_type": "freeze",
                     "ttl_seconds": self.proposal_ttl,
+                    "approval_seconds": self.approval_seconds,
                     "rationale": rationale,
                 },
             )
@@ -318,11 +354,13 @@ class TriageWorker:
         alerts = self.fetch_untriaged(conn)
         if not alerts:
             return 0
-        ctx = self.context_factory()
+        explain = self.inference_gate()
+        ctx = self.context_factory() if explain else self.registry_only()
         triaged = 0
         for alert in alerts:
             try:
-                outcome = self.triage_alert(ctx, alert)
+                triage = self.triage_alert if explain else self.unexplained
+                outcome = triage(ctx, alert)
             except Exception as exc:  # noqa: BLE001 - one bad alert must not stall the batch
                 logger.warning("Triage failed for alert %s: %r", alert.get("id"), exc)
                 outcome = {
@@ -349,18 +387,15 @@ class TriageWorker:
         """One poll cycle. Always heartbeats — a config-idle or DB-down worker
         is alive, not unhealthy; the alert backlog metric covers the rest."""
         count = 0
-        if not self.inference_gate():
-            logger.info("Inference disabled (no provider configured); idling")
-        else:
-            conn = None
-            try:
-                conn = self.db_connect()
-                count = self.poll_once(conn)
-            except Exception as exc:  # noqa: BLE001 - transient DB/LLM outage
-                logger.warning("Triage cycle failed: %r", exc)
-            finally:
-                if conn is not None:
-                    conn.close()
+        conn = None
+        try:
+            conn = self.db_connect()
+            count = self.poll_once(conn)
+        except Exception as exc:  # noqa: BLE001 - transient DB/LLM outage
+            logger.warning("Triage cycle failed: %r", exc)
+        finally:
+            if conn is not None:
+                conn.close()
         self._heartbeat()
         return count
 

@@ -20,7 +20,7 @@ class _FakeNonce:
     def __init__(self):
         self.seen: set[str] = set()
 
-    def consume(self, nonce: str) -> bool:
+    def consume(self, nonce, keep_for=0) -> bool:
         if nonce in self.seen:
             return False
         self.seen.add(nonce)
@@ -97,3 +97,53 @@ def test_nonce_guard_is_required():
         verify_approved_proposal(
             _signed(), approver="mir", key=KEY, nonce_guard=None, now=1000
         )
+
+
+# --- how long a person has -------------------------------------------------------
+
+
+def _issued(**over):
+    draft = {"proposal_id": "p", "entity_id": "alert-1", "action_type": "freeze",
+             "ttl_seconds": 900, "rationale": "x", **over}  # fmt: skip
+    return ProposalSigner(b"k" * 32).issue(draft, now=1000)
+
+
+def _approve(proposal, now, guard=None):
+    return verify_approved_proposal(
+        proposal,
+        approver="mir",
+        nonce_guard=guard or _FakeNonce(),
+        key=b"k" * 32,
+        now=now,
+    )
+
+
+def test_the_deadline_is_separate_from_how_long_the_action_lasts():
+    proposal = _issued(approve_by=1000 + 86_400)
+    assert _approve(proposal, now=1000 + 80_000)["approved"]
+    with pytest.raises(ProposalError, match="expired"):
+        _approve(proposal, now=1000 + 86_401)
+    with pytest.raises(ProposalError, match="expired"):
+        _approve(_issued(), now=1000 + 901)
+
+
+def test_the_deadline_is_signed_and_bounded():
+    with pytest.raises(ProposalError, match="mismatch"):
+        _approve({**_issued(approve_by=2000), "approve_by": 10**9}, now=1500)
+    with pytest.raises(ProposalError, match="mismatch"):
+        _approve({**_issued(), "approve_by": 10**9}, now=1500)
+    with pytest.raises(ProposalError, match="expired"):
+        _approve(_issued(approve_by=10**12), now=1000 + 8 * 86_400)
+
+
+def test_a_used_proposal_is_remembered_until_it_would_expire():
+    """Forgetting it sooner would let it be used again."""
+    kept = []
+
+    class Guard:
+        def consume(self, nonce, keep_for=0):
+            kept.append(keep_for)
+            return True
+
+    _approve(_issued(approve_by=1000 + 86_400), now=1000, guard=Guard())
+    assert kept[0] >= 86_400

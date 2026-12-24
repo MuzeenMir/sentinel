@@ -83,6 +83,8 @@ def _canonical(proposal: dict) -> bytes:
     if missing:
         raise ProposalError(f"proposal missing signed fields: {missing}")
     payload = {f: proposal[f] for f in _SIGNED_FIELDS}
+    if proposal.get("approve_by") is not None:
+        payload["approve_by"] = proposal["approve_by"]
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -91,6 +93,25 @@ def sign(proposal: dict, key: Optional[bytes] = None) -> str:
     if not key:
         raise ProposalError("no signing key configured")
     return hmac.new(key, _canonical(proposal), hashlib.sha256).hexdigest()
+
+
+# Longest a proposal may wait for a person, whatever its signer wrote.
+MAX_APPROVAL_SECONDS = 7 * 86_400
+
+
+def approval_deadline(proposal: dict) -> int:
+    """When a proposal can no longer be approved, in epoch seconds.
+
+    ``ttl_seconds`` is how long the action lasts once applied. A person needs
+    longer than that to see and decide, so ``approve_by`` may say otherwise.
+    """
+    issued = int(proposal.get("issued_at", 0))
+    ttl = int(proposal.get("ttl_seconds", 0))
+    if ttl <= 0:
+        return 0
+    approve_by = proposal.get("approve_by")
+    deadline = issued + ttl if approve_by is None else int(approve_by)
+    return min(deadline, issued + max(ttl, MAX_APPROVAL_SECONDS))
 
 
 class ProposalSigner:
@@ -115,9 +136,7 @@ class ProposalSigner:
         if not hmac.compare_digest(provided, expected):
             raise ProposalError("signature mismatch")
         now = time.time() if now is None else now
-        issued = int(proposal.get("issued_at", 0))
-        ttl = int(proposal.get("ttl_seconds", 0))
-        if ttl <= 0 or now > issued + ttl:
+        if now > approval_deadline(proposal):
             raise ProposalError("proposal expired")
 
 
@@ -128,9 +147,11 @@ class NonceGuard:
         self.redis = redis_client
         self.ttl = ttl or int(os.environ.get("COPILOT_PROPOSAL_TTL", "3600"))
 
-    def consume(self, nonce: str) -> bool:
+    def consume(self, nonce: str, keep_for: int = 0) -> bool:
+        """``keep_for`` must cover the rest of the proposal's life. Forgetting
+        a nonce sooner would let the proposal be used again."""
         key = f"copilot:nonce:{nonce}"
         # Atomic set-if-absent with TTL: returns True only on first use. A single
         # SET NX EX avoids the prior incr-then-expire race, which could leave a
         # nonce key with no expiry if the process died between the two calls.
-        return bool(self.redis.set(key, "1", nx=True, ex=self.ttl))
+        return bool(self.redis.set(key, "1", nx=True, ex=max(self.ttl, keep_for)))

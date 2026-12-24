@@ -33,8 +33,8 @@ PENDING_COLS = (
 
 _PENDING_MAX = 200
 
-# Expiry: a proposal is only confirmable within issued_at + ttl_seconds (the
-# signature TTL that _lib.proposal_sig.verify and the enforcement boundary
+# Expiry: a proposal is only confirmable until approve_by, or without one until
+# issued_at + ttl_seconds (the deadline that _lib.proposal_sig.verify and the enforcement boundary
 # enforce). Listing expired proposals would only offer confirmations doomed to
 # fail — and since nothing transitions a triage row on confirm, this window
 # closing is precisely what drains the queue. Rows whose proposal lacks the
@@ -46,7 +46,8 @@ _SELECT_SQL = (
     "FROM node_alert_triage t "
     "JOIN node_alerts a ON a.id = t.alert_id "
     "WHERE t.proposal IS NOT NULL AND t.status = 'triaged' "
-    "AND ((t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
+    "AND COALESCE((t.proposal->>'approve_by')::numeric, "
+    "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
     " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) "
     "ORDER BY t.alert_id DESC LIMIT %s"
 )

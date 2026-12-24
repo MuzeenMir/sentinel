@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import uuid
 from typing import Any, Callable, Optional
 
@@ -326,6 +327,8 @@ class ToolRegistry:
                 f"{self.config['policy_url']}/enforcement (human confirmation required)"
             ),
         }
+        if args.get("approval_seconds"):
+            draft["approve_by"] = int(time.time()) + int(args["approval_seconds"])
         # Make the draft tamper-evident + single-use so it cannot be replayed or
         # escalated between proposal and human confirmation.
         signed = ProposalSigner().issue(draft)
