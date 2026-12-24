@@ -1446,3 +1446,34 @@ def test_identity_headers_from_the_client_are_not_passed_on(mock_post, asgi_clie
             asgi_client.post(path, headers=forged, json={})
             sent = mock_post.call_args.kwargs["headers"]
             assert not {"forged", "99", "user:1"} & set(sent.values())
+
+
+@pytest.mark.parametrize(
+    "method, path, allowed",
+    [
+        ("POST", "ask", {"operator", "security_analyst", "admin"}),
+        ("POST", "propose", {"operator", "security_analyst", "admin"}),
+        ("POST", "summarize", {"operator", "security_analyst", "admin"}),
+        ("GET", "proposals", {"operator", "security_analyst", "admin"}),
+        ("POST", "confirm", {"admin"}),
+    ],
+)
+def test_copilot_routes_admit_only_these_roles(method, path, allowed, asgi_client):
+    admitted = set()
+    for role in ("viewer", "auditor", "operator", "security_analyst", "admin"):
+        user = _response(200, {"user": {"id": 1, "role": role}})
+        with (
+            patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": "token"}),
+            patch("requests.post", return_value=user),
+            patch("requests.get", return_value=_response(200, {})),
+        ):
+            status = asgi_client.request(
+                method,
+                f"/api/v1/copilot/{path}",
+                headers={"Authorization": "Bearer valid-token"},
+                json={},
+            ).status_code
+        assert status in (200, 403)
+        if status == 200:
+            admitted.add(role)
+    assert admitted == allowed
