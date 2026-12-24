@@ -1,5 +1,7 @@
 # XDP Bridge-Network Verification
 
+> Legacy `--profile xdp` collector; not part of a node.
+
 Date: 2026-05-17
 Branch: `fix/xdp-bridge-network-verify`
 

@@ -21,7 +21,7 @@ Use this file for Claude Code sessions in this repository. Primary application c
 - `collector` ← data-collector + agent-grpc + sensor skeletons (Falco/Suricata/Wazuh/OpenSCAP)
 - `llm-gateway` ← new; Phase 1 = shell returning 410. **Now shipped (Phase 2, as of v1.7.x):** a real grounded, tool-using *analyst copilot* — advisory only (summarize incidents from real backend data, answer with citations, **propose** reversible enforcement that a human confirms via policy-orchestrator). Inference via the Anthropic API, optional (serves `/health` + reports inference disabled when no key). See `sentinel-core/backend/llm-gateway/app.py`. The "410 shell" line above is historical.
 
-**Phase 0 (CLOSED 2026-05-23, EXITED 2026-05-25, baseline plan = `docs/superpowers/plans/2026-05-07-phase-0-security-stabilization.md`):** stabilize. Closure review: `sentinel-core/docs/reviews/phase-0-critical-fixes.md` (Closure Addendum 2026-05-23, T-028 runtime addendum 2026-05-26). All source-spec closure gaps G1–G7 + G9 closed in code on `main`; required CI gates green; the 7-day clock was retired as a redundant buffer once T-029 made `integration-migrations` required and main stayed green through the Phase 0 exit decision. **Current release pointer: v1.8.0** (release-please; was v1.1.3 when this section was first written — the Phase-0 history below is preserved as-is, but `main` has shipped through Phase 2 LLM-copilot work C1–C7). The 2026-06-19 read-only audit's Wave A–D backlog is now materially closed; see the **Remediation closure (2026-06-26)** section of `sentinel-core/docs/reviews/CODE-AUDIT-main-2026-06-19.md` and the forward roadmap in `sentinel-core/docs/reviews/next-steps-2026-06-26.md`. Status:
+**Phase 0 (CLOSED 2026-05-23, EXITED 2026-05-25, baseline plan = `docs/superpowers/plans/2026-05-07-phase-0-security-stabilization.md`):** stabilize. Closure review: `sentinel-core/docs/reviews/phase-0-critical-fixes.md` (Closure Addendum 2026-05-23, T-028 runtime addendum 2026-05-26). All source-spec closure gaps G1–G7 + G9 closed in code on `main`; required CI gates green; the 7-day clock was retired as a redundant buffer once T-029 made `integration-migrations` required and main stayed green through the Phase 0 exit decision. **Current release: see `version.txt`** (release-please; was v1.1.3 when this section was first written — the Phase-0 history below is preserved as-is, but `main` has shipped through Phase 2 LLM-copilot work C1–C7). The 2026-06-19 read-only audit's Wave A–D backlog is now materially closed; see the **Remediation closure (2026-06-26)** section of `sentinel-core/docs/reviews/CODE-AUDIT-main-2026-06-19.md` and the forward roadmap in `sentinel-core/docs/reviews/next-steps-2026-06-26.md`. Status:
 - ✅ 9 split CI workflows present (build/e2e-smoke/integration/lint/release-please/sbom/security/typecheck/unit)
 - ✅ CODEOWNERS at repo root
 - ✅ CONTRIBUTING.md
@@ -65,7 +65,7 @@ Exit gate: Phase 0 exited 2026-05-25. The original 2026-05-23 → 2026-05-30 gre
 
 ## What this is
 
-SENTINEL is a server/endpoint security platform: telemetry collection, AI-assisted detection, policy orchestration, and compliance reporting. **Current shipping scope (v1):** Flask microservices, React admin console, Kafka/Flink stream processing, ML-based anomaly detection, DRL policy prototype (demoted), Terraform AWS deployment. Marketing-grade claims ("enterprise-grade", production-ready compliance) are **not** accurate for v1 — they describe the v2 target.
+A self-protecting Linux node, installed with `sentinel-node install`: auditd or exec-tap sensor -> Redis stream -> detector and attack chains -> approvals -> reversible containment through `node-responder`. The Kafka/Flink/DRL/compliance parts are legacy (`--profile full`) and not part of a node. Marketing-grade claims ("enterprise-grade", production-ready compliance) are **not** accurate.
 
 ## Repository layout
 
@@ -80,10 +80,7 @@ SENTINEL is a server/endpoint security platform: telemetry collection, AI-assist
 
 ## Architecture (data flow)
 
-- Client traffic → **API Gateway** (auth, rate limits, routing) → domain services.
-- Collectors and pipelines → **Kafka** → Flink → features; **AI engine** integrates via HTTP and/or Kafka consumption.
-- **DRL engine** → policy decisions → **Policy orchestrator** → firewall adapters.
-- **Compliance engine** and **XAI** support compliance reporting and explainability.
+See `sentinel-core/docs/architecture.md`, `attack-chains.md` and `enforcement.md`.
 
 ## Conventions (non-negotiable)
 
@@ -108,7 +105,7 @@ Most day-to-day work assumes `cd sentinel-core` unless noted.
 
 ```bash
 cd sentinel-core
-cp .env.example .env   # then edit
+./scripts/generate_env.sh
 docker compose up -d
 ```
 

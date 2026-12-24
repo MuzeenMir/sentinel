@@ -45,20 +45,16 @@ backported.
 
 | Version | Supported |
 | ------- | --------- |
-| Latest `v1.1.x` release | ✅ |
-| Older `v1.0.x` / pre-release | ❌ |
+| Latest release | yes |
+| Older releases | no |
 
 ## Scope and honest status
 
 This repository is **mid-revamp and not production-certified**. Several
-security-relevant capabilities are v2 targets, not shipping guarantees — see the
-README's "What does not yet ship" section. In particular, the following are
-**not** yet complete and should not be assumed in a threat model:
-
-- Multi-tenant isolation with Postgres row-level security (RLS).
-- Signed, append-only audit logging enforced at the Postgres role level.
-- SSO / SCIM and end-to-end signed (cosign) releases.
-- Production-validated Terraform / Kubernetes deployment.
+security-relevant things should not be assumed in a threat model. See
+[sentinel-core/docs/security.md](sentinel-core/docs/security.md) for what the code
+does. In particular there is no TLS, no SSO / SCIM, no independent penetration
+test, and no validated Terraform or Kubernetes deployment.
 
 Reports about gaps in the above are welcome, but they are tracked as roadmap
 work (see `sentinel-core/docs/revamp/`) rather than regressions.
