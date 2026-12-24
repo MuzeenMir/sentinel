@@ -224,7 +224,8 @@ def served(tmp_path, monkeypatch):
 
 
 def test_a_signed_request_is_answered(served):
-    assert wire.call("echo", value=[1, 2]) == {"value": [1, 2]}
+    answer = wire.call("echo", value=[1, 2])
+    assert answer == {"value": [1, 2]}
 
 
 def test_another_key_is_rejected(served, monkeypatch):
@@ -243,7 +244,8 @@ def test_unknown_operations_and_arguments_are_refused(served):
 def test_a_captured_request_cannot_be_replayed():
     opener = wire.Opener(KEY.encode())
     raw = wire.seal(KEY.encode(), "echo", {})
-    assert opener.open(raw) == ("echo", {})
+    first = opener.open(raw)
+    assert first == ("echo", {})
     with pytest.raises(wire.ResponderError, match="repeated"):
         opener.open(raw)
     with pytest.raises(wire.ResponderError, match="stale"):
