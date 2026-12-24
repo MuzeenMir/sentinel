@@ -57,11 +57,15 @@ def _trusted_proxies() -> set[str]:
     if cached and time.monotonic() < cached[0]:
         return cached[1]
     found: set[str] = set()
-    for name in filter(None, (n.strip() for n in names.split(","))):
+    for position, name in enumerate((n.strip() for n in names.split(",")), 1):
+        if not name:
+            continue
         try:
             found.update(str(i[4][0]) for i in socket.getaddrinfo(name, None))
         except OSError:
-            core.logger.warning("trusted proxy %s cannot be resolved", name)
+            core.logger.warning(
+                "entry %d of GATEWAY_TRUSTED_PROXIES cannot be resolved", position
+            )
     _proxy_cache[names] = (time.monotonic() + 10, found)
     return found
 
@@ -76,8 +80,9 @@ def _bridge_address() -> str | None:
                 fields = line.split()
                 if len(fields) > 2 and fields[1] == "00000000":
                     return socket.inet_ntoa(struct.pack("<L", int(fields[2], 16)))
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        # Not Linux, or no route. Then no address is known to be the bridge.
+        core.logger.debug("no default gateway found: %r", exc)
     return None
 
 

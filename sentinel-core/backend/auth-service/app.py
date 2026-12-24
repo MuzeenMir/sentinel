@@ -6,6 +6,7 @@ role-based access control, and security best practices.
 """
 
 import calendar
+import ipaddress
 import os
 import secrets
 import sys
@@ -127,6 +128,15 @@ limiter = Limiter(
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _peer_address() -> str:
+    """Who is connected, normally the gateway. This is the connection's own
+    address and never a header. Parsed, so it is safe to write to a log."""
+    try:
+        return str(ipaddress.ip_address(request.remote_addr or ""))
+    except ValueError:
+        return "unknown"
 
 
 def _login_key() -> str:
@@ -518,7 +528,7 @@ def login():
             return jsonify({"error": "Username and password must be strings"}), 400
 
         # Additional rate limiting, per account: everyone shares the gateway's address
-        ip_addr = request.remote_addr
+        ip_addr = _peer_address()
         rate_limit_key = f"login_attempt:{_login_key()}"
         if not rate_limit(
             rate_limit_key, limit=5, window=300
@@ -812,8 +822,10 @@ def change_password():
 
         try:
             user.set_password(data["new_password"])
-        except ValueError as e:
-            return jsonify({"error": str(e)}), 400
+        except ValueError:
+            return jsonify(
+                {"error": "Password does not meet security requirements"}
+            ), 400
 
         # Whoever held the old password may hold a session from it. Tokens
         # issued before this row's time are refused; everyone signs in again.

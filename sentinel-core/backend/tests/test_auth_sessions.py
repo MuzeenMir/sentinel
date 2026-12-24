@@ -14,7 +14,7 @@ from limits.storage import MemoryStorage
 from limits.strategies import FixedWindowRateLimiter
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_enterprise_auth import (  # noqa: E402, F401 - fixtures are used by name
+from test_enterprise_auth import (  # noqa: E402
     User,
     UserRole,
     UserStatus,
@@ -24,13 +24,15 @@ from test_enterprise_auth import (  # noqa: E402, F401 - fixtures are used by na
     _login,
     _secret_kek,
     _stub_audit_log,
-    app,
     auth_mod,
     client,
     db,
     setup_db,
 )
 import enterprise_auth  # noqa: E402
+
+# Fixtures taken over from test_enterprise_auth, which pytest finds by name.
+__all__ = ["_secret_kek", "_stub_audit_log", "client", "setup_db"]
 
 NEW_PASSWORD = "Other@5678"
 MISSING = object()
@@ -147,6 +149,21 @@ class TestSessionEnd:
             json={"current_password": VALID_PASSWORD, "new_password": new},
         )
         assert resp.status_code == 400
+
+    @pytest.mark.parametrize(
+        "peer, shown",
+        [
+            ("192.0.2.7", "192.0.2.7"),
+            ("192.0.2.7\nforged entry", "unknown"),
+            (None, "unknown"),
+        ],
+    )
+    def test_logged_address_is_only_ever_an_address(self, peer, shown):
+        with auth_mod.app.test_request_context(
+            headers={"X-Forwarded-For": "203.0.113.5"},
+            environ_overrides={"REMOTE_ADDR": peer},
+        ):
+            assert auth_mod._peer_address() == shown
 
 
 class TestLockout:

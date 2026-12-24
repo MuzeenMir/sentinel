@@ -817,8 +817,7 @@ def register_enterprise_auth(app):
     global _issue_tokens, _start_mfa_challenge
 
     # Import from the app module that called us
-    from app import db, User, UserRole, UserStatus
-    from app import issue_tokens, start_mfa_challenge
+    from app import db, User, UserRole, UserStatus, issue_tokens, start_mfa_challenge
 
     _db = db
     _User = User

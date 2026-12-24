@@ -116,3 +116,13 @@ def test_trusted_proxies_follow_names_and_ignore_unknown_ones(monkeypatch):
     asgi_app._proxy_cache.clear()
     monkeypatch.delenv("GATEWAY_TRUSTED_PROXIES")
     assert asgi_app._trusted_proxies() == set()
+
+
+def test_configured_proxy_names_are_not_logged(monkeypatch, caplog):
+    monkeypatch.undo()
+    monkeypatch.setenv("GATEWAY_TRUSTED_PROXIES", "localhost,no-such-host.invalid")
+    asgi_app._proxy_cache.clear()
+    asgi_app._trusted_proxies()
+    asgi_app._proxy_cache.clear()
+    assert "entry 2 of GATEWAY_TRUSTED_PROXIES" in caplog.text
+    assert "no-such-host" not in caplog.text
