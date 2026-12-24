@@ -191,7 +191,17 @@ jobs:
 
   e2e-smoke:
     name: e2e-smoke
+    # A job skipped because a dependency failed counts as passing for branch
+    # protection, so this must always run and check the results itself.
+    if: always()
     needs: [e2e-smoke-api, e2e-smoke-ui]
     runs-on: ubuntu-latest
     steps:
-      - run: echo "e2e-smoke green"
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

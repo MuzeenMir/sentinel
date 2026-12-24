@@ -88,6 +88,45 @@ jobs:
           path: sentinel-core/backend/coverage.xml
           if-no-files-found: warn
 
+  unit-services:
+    # Tests that live beside each service. Every service has its own top-level
+    # `tests` package and `app` module, so each needs a separate pytest process.
+    name: unit-services
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['127.0.0.1:6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install deps
+        working-directory: sentinel-core/backend
+        run: |
+          pip install pytest==9.0.3 'fakeredis>=2.21' pyyaml==6.0.1 \
+            -r api-gateway/requirements.txt \
+            -r data-collector/requirements.txt \
+            -r policy-orchestrator/requirements.txt
+      - name: pytest, one service at a time
+        working-directory: sentinel-core/backend
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+        run: |
+          set -uo pipefail
+          failed=0
+          for service in data-collector ai-engine api-gateway policy-orchestrator; do
+            echo "::group::$service"
+            # test_detect_e2e needs trained models, which ship out of band.
+            (cd "$service" && PYTHONPATH="$PWD:$PWD/.." python -m pytest tests -q \
+              --ignore=tests/test_detect_e2e.py) || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
   unit-frontend:
     name: unit-frontend
     runs-on: ubuntu-latest
@@ -176,7 +215,17 @@ jobs:
 
   unit:
     name: unit
-    needs: [unit-backend, unit-frontend]
+    # A job skipped because a dependency failed counts as passing for branch
+    # protection, so this must always run and check the results itself.
+    if: always()
+    needs: [unit-backend, unit-services, unit-frontend]
     runs-on: ubuntu-latest
     steps:
-      - run: echo "unit green"
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

@@ -359,6 +359,9 @@ jobs:
 
   security:
     name: security
+    # A job skipped because a dependency failed counts as passing for branch
+    # protection, so this must always run and check the results itself.
+    if: always()
     needs:
       - security-gitleaks
       - security-pip-audit
@@ -371,4 +374,11 @@ jobs:
       - security-compose-validator
     runs-on: ubuntu-latest
     steps:
-      - run: echo "security green"
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
