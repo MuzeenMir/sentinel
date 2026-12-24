@@ -1,4 +1,10 @@
+import pytest
+
 from node_scoring import score_event, RuleScorer
+
+
+def _alerts(*argv):
+    return score_event({"comm": argv[0], "args": list(argv)})["is_threat"]
 
 
 def _ev(**kw):
@@ -291,3 +297,37 @@ def test_script_launched_from_temp_path_is_flagged():
     assert launch("x", "/bin/sh", "-e", "/tmp/x", "arg")["is_threat"]
     assert not launch("backup", "/bin/sh", "/usr/local/bin/backup")["is_threat"]
     assert not launch("sh", "sh", "/tmp/x")["is_threat"]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "u+s",
+        "+s",
+        "ug+s",
+        "a+s",
+        "u=rwxs",
+        "g-w,u+s",
+        "4755",
+        "04755",
+        "6755",
+        "7755",
+        "u+xs",
+    ],
+)
+def test_setuid_is_an_alert_however_it_is_spelled(mode):
+    assert _alerts("chmod", mode, "/srv/tool")
+    assert _alerts("chmod", "-R", mode, "/srv/tool")
+    assert _alerts("install", "-m", mode, "a", "/srv/tool")
+
+
+@pytest.mark.parametrize(
+    "mode", ["2770", "2750", "g+s", "02775", "u-s", "g-s,o-x", "755", "+x"]
+)
+def test_shared_directories_and_removed_bits_are_not(mode):
+    """Packages make setgid directories routinely, for example /etc/redis."""
+    assert not _alerts("chmod", mode, "/etc/redis")
+
+
+def test_a_file_name_is_not_a_mode():
+    assert not _alerts("chmod", "644", "4755", "u+s")

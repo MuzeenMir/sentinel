@@ -20,8 +20,9 @@ KNOWN_MISSES = {
     # Every parent is an unreported fork and there is no session to infer from.
     ("attack", "subshell_exfil", False),
 }
+# Correct, but not an attack: MariaDB's package installs a program that runs as
+# root for everyone (auth_pam_tool), which an admin may well want to know.
 KNOWN_FALSE_POSITIVES = {
-    # The per-event detector alerts on setgid directories such as /etc/redis.
     ("benign", "holdout_apt_mail_db", True),
     ("benign", "holdout_apt_mail_db", False),
 }

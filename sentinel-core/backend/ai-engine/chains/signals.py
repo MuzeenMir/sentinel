@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from node_scoring import THRESHOLD, score_event, script_path
+from node_scoring import THRESHOLD, score_event, script_path, sets_special_bits
 
 WEAK_CAP = 0.45
 
@@ -88,7 +88,7 @@ _DETECTOR_TECHNIQUES: tuple[tuple[str, str, str, str], ...] = (
     ("world-writable path", "T1059", "Run from world-writable path", "execution"),
     ("interactive shell", "T1059.004", "Interactive shell", "execution"),
     ("sudoers", "T1548.003", "Sudoers modification", "privilege-escalation"),
-    ("setuid/setgid", "T1548.001", "Setuid bit added", "privilege-escalation"),
+    ("setuid bit", "T1548.001", "Setuid bit added", "privilege-escalation"),
     ("setcap", "T1548.001", "File capability granted", "privilege-escalation"),
     ("escalation binary", "T1548", "Elevation helper", "privilege-escalation"),
     ("privileged group", "T1098", "Privileged group change", "persistence"),
@@ -308,7 +308,7 @@ PACKAGE_MANAGERS = frozenset({"/usr/bin/dpkg", "/bin/dpkg", "/usr/bin/rpm", "/bi
 ROUTINE_FOR_PACKAGES = frozenset(
     {"T1033", "T1082", "T1057", "T1049", "T1016", "T1087.001"}  # discovery
     | {"T1136.001", "T1543.002", "T1053.003"}  # accounts, units, cron
-    | {"T1070.002"}  # log purge
+    | {"T1070.002", "T1548.001"}  # log purge, shared setgid directories
 )
 
 
@@ -325,6 +325,12 @@ def tag_event(event: dict) -> list[Signal]:
         if technique in best or not matches(cmd):
             continue
         best[technique] = Signal(technique, name, tactic, min(weight, WEAK_CAP), name)
+    if sets_special_bits(event) == (False, True):
+        name = "Setgid bit added"
+        best.setdefault(
+            "T1548.001",
+            Signal("T1548.001", name, "privilege-escalation", 0.25, name),
+        )
     if event.get("args_partial"):
         name = "Command line partly hidden"
         best.setdefault("T1027", Signal("T1027", name, "defense-evasion", 0.2, name))

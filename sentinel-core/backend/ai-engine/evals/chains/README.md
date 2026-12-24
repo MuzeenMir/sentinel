@@ -36,9 +36,9 @@ Known mistakes:
 
 - **Missed:** `subshell_exfil` without a session. Every parent is a subshell
   that never ran a program, so nothing ties the steps together.
-- **False alarm:** `holdout_apt_mail_db`. The per-event detector alerts when a
-  package makes a directory setgid (`chmod 2770 /etc/redis`), and any alert
-  opens a chain.
+- **Not an attack:** `holdout_apt_mail_db`. MariaDB's package makes a program
+  setuid root, which is reported. Setgid directories, which many packages
+  create, no longer are.
 
 ### Live check
 
@@ -64,7 +64,7 @@ The capture holds a person's command history, so it is not in the repository.
   both, and those causes were fixed.
 - **The held-out traces failed on first use.** Both `holdout_` traces were
   recorded after that tuning, and both opened a chain. One cause was a signal
-  added during the tuning and since removed; the other is the known false alarm
-  above. They are therefore no longer held out. A new claim about false alarms
+  added during the tuning and since removed; the other was mostly the detector
+  treating setgid directories as setuid programs, also since fixed. They are therefore no longer held out. A new claim about false alarms
   needs new recordings.
 - Minutes of activity say little about a server's normal week.
