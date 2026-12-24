@@ -270,6 +270,8 @@ services:
       context: ./backend
       dockerfile: ai-engine/Dockerfile
     container_name: sentinel-ai-engine
+    # Network-flow models. A node detects from host commands, without them.
+    profiles: ["full"]
     environment:
       - REDIS_URL=redis://redis:6379
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
@@ -489,7 +491,7 @@ services:
   node-consumer:
     build:
       context: ./backend
-      dockerfile: ai-engine/Dockerfile
+      dockerfile: ai-engine/Dockerfile.node
     container_name: sentinel-node-consumer
     command: ["python", "node_consumer.py"]
     environment:
@@ -514,7 +516,7 @@ services:
   chain-worker:
     build:
       context: ./backend
-      dockerfile: ai-engine/Dockerfile
+      dockerfile: ai-engine/Dockerfile.node
     container_name: sentinel-chain-worker
     command: ["python", "chain_worker.py"]
     environment:

@@ -19,6 +19,7 @@ _COMPOSE = os.path.abspath(
 # The distributed pipeline + out-of-MVP v1 services (spec: "what dies /
 # collapses for the node").
 FULL_ONLY = {
+    "ai-engine",
     "zookeeper",
     "kafka",
     "flink-anomaly-detection",
@@ -43,7 +44,6 @@ NODE_DEFAULT = {
     "api-gateway",
     "admin-console",
     "alert-service",
-    "ai-engine",
     "policy-orchestrator",
     "enforcement-reaper",
     "node-collector",
@@ -117,3 +117,16 @@ def test_gateway_can_read_what_it_serves():
     They must do so as sentinel_app, so row-level security applies."""
     env = dict(e.split("=", 1) for e in _services()["api-gateway"]["environment"])
     assert env["DATABASE_URL"].startswith("postgresql://sentinel_app:")
+
+
+def test_node_detection_does_not_carry_the_model_libraries():
+    """They made this image 5 GB and the first install many minutes longer."""
+    services = _services()
+    for name in ("node-consumer", "chain-worker"):
+        assert services[name]["build"]["dockerfile"] == "ai-engine/Dockerfile.node"
+    lock = os.path.join(
+        os.path.dirname(_COMPOSE), "backend/ai-engine/requirements-node.lock"
+    )
+    with open(lock) as fh:
+        pinned = {line.split("==")[0] for line in fh if "==" in line}
+    assert pinned == {"redis", "psycopg2-binary"}
