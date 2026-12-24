@@ -38,7 +38,9 @@ Backed by the Auth Service (port 5000). The gateway proxies all `/api/v1/auth/*`
 
 ### POST /api/v1/auth/register
 
-Create a new user account.
+Create a new user account. Requires an `admin` token, because the caller chooses
+the new user's role. The first admin is created from `ADMIN_USERNAME`,
+`ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 
 **Rate limit:** 10 per hour.
 

@@ -336,7 +336,12 @@ def health_check():
 
 @app.route("/api/v1/auth/register", methods=["POST"])
 @limiter.limit("10 per hour")
+@require_role(UserRole.ADMIN)
 def register():
+    """Create an account. Admin only: the caller chooses the new user's role.
+
+    The first admin comes from ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD.
+    """
     try:
         data = request.get_json()
 
@@ -359,6 +364,10 @@ def register():
                 }
             ), 400
 
+        role = UserRole.__members__.get(str(data["role"]).upper())
+        if role is None:
+            return jsonify({"error": "Invalid role"}), 400
+
         # Check if user already exists
         existing_user = User.query.filter(
             (User.username == data["username"]) | (User.email == data["email"])
@@ -371,7 +380,7 @@ def register():
         user = User(
             username=data["username"],
             email=data["email"],
-            role=getattr(UserRole, data["role"].upper(), UserRole.SECURITY_ANALYST),
+            role=role,
             status=UserStatus.ACTIVE,
             tenant_id=_default_tenant_id(),
         )
