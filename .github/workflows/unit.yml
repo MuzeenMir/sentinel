@@ -26,7 +26,7 @@ permissions:
 jobs:
   unit-backend:
     name: unit-backend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -92,7 +92,7 @@ jobs:
     # Tests that live beside each service. Every service has its own top-level
     # `tests` package and `app` module, so each needs a separate pytest process.
     name: unit-services
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       redis:
@@ -129,7 +129,7 @@ jobs:
 
   unit-frontend:
     name: unit-frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -149,7 +149,7 @@ jobs:
     # Informational — not in the `unit` aggregator. Runs only when CICIDS-2018
     # dataset is present (training data is out-of-band).
     name: unit-training
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -195,7 +195,7 @@ jobs:
   unit-perf:
     # Informational — ML inference + hot-path micro-benchmarks.
     name: unit-perf
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -219,7 +219,7 @@ jobs:
     # protection, so this must always run and check the results itself.
     if: always()
     needs: [unit-backend, unit-services, unit-frontend]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every job to have succeeded
         env:

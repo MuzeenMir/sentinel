@@ -19,7 +19,10 @@ STRIP      ?= llvm-strip
 ARCH       := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 VMLINUX_H  := programs/common/vmlinux.h
 
+# vmlinux.h is generated from the running kernel. Since Linux 6.19 it contains
+# Microsoft-style anonymous structs, which clang needs these flags to accept.
 CFLAGS     := -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) \
+              -fms-extensions -Wno-microsoft-anon-tag \
               -I programs/common \
               -Wall -Werror
 

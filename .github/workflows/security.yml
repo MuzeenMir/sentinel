@@ -28,7 +28,7 @@ permissions:
 jobs:
   security-gitleaks:
     name: security-gitleaks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
 
   security-pip-audit:
     name: security-pip-audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -125,7 +125,7 @@ jobs:
 
   security-bandit:
     name: security-bandit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +166,7 @@ jobs:
 
   security-npm-audit:
     name: security-npm-audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -183,7 +183,7 @@ jobs:
 
   security-semgrep:
     name: security-semgrep
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: returntocorp/semgrep:1.82.0
@@ -206,7 +206,7 @@ jobs:
 
   security-trivy:
     name: security-trivy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -230,7 +230,7 @@ jobs:
 
   security-codeql:
     name: security-codeql
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -249,7 +249,7 @@ jobs:
 
   security-auth-tests:
     name: security-auth-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -269,7 +269,7 @@ jobs:
 
   security-compose-validator:
     name: security-compose-validator
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -286,7 +286,7 @@ jobs:
     # every PR and is visible in the PR check list.
     name: security-dast
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: []
     env:
@@ -372,7 +372,7 @@ jobs:
       - security-codeql
       - security-auth-tests
       - security-compose-validator
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every job to have succeeded
         env:

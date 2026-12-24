@@ -24,7 +24,7 @@ permissions:
 jobs:
   lint-backend:
     name: lint-backend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +59,7 @@ jobs:
 
   lint-frontend:
     name: lint-frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -83,7 +83,7 @@ jobs:
   lint-commitlint:
     name: lint-commitlint
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -107,7 +107,7 @@ jobs:
   lint:
     name: lint
     needs: [lint-backend, lint-frontend]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # commitlint is not a required dependency here because it does not run on
     # push events. Its result is still visible on the PR conversation.
     if: always()

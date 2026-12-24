@@ -25,7 +25,7 @@ jobs:
     # Prove migrations are idempotent on a fresh database
     # (upgrade → downgrade → upgrade). Wired by Phase 0 slice 3.
     name: integration-migrations
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
     # test slice, tear down. Separate from e2e-smoke (which does end-to-end
     # login + authenticated API calls).
     name: integration-compose
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -150,7 +150,7 @@ jobs:
     # protection, so this must always run and check the results itself.
     if: always()
     needs: [integration-migrations, integration-compose]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every job to have succeeded
         env:

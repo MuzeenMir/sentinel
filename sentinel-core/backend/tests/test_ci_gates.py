@@ -39,3 +39,9 @@ def test_tests_beside_each_service_are_run():
     for service in ("data-collector", "ai-engine", "api-gateway"):
         assert service in script
     assert "unit-services" in _JOBS["unit"]["needs"]
+
+
+def test_runners_are_pinned():
+    """"ubuntu-latest" moved to 26.04 while nobody was looking and broke four
+    required checks at once: new Python, no Playwright, newer kernel headers."""
+    assert {j["runs-on"] for j in _JOBS.values()} == {"ubuntu-24.04"}

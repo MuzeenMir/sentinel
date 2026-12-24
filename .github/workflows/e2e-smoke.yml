@@ -22,7 +22,7 @@ permissions:
 jobs:
   e2e-smoke-api:
     name: e2e-smoke-api
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -164,7 +164,7 @@ jobs:
 
   e2e-smoke-ui:
     name: e2e-smoke-ui
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -195,7 +195,7 @@ jobs:
     # protection, so this must always run and check the results itself.
     if: always()
     needs: [e2e-smoke-api, e2e-smoke-ui]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every job to have succeeded
         env:

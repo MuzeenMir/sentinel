@@ -23,7 +23,7 @@ permissions:
 jobs:
   typecheck-backend:
     name: typecheck-backend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +70,7 @@ jobs:
 
   typecheck-frontend:
     name: typecheck-frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -92,7 +92,7 @@ jobs:
     # protection, so this must always run and check the results itself.
     if: always()
     needs: [typecheck-backend, typecheck-frontend]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every job to have succeeded
         env:
