@@ -75,7 +75,7 @@ def test_a_tree_is_frozen_and_resumes_where_it_was(spawn, control, tmp_path):
     time.sleep(0.2)
     assert ticks.stat().st_size == size, "a frozen process kept working"
 
-    control.thaw(**frozen)
+    control.thaw(freeze_id=frozen["freeze_id"])
     _wait(lambda: ticks.stat().st_size > size)
 
 
@@ -120,7 +120,7 @@ def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_pa
     time.sleep(0.2)
     assert ticks.stat().st_size == size, "a frozen process kept working"
 
-    control.thaw(**frozen)
+    control.thaw(freeze_id=frozen["freeze_id"])
     _wait(lambda: ticks.stat().st_size > size)
 
 
@@ -147,7 +147,7 @@ def test_a_process_whose_threads_keep_changing_can_be_frozen(spawn, control, tmp
         size = ticks.stat().st_size
         time.sleep(0.03)
         assert ticks.stat().st_size == size, "a frozen process kept working"
-        control.thaw(**frozen)
+        control.thaw(freeze_id=frozen["freeze_id"])
         _wait(lambda: ticks.stat().st_size > size)
 
 
@@ -175,6 +175,114 @@ def test_success_is_not_reported_until_everything_has_stopped(
     with pytest.raises(processes.Refused, match="did not stop"):
         control.freeze(proc.pid, time.time(), "a1")
     _wait(lambda: processes.ProcessTable().get(proc.pid).state == "S")
+
+
+def test_a_member_that_will_not_stop_does_not_release_the_others(
+    family, control, monkeypatch
+):
+    parent, child = family
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.3)
+    real_signal, real_state = control._signal, control.table.state
+    monkeypatch.setattr(
+        control,
+        "_signal",
+        lambda proc, number: proc.pid == child or real_signal(proc, number),
+    )
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert frozen["not_stopped"] == [child]
+    assert {pid for pid, _ in frozen["processes"]} == {parent, child}
+    assert (_state(control, parent), _state(control, child)) == ("T", "S")
+
+    monkeypatch.setattr(control, "_signal", real_signal)
+    assert control.table.state == real_state
+    control.thaw(freeze_id="a1")
+    assert _state(control, parent) == "S"
+
+
+def test_a_paused_member_resumed_midway_is_frozen_like_the_rest(
+    family, control, monkeypatch
+):
+    parent, child = family
+    os.kill(child, signal.SIGSTOP)
+    assert processes.wait_stopped(control.table, child)
+    real, scans = control.table.state, []
+
+    def state(pid):
+        answer = real(pid)
+        scans.append(pid)
+        if scans.count(child) == 1 and pid == child:
+            os.kill(child, signal.SIGCONT)  # just after it was seen paused
+            _wait(lambda: control.table.look(child).state == "S")
+        return answer
+
+    monkeypatch.setattr(control.table, "state", state)
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert not frozen["not_stopped"]
+    assert {pid for pid, _ in frozen["processes"]} == {parent, child}
+    assert (_state(control, parent), _state(control, child)) == ("T", "T")
+    control.thaw(freeze_id="a1")
+    assert _state(control, child) == "S"
+
+
+_CROWD = """
+import sys, threading, time
+threading.stack_size(65536)
+for _ in range(2000):
+    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+open(sys.argv[1], "w").close()
+time.sleep(60)
+"""
+
+
+def test_a_process_with_very_many_threads_is_frozen_in_few_scans(
+    spawn, control, tmp_path, monkeypatch
+):
+    ready = tmp_path / "ready"
+    proc = spawn(f"exec {sys.executable} -c '{_CROWD}' {ready}")
+    _wait(ready.exists, 20)
+    real, reads = control.table._stat, []
+    monkeypatch.setattr(
+        control.table, "_stat", lambda d: reads.append("task" in d) or real(d)
+    )
+    frozen = control.freeze(proc.pid, time.time(), "a1")
+    assert not frozen["not_stopped"]
+    assert sum(reads) < 3 * 2001
+
+
+def test_the_deadline_covers_a_scan_that_takes_too_long(family, control, monkeypatch):
+    """What could not be confirmed in time is said to be unconfirmed."""
+    parent, child = family
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.3)
+    real = control.table._threads
+
+    def threads(pid):
+        while pid == child and time.monotonic() < control.table.deadline:
+            time.sleep(0.01)
+        return real(pid)
+
+    monkeypatch.setattr(control.table, "_threads", threads)
+    began = time.monotonic()
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert time.monotonic() - began < 1
+    assert frozen["not_stopped"] == [child]
+
+
+def test_a_target_that_ends_midway_leaves_nothing_frozen(family, control, monkeypatch):
+    parent, child = family
+    real = control._signal
+
+    def lose_the_target(proc, number):
+        done = real(proc, number)
+        if proc.pid == parent and number == signal.SIGSTOP:
+            os.kill(parent, signal.SIGKILL)
+            _wait(lambda: control.table.look(parent).state == "Z")
+        return done
+
+    monkeypatch.setattr(control, "_signal", lose_the_target)
+    with pytest.raises(processes.Refused, match="exited"):
+        control.freeze(parent, time.time(), "a1")
+    assert _state(control, child) == "S"
+    os.kill(child, signal.SIGKILL)
 
 
 # Traces its child, which is then only ever stopped on the tracer's behalf.
@@ -302,7 +410,8 @@ def test_a_job_the_user_paused_is_not_resumed_by_thaw(spawn, control):
     child = processes.tree(control.table.all(), proc.pid)[1].pid
     os.kill(child, signal.SIGSTOP)
     assert processes.wait_stopped(control.table, child)
-    control.thaw(**control.freeze(proc.pid, time.time(), "a1"))
+    control.freeze(proc.pid, time.time(), "a1")
+    control.thaw(freeze_id="a1")
     _wait(lambda: control.table.get(proc.pid).state == "S")
     assert control.table.get(child).state == "T"
 
@@ -310,8 +419,10 @@ def test_a_job_the_user_paused_is_not_resumed_by_thaw(spawn, control):
 def test_thaw_is_repeatable_and_ignores_strangers(spawn, control):
     proc = spawn("sleep 60")
     frozen = control.freeze(proc.pid, time.time(), "a1")
-    assert control.thaw(**frozen)["resumed"] == len(frozen["processes"])
-    assert control.thaw(**frozen)["resumed"] >= 0
+    assert control.thaw(freeze_id=frozen["freeze_id"])["resumed"] == len(
+        frozen["processes"]
+    )
+    assert control.thaw(freeze_id=frozen["freeze_id"])["resumed"] >= 0
     stranger = [[proc.pid, 1]]  # same pid, different start time
     assert control.thaw(stranger, frozen["boot_id"]) == {"resumed": 0, "gone": 1}
     assert control.thaw(frozen["processes"], "another-boot")["resumed"] == 0

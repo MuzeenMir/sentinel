@@ -21,7 +21,7 @@ import firewall
 import processes
 import responder
 from _lib import responder_wire
-from containment import Containment, ContainmentError
+from containment import Containment, ContainmentError, describe
 from vendors.host_responder import HostResponderAdapter
 from vendors.vendor_factory import VendorFactory
 
@@ -64,8 +64,8 @@ class Store:
         self.rules = rules
         return "enf_1"
 
-    def activate(self, action_id, *, rules, **_fields):
-        self.rules = rules
+    def activate(self, action_id, *, rules, apply_result, **_fields):
+        self.rules, self.apply_result = rules, apply_result
         return True
 
     def discard(self, action_id, *, tenant_id):
@@ -95,6 +95,31 @@ def test_a_freeze_and_its_undo(node, victim):
     undone = HostResponderAdapter().remove_rules(store.rules)
     assert undone["success"], undone
     assert _state(node, victim.pid) == "S"
+
+
+def test_a_partial_freeze_is_recorded_reported_and_undone(node, monkeypatch):
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.3)
+    parent = subprocess.Popen(["bash", "-c", "sleep 60 & echo; wait"])
+    try:
+        time.sleep(0.3)
+        child = processes.tree(node.control.table.all(), parent.pid)[1].pid
+        real = node.control._signal
+        monkeypatch.setattr(
+            node.control, "_signal", lambda p, n: p.pid == child or real(p, n)
+        )
+        store = Store()
+        assert _freeze(store, parent.pid)["not_stopped"] == [child]
+        assert store.apply_result["not_stopped"] == [child]
+        shown = describe(store.rules)
+        assert (shown["process_count"], shown["not_stopped"]) == (1, [child])
+        assert _state(node, parent.pid) == "T"
+
+        assert HostResponderAdapter().remove_rules(store.rules)["success"]
+        assert _state(node, parent.pid) == "S"
+    finally:
+        os.kill(child, 9)
+        parent.kill()
+        parent.wait()
 
 
 def test_a_freeze_whose_answer_never_came_is_undone_from_the_record(

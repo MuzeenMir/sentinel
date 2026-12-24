@@ -8,11 +8,12 @@ makes it safe to offer as a first response to something only suspected.
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import time
 from dataclasses import dataclass, replace
-from typing import Callable
+from typing import Callable, Container
 
 # A process that existed when it was observed cannot have started later. The
 # slack covers the wall clock being corrected in between, which WSL2 does by
@@ -22,9 +23,8 @@ _CLOCK_SLACK = 30.0
 _CLOCK_SLACK_SMALL_PID_SPACE = 2.0
 _LARGE_PID_SPACE = 4_194_304
 _MAX_PROCESSES = 5000
-_MAX_ROUNDS = 50
 _THREAD_TRIES = 20
-# Well inside the time a caller waits for an answer.
+# For a whole freeze. Well inside the time a caller waits for an answer.
 _STOP_TIMEOUT = 5.0
 SOCKET_DIRECTORY = "/run/sentinel"
 # An empty volume mounted into the services that hold what is needed to undo an
@@ -66,6 +66,10 @@ class Proc:
 class ProcessTable:
     def __init__(self, root: str = "/proc"):
         self.root = root
+        self.deadline = math.inf  # after which nothing more is looked up
+
+    def late(self) -> bool:
+        return time.monotonic() > self.deadline
 
     def _read(self, *parts: str) -> str:
         with open(
@@ -103,8 +107,9 @@ class ProcessTable:
         return [os.path.join(str(pid), "task", thread) for thread in sorted(threads)]
 
     def state(self, pid: int) -> str:
-        """Say "T" if every thread is stopped, "Z" if every thread has ended, and
-        otherwise that of a thread which is neither.
+        """Say "T" if every thread is stopped, "Z" if every thread has ended,
+        "?" if there was no time to tell, and otherwise that of a thread which is
+        neither.
 
         The first thread says little: it may have ended while others work. A
         list of threads is out of date once read, so it only counts as all of
@@ -112,12 +117,18 @@ class ProcessTable:
         """
         for _ in range(_THREAD_TRIES):
             threads = self._threads(pid)
-            states = [(self._stat(thread) or "?")[0] for thread in threads]
-            live = [state for state in states if state not in "ZX?"]
-            if moving := [state for state in live if state not in "Tt"]:
-                return moving[0]
-            if "?" not in states and self._threads(pid) == threads:
-                return "t" if "t" in live else "T" if live else "Z"
+            seen = set()
+            for thread in threads:
+                if self.late():
+                    return "?"
+                state = (self._stat(thread) or "?")[0]
+                if state not in "TtZX?":
+                    return state
+                seen.add(state)
+            if self.late():
+                return "?"
+            if "?" not in seen and self._threads(pid) == threads:
+                return "t" if "t" in seen else "T" if "T" in seen else "Z"
         return "R"  # something keeps starting them
 
     def _ask(self, pid: int, read: Callable[[str], str]) -> str | None:
@@ -128,13 +139,16 @@ class ProcessTable:
         """
         asked = self.look(pid)
         for _ in range(_THREAD_TRIES):
-            for directory in [str(pid), *self._threads(pid)]:
-                try:
-                    return read(directory)
-                except OSError:
-                    continue
+            # The threads are only listed if the first has no answer.
+            for directories in (lambda: [str(pid)], lambda: self._threads(pid)):
+                for directory in directories():
+                    try:
+                        return read(directory)
+                    except OSError:
+                        continue
             now = self.look(pid)
-            if asked is None or now is None or now.ticks != asked.ticks:
+            gone = asked is None or now is None or now.ticks != asked.ticks
+            if gone or self.late():
                 break
         return None
 
@@ -247,7 +261,17 @@ class ProcessControl:
         about is gone and its number was reused.
 
         ``freeze_id`` is enough to undo this, even if nobody hears the answer.
+
+        What does not stop in time is listed as ``not_stopped``. The rest stays
+        frozen all the same, or one stubborn process could free the others.
         """
+        self.table.deadline = time.monotonic() + _STOP_TIMEOUT
+        try:
+            return self._freeze(pid, seen_at, freeze_id)
+        finally:
+            self.table.deadline = math.inf
+
+    def _freeze(self, pid: int, seen_at: float, freeze_id: str) -> dict:
         target = self.table.get(pid)
         if target is None or target.state in "ZX":
             raise Refused("the process has already exited")
@@ -257,61 +281,107 @@ class ProcessControl:
         if not freeze_id or freeze_id in held:
             raise Refused("a freeze needs an id that is not in use")
         elsewhere = _identities(held)
-        deadline = time.monotonic() + _STOP_TIMEOUT
 
-        frozen: list[list[int]] = []
-        was_running = False
         known: set[tuple[int, int]] = set()
+        unclear: list[Proc] = []
+        ours: dict[tuple[int, int], bool] = {}  # and whether we saw it running
+        still: set[tuple[int, int]] = set()  # stopped or ended when last seen
+
+        def stop(procs: list[Proc], running: bool = True) -> None:
+            new = [p for p in procs if (p.pid, p.ticks) not in ours]
+            if new:
+                # Written down before the first signal, or a crash between the
+                # two would leave processes frozen for good.
+                held.setdefault(freeze_id, []).extend([p.pid, p.ticks] for p in new)
+                self._hold(held)
+                ours.update({(p.pid, p.ticks): running for p in new})
+            if running:
+                still.difference_update((p.pid, p.ticks) for p in procs)
+                for proc in procs:
+                    self._signal(proc, signal.SIGSTOP)
+
         try:
-            # A stopped process cannot fork, so repeating until nothing new
-            # appears catches children started while we were working.
-            for _ in range(_MAX_ROUNDS):
-                members = [
-                    replace(p, state=self.table.state(p.pid))
-                    for p in tree(self.table.all(), pid)
-                    if (p.pid, p.ticks) not in known
-                ]
-                if not members:
+            # A stopped process cannot start another. So once a whole pass finds
+            # everything still, and the tree unchanged after it, that is all.
+            while True:
+                members = tree(self.table.all(), pid)
+                if not members or members[0].ticks != target.ticks:
+                    raise Refused("the process has exited")
+                new = [p for p in members if (p.pid, p.ticks) not in known]
+                if ours and len(known) + len(new) > _MAX_PROCESSES:
+                    break  # it is forking to get away; keep what there is
+                unidentified = self._check(new, len(known))
+                if self.table.late():
                     break
-                unclear = self._check(members, len(known))
-                known |= {(p.pid, p.ticks) for p in members}
-                # Leave out what someone already paused: thawing later must not
-                # resume a job they stopped on purpose. What another freeze
-                # stopped is ours too, so that it stays frozen when that ends.
-                ours = [
-                    p
-                    for p in members
-                    if p.state not in "TZX"
-                    or (p.state == "T" and (p.pid, p.ticks) in elsewhere)
-                ]
-                if ours:
-                    # Written down before the first signal, or a crash between
-                    # the two would leave processes frozen for good.
-                    held.setdefault(freeze_id, []).extend(
-                        [p.pid, p.ticks] for p in ours
-                    )
-                    self._hold(held)
-                for proc in ours:
-                    if self._signal(proc, signal.SIGSTOP):
-                        frozen.append([proc.pid, proc.ticks])
-                        was_running |= proc.state != "T"
-                self._await_stopped(ours, {pid for pid, _ in frozen}, deadline)
-                for proc in unclear:
-                    # It holds still now, so there is no excuse left.
-                    if not self._identify(proc) and self._alive(proc):
-                        raise Refused(f"pid {proc.pid} cannot be identified")
-            else:
-                raise Refused("the process tree keeps growing")
-            if not was_running:
+                known |= {(p.pid, p.ticks) for p in new}
+                unclear += unidentified
+
+                # Whatever is plainly running is stopped before the closer look
+                # at the others, which may take a while.
+                running = [p for p in members if p.state not in "TtZX"]
+                stop(running)
+                awake = []
+                for proc in members:
+                    if proc.state not in "TtZX":
+                        continue
+                    key = (proc.pid, proc.ticks)
+                    state = self.table.state(proc.pid)
+                    if state == "Z" and proc is members[0]:
+                        raise Refused("the process has exited")
+                    if state in "TZ" or (state == "t" and self._held_still(proc, ours)):
+                        still.add(key)
+                        # What another freeze stopped is ours as well, so that
+                        # it stays frozen when that one ends. What someone else
+                        # paused is not: thawing must not resume it.
+                        if state == "T" and key in elsewhere:
+                            stop([proc], running=False)
+                    elif state != "?":
+                        awake.append(proc)
+                stop(awake)
+                if self.table.late():
+                    break
+                if not running and not awake:
+                    if tree(self.table.all(), pid) == members:
+                        break
+                    continue
+                time.sleep(0.002)
+
+            self.table.deadline = math.inf
+            for proc in unclear:
+                # It holds still now, so there is no excuse left.
+                if (
+                    (proc.pid, proc.ticks) in still
+                    and not self._identify(proc)
+                    and self._alive(proc)
+                ):
+                    raise Refused(f"pid {proc.pid} cannot be identified")
+            if not any(ours.values()):
                 raise Refused("nothing was running to freeze")
+            if not any(running and key in still for key, running in ours.items()):
+                raise Refused(f"pid {pid} did not stop")
         except BaseException:
+            self.table.deadline = math.inf
             self.thaw(freeze_id=freeze_id)
             raise
         return {
             "boot_id": self.table.boot_id(),
-            "processes": frozen,
+            "processes": [list(key) for key in ours],
             "freeze_id": freeze_id,
+            "not_stopped": sorted(
+                p.pid for p in members if (p.pid, p.ticks) not in still
+            )[:_MAX_PROCESSES],
         }
+
+    def _held_still(self, proc: Proc, ours: Container[tuple[int, int]]) -> bool:
+        """Whether a traced process is stopped by a tracer that is frozen too.
+        Otherwise it moves again as soon as the tracer says so."""
+        if (proc.pid, proc.ticks) not in ours:
+            return False
+        tracers = [self.table.look(pid) for pid in self.table.tracers(proc.pid)]
+        return bool(tracers) and all(
+            tracer is not None and (tracer.pid, tracer.ticks) in ours
+            for tracer in tracers
+        )
 
     def thaw(
         self,
@@ -363,24 +433,6 @@ class ProcessControl:
             f.flush()
             os.fsync(f.fileno())
         os.replace(partial, self.journal)
-
-    def _await_stopped(
-        self, procs: list[Proc], frozen: set[int], deadline: float
-    ) -> None:
-        """Wait until none of ``procs`` can do anything. A signal only asks."""
-        for proc in procs:
-            while self._alive(proc):
-                state = self.table.state(proc.pid)
-                if state == "T":
-                    break
-                if state == "t":
-                    # It moves again when its tracer says so.
-                    tracers = self.table.tracers(proc.pid)
-                    if tracers and tracers <= frozen:
-                        break
-                if time.monotonic() > deadline:
-                    raise Refused(f"pid {proc.pid} did not stop")
-                time.sleep(0.002)
 
     def _check(self, members: list[Proc], already: int) -> list[Proc]:
         """Refuse what must not be frozen. Returns what could not be told yet."""

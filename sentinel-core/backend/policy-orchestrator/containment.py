@@ -138,6 +138,8 @@ class Containment:
             self._take_back(vendor, action_id, rules, tenant_id)
             raise ContainmentError("Failed to record enforcement", 500)
 
+        # Only present when a freeze did not reach everything.
+        partial = {k: result[k] for k in ("not_stopped",) if result.get(k)}
         self._audit_outcome(
             "enforcement_applied",
             tenant_id=tenant_id,
@@ -148,6 +150,7 @@ class Containment:
                 "vendor": vendor_name,
                 "expires_at": expires_at.isoformat(),
                 "rollback_state": "active",
+                **partial,
             },
         )
         return {
@@ -155,6 +158,7 @@ class Containment:
             "expires_at": expires_at.isoformat(),
             "rollback_state": "active",
             "approver": approver,
+            **partial,
         }
 
     def _audit_outcome(self, event: str, **fields: Any) -> None:
@@ -320,12 +324,15 @@ def describe(rules: list[dict[str, Any]]) -> dict[str, Any]:
     """A short account of an action for display."""
     rule = (rules or [{}])[0]
     if rule.get("kind") == "process":
-        frozen = (rule.get("frozen") or {}).get("processes") or []
+        frozen = rule.get("frozen") or {}
+        missed = frozen.get("not_stopped") or []
+        reached = [p for p in frozen.get("processes") or [] if p[0] not in missed]
         return {
             "kind": "process",
             "target": rule.get("name"),
             "pid": rule.get("pid"),
-            "process_count": len(frozen),
+            "process_count": len(reached),
+            "not_stopped": missed,
             "chain_id": rule.get("chain_id"),
             "alert_id": rule.get("alert_id"),
         }

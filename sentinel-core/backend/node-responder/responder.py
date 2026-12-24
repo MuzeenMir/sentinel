@@ -59,7 +59,7 @@ class Responder:
     def undo(self, operation: str, result: dict) -> None:
         """Take back something whose caller never heard that it was done."""
         if operation == "freeze":
-            self.control.thaw(**result)
+            self.control.thaw(freeze_id=result["freeze_id"])
         elif operation == "block":
             self.firewall.remove(result["address"], "blocked")
         elif operation == "limit":

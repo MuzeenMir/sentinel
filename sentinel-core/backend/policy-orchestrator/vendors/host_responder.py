@@ -20,6 +20,8 @@ from _lib import responder_wire  # noqa: E402
 logger = logging.getLogger(__name__)
 
 _APPLY = {"DENY": "block", "RATE_LIMIT": "limit"}
+# What a stored freeze says about how to undo it. The rest is for people.
+_THAW = ("processes", "boot_id", "freeze_id")
 _REMOVE = {"DENY": "unblock", "RATE_LIMIT": "unlimit"}
 
 
@@ -103,7 +105,20 @@ class HostResponderAdapter(BaseVendorAdapter):
                 "errors": [str(exc)],
                 "uncertain": uncertain,
             }
-        return {"success": True, "message": "applied to this host", "rules": applied}
+        # Frozen all but these, which is worth having but must not go unsaid.
+        missed = [
+            pid
+            for rule in applied
+            for pid in (rule.get("frozen") or {}).get("not_stopped") or []
+        ]
+        return {
+            "success": True,
+            "message": "partly applied to this host"
+            if missed
+            else "applied to this host",
+            "rules": applied,
+            **({"not_stopped": missed} if missed else {}),
+        }
 
     def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Undo ``rules``. Safe to repeat."""
@@ -112,7 +127,10 @@ class HostResponderAdapter(BaseVendorAdapter):
             try:
                 if rule.get("kind") == "process":
                     if rule.get("frozen"):
-                        responder_wire.call("thaw", **rule["frozen"])
+                        frozen = rule["frozen"]
+                        responder_wire.call(
+                            "thaw", **{k: frozen[k] for k in _THAW if k in frozen}
+                        )
                     elif rule.get("freeze_id"):
                         # The answer was lost, but the responder knows.
                         responder_wire.call("thaw", freeze_id=rule["freeze_id"])
