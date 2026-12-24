@@ -18,12 +18,24 @@ Server and endpoint security platform: telemetry collection, AI-assisted detecti
 ## What does not yet ship (deferred to v2)
 
 - Real multi-tenant isolation with Postgres RLS.
-- LLM-assisted triage (llm-gateway is a Phase 1 shell returning `HTTP 410`).
 - Consolidated services (11 → 4 + llm-gateway is a v2 goal).
 - SSO / SCIM, billing, SOC2 certification.
 - Helm charts and Kubernetes production deploy.
 - SBOM + cosign signed releases (Phase 0 in progress).
 - Signed, append-only audit at the Postgres role level.
+
+## Install on a host
+
+On Ubuntu or Debian, to protect the machine you run it on:
+
+```bash
+sudo sentinel-core/deploy/node/sentinel-node install
+```
+
+It installs what is missing, creates new secrets, builds and starts the
+services, and then checks the whole path from a command run on the host to an
+approved action reaching it. Run `doctor` instead of `install` to repeat those
+checks, or `uninstall` to undo everything. The console listens on this host only.
 
 ## Quick start (dev)
 

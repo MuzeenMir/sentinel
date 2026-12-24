@@ -140,7 +140,9 @@ services:
       dockerfile: api-gateway/Dockerfile
     container_name: sentinel-api-gateway
     ports:
-      - "8080:8080"
+      # This host only, unless SENTINEL_BIND_ADDRESS says otherwise. The API can
+      # act on the host and has no TLS of its own.
+      - "${SENTINEL_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
       - AUTH_SERVICE_URL=http://auth-service:5000
       - DATA_COLLECTOR_URL=http://data-collector:5001
@@ -796,7 +798,7 @@ services:
       dockerfile: Dockerfile
     container_name: sentinel-admin-console
     ports:
-      - "3000:8080"
+      - "${SENTINEL_BIND_ADDRESS:-127.0.0.1}:3000:8080"
     environment:
       - SENTINEL_API_PROXY=http://api-gateway:8080
       - SENTINEL_ENV=production

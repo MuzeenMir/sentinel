@@ -295,6 +295,27 @@ class EnforcementActionStore:
             {"vendor": vendor_name},
         )
 
+    def expire_all(self) -> None:
+        """Make everything due now, kept actions included. Owner role only."""
+        self._tenant_query(
+            """
+            UPDATE enforcement_actions
+            SET rollback_state = 'active', confirmed_permanent = false,
+                expires_at = NOW() - INTERVAL '1 second', updated_at = NOW()
+            WHERE rollback_state <> 'reverted'
+            RETURNING 1
+            """,
+            {},
+        )
+
+    def count_in_force(self) -> int:
+        rows = self._tenant_query(
+            "SELECT count(*) AS n FROM enforcement_actions "
+            "WHERE rollback_state <> 'reverted'",
+            {},
+        )
+        return int(rows[0]["n"])
+
     def is_in_force(self, action_id: str) -> bool:
         return bool(
             self._tenant_query(
