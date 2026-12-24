@@ -1,4 +1,6 @@
 import json
+import time
+
 import fakeredis
 from node_collector import NodeCollector, _group_by_serial
 
@@ -28,3 +30,63 @@ def test_feed_lines_emits_each_event_to_stream():
     second = json.loads(entries[1][1]["event"])
     assert second["comm"] == "nc"
     assert second["args"] == ["nc", "-e", "/bin/sh"]
+
+
+def _tail(path, collector, from_start=False):
+    import threading
+
+    thread = threading.Thread(
+        target=collector.tail,
+        args=(str(path),),
+        kwargs={"poll": 0.05, "from_start": from_start},
+        daemon=True,
+    )
+    thread.start()
+    time.sleep(0.2)
+    return thread
+
+
+def _events(client):
+    return [json.loads(f["event"]) for _, f in client.xrange("node:events")]
+
+
+def test_event_split_across_reads_keeps_its_arguments(tmp_path):
+    """Emitting on the first half scores "nc" with no arguments, which hides
+    every argument-based detection."""
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    path = tmp_path / "audit.log"
+    path.write_text("")
+    _tail(path, NodeCollector(client))
+    with path.open("a") as fh:
+        fh.write(LOG[2] + "\n" + LOG[3][:40])
+        fh.flush()
+        time.sleep(0.03)
+        fh.write(LOG[3][40:] + "\n")
+        fh.flush()
+        time.sleep(0.4)
+    (event,) = _events(client)
+    assert event["args"] == ["nc", "-e", "/bin/sh"]
+
+
+def test_events_written_around_a_rotation_are_not_lost(tmp_path):
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    collector = NodeCollector(client)
+    path = tmp_path / "audit.log"
+    path.write_text("")
+    thread = _tail(path, collector)
+    path.rename(tmp_path / "audit.log.1")
+    with (tmp_path / "audit.log.1").open("a") as fh:
+        fh.write("\n".join(LOG[:2]) + "\n")
+    path.write_text("\n".join(LOG[2:]) + "\n")
+    thread.join(timeout=5)
+    _tail(path, collector, from_start=True)
+    time.sleep(0.3)
+    assert [e["comm"] for e in _events(client)] == ["bash", "nc"]
+
+
+def test_stream_length_is_capped():
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    collector = NodeCollector(client, maxlen=50)
+    for _ in range(500):
+        collector.emit({"pid": 1})
+    assert client.xlen("node:events") < 500
