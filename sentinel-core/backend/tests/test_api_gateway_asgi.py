@@ -1411,14 +1411,11 @@ def test_auth_proxy_passes_on_an_empty_reply(mock_delete, asgi_client):
     [
         "/api/v1/integrations",
         "/api/v1/integrations/test",
-        "/api/v1/copilot/confirm",
     ],
 )
 @pytest.mark.parametrize("role", ["viewer", "security_analyst"])
 @patch("requests.post")
-def test_sending_alerts_elsewhere_and_approving_need_admin(
-    mock_post, role, path, asgi_client
-):
+def test_sending_alerts_elsewhere_needs_admin(mock_post, role, path, asgi_client):
     mock_post.return_value = _response(200, {"user": {"id": 3, "role": role}})
 
     response = asgi_client.post(

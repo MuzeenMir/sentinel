@@ -23,14 +23,12 @@ Back up first. Then, from a newer checkout:
 
 ```bash
 sudo sentinel-core/deploy/node/sentinel-node install
-sudo systemctl restart sentinel   # start the newly built images
 sudo sentinel-node doctor
 ```
 
 `install` replaces the files in `/opt/sentinel` and keeps `/opt/sentinel/.env`
-and the data volumes. The restart is needed because `install` does not restart a
-service that is already running. It does not add new settings to an existing
-`.env`: compare it with `.env.example` and add any that are missing.
+and the data volumes. It generates any secret the new version needs that `.env`
+lacks, and replaces the running containers with the newly built ones.
 
 ## Back up and restore the database
 
