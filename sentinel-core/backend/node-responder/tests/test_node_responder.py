@@ -94,6 +94,36 @@ def test_a_tree_that_keeps_forking_is_fully_stopped(spawn, control, tmp_path):
     assert before >= 20
 
 
+# The first thread ends and leaves another one working, which any program can do.
+_LEADERLESS = """
+import ctypes, sys, threading, time
+def work():
+    while True:
+        with open(sys.argv[1], "a") as f:
+            f.write("x")
+        time.sleep(0.02)
+threading.Thread(target=work).start()
+ctypes.CDLL(None).pthread_exit(None)
+"""
+
+
+def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_path):
+    ticks = tmp_path / "ticks"
+    proc = spawn(f"exec {sys.executable} -c '{_LEADERLESS}' {ticks}")
+    stat = f"/proc/{proc.pid}/stat"
+    _wait(lambda: ") Z " in open(stat).read() and ticks.exists())
+    assert control.table.executable(proc.pid) == os.path.realpath(sys.executable)
+
+    frozen = control.freeze(proc.pid, time.time())
+    assert processes.wait_stopped(control.table, proc.pid)
+    size = ticks.stat().st_size
+    time.sleep(0.2)
+    assert ticks.stat().st_size == size, "a frozen process kept working"
+
+    control.thaw(**frozen)
+    _wait(lambda: ticks.stat().st_size > size)
+
+
 def test_a_reused_pid_is_not_frozen(spawn, control):
     proc = spawn("sleep 60")
     with pytest.raises(processes.Refused, match="reused"):
@@ -196,6 +226,42 @@ def test_thaw_is_repeatable_and_ignores_strangers(spawn, control):
 def test_unsafe_addresses_are_refused(address, reason):
     with pytest.raises(firewall.Refused, match=reason):
         firewall.parse(address)
+
+
+@pytest.mark.parametrize(
+    "address, meaning",
+    [
+        ("::ffff:203.0.113.5", "203.0.113.5/32"),
+        ("::ffff:cb00:7105", "203.0.113.5/32"),
+        ("::ffff:203.0.113.0/120", "203.0.113.0/24"),
+        ("2001:db8::1", "2001:db8::1/128"),
+    ],
+)
+def test_ipv4_written_as_ipv6_is_blocked_as_ipv4(address, meaning):
+    """The kernel never sees such an address on the wire, only the IPv4 one."""
+    assert str(firewall.parse(address)) == meaning
+
+
+@pytest.mark.parametrize(
+    "address, reason",
+    [
+        ("::ffff:127.0.0.1", "loopback"),
+        ("::ffff:169.254.169.254", "link-local"),
+        ("::ffff:10.0.0.0/112", "too broad"),
+        ("::ffff:0:0/96", "too broad"),
+        ("::fffe:0:0/95", "too broad"),
+    ],
+)
+def test_ipv4_written_as_ipv6_is_refused_like_ipv4(address, reason):
+    with pytest.raises(firewall.Refused, match=reason):
+        firewall.parse(address)
+
+
+def test_the_host_is_protected_however_its_address_is_written():
+    own = {"DNS server": {"::ffff:192.168.1.10"}, "gateway": {"192.168.1.1"}}
+    for address in ("192.168.1.10", "::ffff:192.168.1.10", "::ffff:192.168.1.1"):
+        with pytest.raises(firewall.Refused, match="this host's"):
+            firewall.refuse_self_harm(firewall.parse(address), own)
 
 
 def test_the_host_cannot_cut_itself_off():

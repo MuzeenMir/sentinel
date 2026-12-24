@@ -25,7 +25,12 @@ _REMOVE = {"DENY": "unblock", "RATE_LIMIT": "unlimit"}
 
 def _address(rule: Dict[str, Any]) -> str:
     source = str(rule.get("source_ip") or "")
-    return source if "/" in source else source + str(rule.get("source_cidr") or "")
+    prefix = str(rule.get("source_cidr") or "")
+    if ":" in source and prefix == "/32":
+        # The rule generator's default for "this one address", which for IPv6
+        # would be a range far too wide to block.
+        prefix = ""
+    return source if "/" in source else source + prefix
 
 
 class HostResponderAdapter(BaseVendorAdapter):

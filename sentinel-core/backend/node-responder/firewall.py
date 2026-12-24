@@ -18,6 +18,7 @@ _LIMIT = "limit rate over 20/second burst 40 packets"
 
 # Widest block one approval can cause.
 _MIN_PREFIX = {4: 24, 6: 64}
+_IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
 
 
 class Refused(ValueError):
@@ -104,6 +105,17 @@ def parse(address: str) -> Network:
         network = ipaddress.ip_network(address, strict=False)
     except ValueError as exc:
         raise Refused("not an IP address or network") from exc
+    if network.version == 6 and network.overlaps(_IPV4_MAPPED):
+        # Another way to write an IPv4 address. Blocked as IPv6 it would match
+        # nothing, because the packets themselves are IPv4.
+        if network.prefixlen < _IPV4_MAPPED.prefixlen:
+            raise Refused("covers every IPv4 address, too broad for one approval")
+        network = ipaddress.IPv4Network(
+            (
+                network.network_address.ipv4_mapped,
+                network.prefixlen - _IPV4_MAPPED.prefixlen,
+            )
+        )
     if network.prefixlen < _MIN_PREFIX[network.version]:
         raise Refused(
             f"wider than /{_MIN_PREFIX[network.version]}, too broad for one approval"
@@ -122,7 +134,8 @@ def parse(address: str) -> Network:
 def refuse_self_harm(network: Network, own: dict[str, set[str]]) -> None:
     for kind, addresses in own.items():
         for address in addresses:
-            if ipaddress.ip_address(address) in network:
+            ip = ipaddress.ip_address(address)
+            if (getattr(ip, "ipv4_mapped", None) or ip) in network:
                 raise Refused(f"{address} is this host's {kind}")
 
 

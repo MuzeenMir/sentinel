@@ -141,6 +141,14 @@ def test_several_rules_apply_together_or_not_at_all(responder):
     assert [c[0] for c in responder.calls] == ["block", "limit", "unblock"]
 
 
+@pytest.mark.parametrize("address", ["::ffff:203.0.113.5", "2001:db8::1"])
+def test_one_ipv6_address_stays_one_address(responder, address):
+    """The rule generator adds /32 to any single address it is given."""
+    rule = {"action": "DENY", "source_ip": address, "source_cidr": "/32"}
+    HostResponderAdapter().apply_rules([rule])
+    assert responder.calls == [("block", {"address": address})]
+
+
 def test_release_undoes_now(responder, audits):
     store = Store(
         row={"vendor_name": "host", "rules": [{"kind": "process", "frozen": FROZEN}]}
