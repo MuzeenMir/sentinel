@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from typing import Any
 
 import redis
 
@@ -19,6 +20,41 @@ _INSERT_SQL = """
     VALUES
         (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
 """
+
+
+_STORED_SQL = "SELECT 1 FROM node_alerts WHERE source_event_id = %s LIMIT 1"
+
+
+def storable(value: Any) -> Any:
+    """Drop what PostgreSQL text and jsonb reject: NUL and lone surrogates.
+
+    argv is attacker-controlled bytes. Left in, one crafted command would fail
+    the insert, end the process, and fail again on every replay.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, list):
+        return [storable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: storable(v) for k, v in value.items()}
+    return value
+
+
+def _text(value: Any, limit: int) -> str | None:
+    """Cut to the column's width. ``detail`` keeps the whole value."""
+    return None if value is None else str(value)[:limit]
+
+
+def _int4(value: Any) -> int | None:
+    """User ids go up to 2**32 but the column does not."""
+    return value if isinstance(value, int) and abs(value) < 2**31 else None
+
+
+def _refused(exc: Exception) -> bool:
+    """The database will never take this value, as opposed to not now."""
+    return isinstance(exc, ValueError) or str(
+        getattr(exc, "pgcode", None) or ""
+    ).startswith("22")
 
 
 class NodeConsumer:
@@ -48,14 +84,14 @@ class NodeConsumer:
             cur.execute(
                 _INSERT_SQL,
                 (
-                    event.get("event_type", "execve"),
+                    _text(event.get("event_type") or "execve", 50),
                     verdict["severity"],
                     verdict["score"],
-                    event.get("pid"),
-                    event.get("uid"),
-                    event.get("comm"),
-                    event.get("exe"),
-                    event.get("hostname"),
+                    _int4(event.get("pid")),
+                    _int4(event.get("uid")),
+                    _text(event.get("comm"), 64),
+                    _text(event.get("exe"), 512),
+                    _text(event.get("hostname"), 255),
                     str(source_id),
                     verdict["summary"],
                     json.dumps(event),
@@ -64,7 +100,14 @@ class NodeConsumer:
             )
         conn.commit()
 
-    def _handle_entries(self, conn, entries) -> int:
+    def _already_stored(self, conn, source_id) -> bool:
+        with conn.cursor() as cur:
+            cur.execute(_STORED_SQL, (str(source_id),))
+            found = cur.fetchone() is not None
+        conn.rollback()  # do not sit in a transaction while waiting for events
+        return found
+
+    def _handle_entries(self, conn, entries, redelivered: bool = False) -> int:
         written = 0
         for msg_id, fields in entries:
             try:
@@ -73,17 +116,31 @@ class NodeConsumer:
                     raw = raw.decode()
                 if raw is None:
                     raise ValueError("missing 'event' field")
-                event = json.loads(raw)
+                event = storable(json.loads(raw))
                 verdict = self.scorer.score(event)
             except Exception as exc:
                 logger.warning("Skipping malformed message %s: %r", msg_id, exc)
                 self.redis.xack(self.stream, self.group, msg_id)
                 continue
-            if verdict["is_threat"]:
-                self._insert_alert(
-                    conn, msg_id, event, verdict
-                )  # propagates on DB failure -> NOT acked
-                written += 1
+            # Whoever had this before may have stored it and died before the ack.
+            if verdict["is_threat"] and not (
+                redelivered and self._already_stored(conn, msg_id)
+            ):
+                try:
+                    self._insert_alert(conn, msg_id, event, verdict)
+                    written += 1
+                except Exception as exc:
+                    if not _refused(exc):
+                        raise  # the database is away -> NOT acked
+                    # Retrying forever would hold up every event behind it.
+                    conn.rollback()
+                    logger.error(
+                        "ALERT NOT STORED: event %s (%s: %s) was refused: %r",
+                        msg_id,
+                        verdict["severity"],
+                        verdict["summary"],
+                        exc,
+                    )
             self.redis.xack(self.stream, self.group, msg_id)
         return written
 
@@ -122,7 +179,7 @@ class NodeConsumer:
         # redis-py returns (next_id, entries) on Redis 6.2 and adds a third
         # deleted-ids element on Redis 7.
         entries = resp[1] if resp and len(resp) >= 2 else []
-        return self._handle_entries(conn, entries)
+        return self._handle_entries(conn, entries, redelivered=True)
 
     def poll_cycle(self, conn, block_ms: int = 5000, count: int = 10) -> int:
         """One reclaim+read pass, tolerant of idle-stream read timeouts.

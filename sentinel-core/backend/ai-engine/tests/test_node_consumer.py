@@ -18,6 +18,9 @@ class FakeCursor:
     def execute(self, sql, params=None):
         self.sink.append((sql, params))
 
+    def fetchone(self):
+        return None
+
 
 class FakeConn:
     def __init__(self):
@@ -29,6 +32,9 @@ class FakeConn:
 
     def commit(self):
         self.commits += 1
+
+    def rollback(self):
+        pass
 
 
 def _consumer():
@@ -252,4 +258,92 @@ def test_poll_cycle_processes_new_events():
     r.xadd("node:events", {"event": json.dumps(_THREAT_PAYLOAD)})
     conn = FakeConn()
     assert c.poll_cycle(conn, block_ms=1) == 1
+    assert r.xpending("node:events", "node-detector")["pending"] == 0
+
+
+class Rejected(Exception):
+    """What psycopg2 raises when PostgreSQL refuses a value."""
+
+    pgcode = "22001"
+
+
+class StrictCursor(FakeCursor):
+    """Refuses what the node_alerts columns refuse, and remembers the rest."""
+
+    def __init__(self, conn):
+        super().__init__(conn.calls)
+        self.conn = conn
+
+    def execute(self, sql, params=None):
+        if self.conn.failed:
+            raise RuntimeError("current transaction is aborted")
+        if "INSERT" not in sql:
+            self.found = params[0] in self.conn.stored
+            return
+        event_type, _sev, _score, pid, uid, comm, exe, host, source, *_ = params
+        limits = ((event_type, 50), (comm, 64), (exe, 512), (host, 255))
+        too_long = any(len(text) > limit for text, limit in limits if text)
+        too_big = any(n is not None and n >= 2**31 for n in (pid, uid))
+        nul = any(
+            isinstance(p, str) and ("\x00" in p or "\\u0000" in p) for p in params
+        )
+        if too_long or too_big or nul or "refuse-me" in params[10]:
+            self.conn.failed = True
+            raise Rejected("refused")
+        self.conn.stored.append(source)
+
+    def fetchone(self):
+        return (1,) if self.found else None
+
+
+class StrictConn(FakeConn):
+    def __init__(self):
+        super().__init__()
+        self.stored = []
+        self.failed = False
+
+    def cursor(self):
+        return StrictCursor(self)
+
+    def rollback(self):
+        self.failed = False
+
+
+def test_values_the_columns_cannot_hold_still_become_alerts():
+    r, c = _consumer()
+    odd = [
+        {"exe": "/tmp/" + "x" * 600},
+        {"comm": "nc", "hostname": "h" * 300},
+        {"args": ["nc", "a\x00b"], "raw": "\x00"},
+        {"uid": 4294967294, "pid": 2**40},
+        {"event_type": None, "uid": None},
+    ]
+    for extra in odd:
+        r.xadd("node:events", {"event": json.dumps({**_THREAT_PAYLOAD, **extra})})
+    conn = StrictConn()
+    assert c.process_once(conn, block_ms=1) == len(odd)
+    assert r.xpending("node:events", "node-detector")["pending"] == 0
+
+
+def test_an_event_the_database_refuses_does_not_block_the_next():
+    r, c = _consumer()
+    r.xadd(
+        "node:events", {"event": json.dumps({**_THREAT_PAYLOAD, "raw": "refuse-me"})}
+    )
+    good = r.xadd("node:events", {"event": json.dumps(_THREAT_PAYLOAD)})
+    conn = StrictConn()
+    assert c.process_once(conn, block_ms=1) == 1
+    assert conn.stored == [good]
+    assert r.xpending("node:events", "node-detector")["pending"] == 0
+
+
+def test_redelivery_after_a_crash_does_not_repeat_the_alert():
+    """The process died after storing the alert and before acknowledging it."""
+    r, c = _consumer()
+    _strand_message(r, _THREAT_PAYLOAD)
+    conn = StrictConn()
+    conn.stored.append(r.xrange("node:events")[0][0])
+
+    assert c.reclaim_once(conn, min_idle_ms=0) == 0
+    assert len(conn.stored) == 1
     assert r.xpending("node:events", "node-detector")["pending"] == 0

@@ -15,7 +15,8 @@ sys.path.insert(0, _AIDIR)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from chain_helpers import Host, quiet_intrusion
-from chain_worker import ChainWorker, _storable
+from chain_worker import ChainWorker
+from node_consumer import storable
 from chains import ChainEngine
 
 
@@ -107,7 +108,7 @@ def test_a_failed_write_is_not_forgotten(stream):
 
 def test_values_postgres_rejects_are_removed():
     crafted = {"args": ["a\x00b", "\ud800", "literal \\u0000"]}
-    safe = _storable(crafted)
+    safe = storable(crafted)
     assert safe["args"][0] == "ab"
     assert safe["args"][2] == "literal \\u0000"
     json.dumps(safe, ensure_ascii=False).encode("utf-8")

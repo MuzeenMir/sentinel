@@ -1,7 +1,10 @@
 import json
 import time
+from unittest.mock import MagicMock
 
 import fakeredis
+import pytest
+import redis
 from node_collector import NodeCollector, _group_by_serial
 
 LOG = """\
@@ -121,3 +124,59 @@ def test_flooding_cannot_evict_unread_events():
 def test_hard_limit_drops_loudly(caplog):
     assert _trimmed(400, [{"lag": 400, "pending": 0}]) == 300
     assert "EVENTS DROPPED" in caplog.text
+
+
+class Restarting:
+    """Redis that is away for the first few calls."""
+
+    def __init__(self, client, failures, error):
+        self.client = client
+        self.failures = failures
+        self.error = error
+
+    def xadd(self, *args):
+        if self.failures:
+            self.failures -= 1
+            raise self.error
+        return self.client.xadd(*args)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        redis.exceptions.ConnectionError("refused"),
+        redis.exceptions.TimeoutError("slow"),
+        redis.exceptions.OutOfMemoryError("OOM command not allowed"),
+    ],
+)
+def test_events_wait_for_redis_to_come_back(monkeypatch, error):
+    monkeypatch.setattr("node_collector.time.sleep", lambda _s: None)
+    r = fakeredis.FakeStrictRedis(decode_responses=True)
+    collector = NodeCollector(Restarting(r, 3, error), stream="node:events")
+    assert collector.feed_lines(LOG) == 2
+    assert [e["comm"] for e in _events(r)] == ["bash", "nc"]
+
+
+def test_failing_to_trim_does_not_stop_collection(monkeypatch):
+    r = fakeredis.FakeStrictRedis(decode_responses=True)
+    collector = NodeCollector(r, stream="node:events")
+    collector._since_trim = 10**6
+    monkeypatch.setattr(
+        r, "xlen", MagicMock(side_effect=redis.exceptions.ConnectionError("gone"))
+    )
+    assert collector.feed_lines(LOG) == 2
+    assert len(_events(r)) == 2
+
+
+def test_an_unreadable_record_does_not_hide_the_next(tmp_path):
+    """Bytes that are not text, and a time no calendar holds."""
+    log = tmp_path / "audit.log"
+    bad = LOG[0].replace("1700000000.1:10", "99999999999999999.1:9")
+    text = "\n".join([bad, *LOG]).encode() + b"\n"
+    log.write_bytes(b"type=USER_CMD msg=audit(1700000000.0:8): cmd=\xff\xfe\n" + text)
+    r = fakeredis.FakeStrictRedis(decode_responses=True)
+    _tail(log, NodeCollector(r, stream="node:events"), from_start=True)
+    deadline = time.time() + 5
+    while len(_events(r)) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    assert [e["comm"] for e in _events(r)] == ["bash", "nc"]

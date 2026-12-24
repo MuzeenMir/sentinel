@@ -9,6 +9,8 @@ import re
 import time
 from typing import Iterable
 
+import redis
+
 from auditd_source import parse_event
 
 _SERIAL_RE = re.compile(r"audit\(\d+\.\d+:(\d+)\)")
@@ -74,12 +76,30 @@ class NodeCollector:
         self._since_trim = 0
 
     def emit(self, event: dict) -> str:
-        event_id = self.redis.xadd(self.stream, {"event": json.dumps(event)})
+        event_id = self._add(json.dumps(event))
         self._since_trim += 1
         if self._since_trim >= _TRIM_EVERY:
             self._since_trim = 0
-            self.trim()
+            try:
+                self.trim()
+            except redis.exceptions.RedisError as exc:
+                logger.warning("could not trim %s: %r", self.stream, exc)
         return event_id
+
+    def _add(self, event: str) -> str:
+        """Add to the stream, waiting for as long as Redis is away.
+
+        The audit log keeps what arrives meanwhile. Exiting instead would lose
+        it, since a restarted collector starts at the end of that log.
+        """
+        delay = 0.5
+        while True:
+            try:
+                return self.redis.xadd(self.stream, {"event": event})
+            except redis.exceptions.RedisError as exc:
+                logger.error("Redis unavailable, retrying in %.1fs: %r", delay, exc)
+            time.sleep(delay)
+            delay = min(delay * 2, 10.0)
 
     def trim(self) -> None:
         """Bound the stream without discarding events the detector has not read.
@@ -116,7 +136,11 @@ class NodeCollector:
     def feed_lines(self, lines: Iterable[str]) -> int:
         count = 0
         for group in _group_by_serial(lines):
-            event = parse_event(group)
+            try:
+                event = parse_event(group)
+            except Exception as exc:  # noqa: BLE001 - must not stop the rest
+                logger.warning("Skipping unreadable audit event: %r", exc)
+                continue
             if event is not None:
                 self.emit(event)
                 count += 1
@@ -135,7 +159,7 @@ class NodeCollector:
         ``from_start`` when reopening after a rotation: the new file already
         holds events that were written before we noticed.
         """
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
             if not from_start:
                 fh.seek(0, os.SEEK_END)
             buf: list[str] = []
@@ -185,8 +209,6 @@ def _rotated(fh, path: str) -> bool:
 
 
 def main() -> None:  # pragma: no cover - supervisor loop; pieces unit-tested
-    import redis
-
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 
     redis_client = redis.from_url(
