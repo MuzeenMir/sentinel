@@ -76,7 +76,7 @@ def test_complete_extracts_tool_calls():
     sdk = FakeSDK(
         [
             _response(
-                [_tool_block("t1", "get_threat_score", {"entity_id": "e1"})],
+                [_tool_block("t1", "get_enforcement_state", {"entity_id": "e1"})],
                 stop_reason="tool_use",
             )
         ]
@@ -87,7 +87,7 @@ def test_complete_extracts_tool_calls():
 
     assert result.stop_reason == "tool_use"
     assert result.tool_calls == [
-        {"id": "t1", "name": "get_threat_score", "input": {"entity_id": "e1"}}
+        {"id": "t1", "name": "get_enforcement_state", "input": {"entity_id": "e1"}}
     ]
 
 

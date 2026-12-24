@@ -4,6 +4,7 @@ The copilot stack is overridden with a fake client + registry so no network or
 inference happens; Redis is the in-memory fake from conftest.
 """
 
+import pytest
 from types import SimpleNamespace
 
 
@@ -46,7 +47,7 @@ class FakeRegistry:
 def _install(app_module, monkeypatch, client, registry):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setattr(app_module, "audit_sink", lambda **k: None)
-    monkeypatch.setattr(app_module, "make_registry", lambda: registry)
+    monkeypatch.setattr(app_module, "make_registry", lambda *_, **__: registry)
     monkeypatch.setattr(
         app_module,
         "make_copilot_context",
@@ -61,12 +62,6 @@ def _install(app_module, monkeypatch, client, registry):
 def test_summarize_returns_grounded_summary(app_module, monkeypatch):
     registry = FakeRegistry(
         {
-            "get_threat_score": {
-                "tool": "get_threat_score",
-                "ok": True,
-                "result": {"score": 0.9},
-                "record_ids": ["score:s1"],
-            },
             "get_audit_events": {
                 "tool": "get_audit_events",
                 "ok": True,
@@ -88,11 +83,7 @@ def test_summarize_returns_grounded_summary(app_module, monkeypatch):
         }
     )
     client = FakeClient(
-        [
-            _resp(
-                text="Elevated risk [score:s1] [audit:e1], no enforcement [enforce:h1]."
-            )
-        ]
+        [_resp(text="Elevated risk [audit:e1], no enforcement [enforce:h1].")]
     )
     _install(app_module, monkeypatch, client, registry)
 
@@ -104,10 +95,10 @@ def test_summarize_returns_grounded_summary(app_module, monkeypatch):
     body = rv.get_json()
     assert body["grounded"] is True
     assert body["entity_id"] == "h1"
-    assert "score:s1" in body["citations"]
+    assert "audit:e1" in body["citations"]
     assert body["session_id"]
     # C2: cited ids carry a verifiable source-hash fingerprint.
-    assert body["citation_provenance"]["score:s1"]
+    assert body["citation_provenance"]["audit:e1"]
 
 
 def test_summarize_prefetches_the_node_detector_feed(app_module, monkeypatch):
@@ -157,7 +148,6 @@ def test_summarize_503_when_inference_disabled(app_module, monkeypatch):
 def test_summarize_rate_limited(app_module, monkeypatch):
     registry = FakeRegistry(
         {
-            "get_threat_score": {"ok": True, "result": {}, "record_ids": []},
             "get_audit_events": {"ok": True, "result": {}, "record_ids": []},
             "get_enforcement_state": {"ok": True, "result": {}, "record_ids": []},
             "get_node_alerts": {"ok": True, "result": {}, "record_ids": []},
@@ -167,7 +157,7 @@ def test_summarize_rate_limited(app_module, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("COPILOT_RATE_LIMIT", "1")
     monkeypatch.setattr(app_module, "audit_sink", lambda **k: None)
-    monkeypatch.setattr(app_module, "make_registry", lambda: registry)
+    monkeypatch.setattr(app_module, "make_registry", lambda *_, **__: registry)
     monkeypatch.setattr(
         app_module,
         "make_copilot_context",
@@ -333,7 +323,6 @@ def test_rate_limit_key_ignores_spoofed_actor(app_module, monkeypatch):
     # bucket, otherwise the limit is trivially bypassed.
     registry = FakeRegistry(
         {
-            "get_threat_score": {"ok": True, "result": {}, "record_ids": []},
             "get_audit_events": {"ok": True, "result": {}, "record_ids": []},
             "get_enforcement_state": {"ok": True, "result": {}, "record_ids": []},
             "get_node_alerts": {"ok": True, "result": {}, "record_ids": []},
@@ -343,7 +332,7 @@ def test_rate_limit_key_ignores_spoofed_actor(app_module, monkeypatch):
     monkeypatch.setenv("COPILOT_RATE_LIMIT", "1")
     monkeypatch.delenv("INTERNAL_SERVICE_TOKEN", raising=False)
     monkeypatch.setattr(app_module, "audit_sink", lambda **k: None)
-    monkeypatch.setattr(app_module, "make_registry", lambda: registry)
+    monkeypatch.setattr(app_module, "make_registry", lambda *_, **__: registry)
     monkeypatch.setattr(
         app_module,
         "make_copilot_context",
@@ -370,7 +359,6 @@ def test_xactor_honored_only_when_service_token_valid(app_module, monkeypatch):
     # limiter, so two DIFFERENT authenticated actors get independent buckets.
     registry = FakeRegistry(
         {
-            "get_threat_score": {"ok": True, "result": {}, "record_ids": []},
             "get_audit_events": {"ok": True, "result": {}, "record_ids": []},
             "get_enforcement_state": {"ok": True, "result": {}, "record_ids": []},
             "get_node_alerts": {"ok": True, "result": {}, "record_ids": []},
@@ -380,7 +368,7 @@ def test_xactor_honored_only_when_service_token_valid(app_module, monkeypatch):
     monkeypatch.setenv("COPILOT_RATE_LIMIT", "1")
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "svc-tok")
     monkeypatch.setattr(app_module, "audit_sink", lambda **k: None)
-    monkeypatch.setattr(app_module, "make_registry", lambda: registry)
+    monkeypatch.setattr(app_module, "make_registry", lambda *_, **__: registry)
     monkeypatch.setattr(
         app_module,
         "make_copilot_context",
@@ -490,3 +478,19 @@ def test_list_proposals_is_resilient_to_db_error(app_module, monkeypatch):
     assert rv.status_code == 503
     assert "proposals" in rv.get_json()
     assert rv.get_json()["proposals"] == []
+
+
+@pytest.mark.parametrize(
+    "token,role,allowed",
+    [("tok", "admin", True), ("tok", "operator", False), ("wrong", "admin", False)],
+)
+def test_only_a_gateway_vouched_admin_may_read_audit(
+    app_module, monkeypatch, token, role, allowed
+):
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "tok")
+    monkeypatch.setattr(app_module, "make_inference_client", lambda: FakeClient([]))
+    headers = {"X-Internal-Service-Token": token, "X-Role": role}
+    with app_module.app.test_request_context(headers=headers):
+        registry = app_module.make_copilot_context("user:1", 1).registry
+    names = {tool["name"] for tool in registry.definitions()}
+    assert ("get_audit_events" in names) is allowed

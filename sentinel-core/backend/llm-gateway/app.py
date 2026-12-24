@@ -78,8 +78,10 @@ def inference_enabled() -> bool:
 # --- dependency factories (overridable in tests) -------------------------
 
 
-def make_registry() -> ToolRegistry:
+def make_registry(tenant_id=None, may_read_audit=False) -> ToolRegistry:
     return ToolRegistry(
+        may_read_audit=may_read_audit,
+        tenant_id=tenant_id,
         config=config_from_env(),
         service_token=os.environ.get("INTERNAL_SERVICE_TOKEN", ""),
     )
@@ -100,7 +102,7 @@ def make_inference_client():
 
 def make_copilot_context(actor: str, tenant_id=None) -> SimpleNamespace:
     """Build the per-request copilot stack. Overridden in tests to avoid network."""
-    registry = make_registry()
+    registry = make_registry(tenant_id, may_read_audit=_role() == "admin")
     auditor = CopilotAuditor(actor=actor, tenant_id=tenant_id, sink=audit_sink)
     client = make_inference_client()
     copilot = Copilot(
@@ -153,6 +155,11 @@ def _actor() -> str:
         if actor:
             return f"user:{actor}"
     return f"ip:{request.remote_addr or 'unknown'}"
+
+
+def _role() -> str:
+    """The user's role, believed only when the gateway says it."""
+    return request.headers.get("X-Role", "") if _gateway_authenticated() else ""
 
 
 def _tenant():
@@ -220,7 +227,6 @@ def copilot_summarize():
     ctx = make_copilot_context(actor, _tenant())
     # Pre-fetch grounded facts so the summary is deterministic and cited.
     prefetched = [
-        ctx.registry.execute("get_threat_score", {"entity_id": entity_id}),
         ctx.registry.execute(
             "get_audit_events", {"entity_id": entity_id, "window": "24h"}
         ),

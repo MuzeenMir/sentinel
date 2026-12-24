@@ -131,7 +131,7 @@ def test_local_client_translates_anthropic_history_to_openai_wire():
                     {
                         "type": "tool_use",
                         "id": "call_1",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "host-01"},
                     },
                 ],
@@ -157,7 +157,7 @@ def test_local_client_translates_anthropic_history_to_openai_wire():
     (tc,) = assistant["tool_calls"]
     assert tc["id"] == "call_1"
     assert tc["type"] == "function"
-    assert tc["function"]["name"] == "get_threat_score"
+    assert tc["function"]["name"] == "get_enforcement_state"
     assert json.loads(tc["function"]["arguments"]) == {"entity_id": "host-01"}
     tool_msg = sent[3]
     assert tool_msg["role"] == "tool"

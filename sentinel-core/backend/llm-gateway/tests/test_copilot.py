@@ -58,7 +58,7 @@ def test_tool_use_then_grounded_answer():
                 tool_calls=[
                     {
                         "id": "tc1",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],
@@ -68,7 +68,7 @@ def test_tool_use_then_grounded_answer():
     )
     registry = FakeRegistry(
         {
-            "get_threat_score": {
+            "get_enforcement_state": {
                 "ok": True,
                 "result": {"score": 0.9},
                 "record_ids": ["score:s1"],
@@ -81,7 +81,7 @@ def test_tool_use_then_grounded_answer():
 
     assert result.grounded is True
     assert "score:s1" in result.record_ids
-    assert registry.executed == [("get_threat_score", {"entity_id": "h1"})]
+    assert registry.executed == [("get_enforcement_state", {"entity_id": "h1"})]
     assert "[score:s1]" in result.text
 
 
@@ -93,7 +93,7 @@ def test_ungrounded_answer_triggers_repair_then_succeeds():
                 tool_calls=[
                     {
                         "id": "tc1",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],
@@ -104,7 +104,7 @@ def test_ungrounded_answer_triggers_repair_then_succeeds():
     )
     registry = FakeRegistry(
         {
-            "get_threat_score": {
+            "get_enforcement_state": {
                 "ok": True,
                 "result": {"score": 0.9},
                 "record_ids": ["score:s1"],
@@ -128,7 +128,7 @@ def test_persistent_hallucination_is_flagged_and_text_is_safe():
                 tool_calls=[
                     {
                         "id": "tc1",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],
@@ -139,7 +139,7 @@ def test_persistent_hallucination_is_flagged_and_text_is_safe():
     )
     registry = FakeRegistry(
         {
-            "get_threat_score": {
+            "get_enforcement_state": {
                 "ok": True,
                 "result": {"score": 0.9},
                 "record_ids": ["score:s1"],
@@ -203,14 +203,24 @@ def test_max_iters_guard_prevents_infinite_tool_loop():
         _resp(
             stop_reason="tool_use",
             tool_calls=[
-                {"id": "tc", "name": "get_threat_score", "input": {"entity_id": "h1"}}
+                {
+                    "id": "tc",
+                    "name": "get_enforcement_state",
+                    "input": {"entity_id": "h1"},
+                }
             ],
         )
         for _ in range(10)
     ]
     client = FakeClient(looping)
     registry = FakeRegistry(
-        {"get_threat_score": {"ok": True, "result": {}, "record_ids": ["score:s1"]}}
+        {
+            "get_enforcement_state": {
+                "ok": True,
+                "result": {},
+                "record_ids": ["score:s1"],
+            }
+        }
     )
     cop = Copilot(client=client, registry=registry, max_iters=3)
 
@@ -225,7 +235,7 @@ def test_prefetched_data_seeds_grounding():
     cop = Copilot(client=client, registry=FakeRegistry({}))
     prefetched = [
         {
-            "tool": "get_threat_score",
+            "tool": "get_enforcement_state",
             "ok": True,
             "result": {"score": 0.9},
             "record_ids": ["score:s1"],
@@ -266,7 +276,7 @@ def test_token_budget_stops_loop():
                 tool_calls=[
                     {
                         "id": "tc",
-                        "name": "get_threat_score",
+                        "name": "get_enforcement_state",
                         "input": {"entity_id": "h1"},
                     }
                 ],
@@ -276,7 +286,13 @@ def test_token_budget_stops_loop():
         ]
     )
     registry = FakeRegistry(
-        {"get_threat_score": {"ok": True, "result": {}, "record_ids": ["score:s1"]}}
+        {
+            "get_enforcement_state": {
+                "ok": True,
+                "result": {},
+                "record_ids": ["score:s1"],
+            }
+        }
     )
     cop = Copilot(client=client, registry=registry, max_total_tokens=50)
 

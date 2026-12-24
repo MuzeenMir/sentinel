@@ -1,9 +1,8 @@
 """Grounded tool registry for the analyst copilot.
 
 The copilot may only call these tools. Three are **read-only** and fetch facts
-from existing services over HTTP; each returns the record ids that ground the
-facts (used by the grounding enforcer). The fourth, ``propose_reversible_action``,
-returns a *draft* action for a human to review and makes **no** network call —
+from the database or the policy service; each returns the record ids that ground
+the facts (used by the grounding enforcer). ``propose_reversible_action`` returns a *draft* action for a human to review and makes **no** network call —
 the copilot can never execute enforcement (advisory-only invariant).
 
 All upstream URLs and paths are configurable so this service does not hard-depend
@@ -51,6 +50,10 @@ _NODE_ALERT_COLS = (
 _SEVERITY_ALLOW = {"critical", "high", "medium", "low", "info"}
 _NODE_ALERTS_MAX = 100
 
+_AUDIT_COLS = ("id", "timestamp", "category", "action", "resource_type", "resource_id")
+_AUDIT_EVENTS_MAX = 50
+_WINDOW_RE = re.compile(r"([0-9]{1,3})([hd])")
+
 
 class UnknownToolError(ValueError):
     """Raised when an unregistered tool is invoked."""
@@ -68,8 +71,6 @@ def validate_entity_id(entity_id: Any) -> str:
 
 def config_from_env() -> dict:
     return {
-        "ai_engine_url": os.environ.get("AI_ENGINE_URL", "http://ai-engine:5003"),
-        "api_gateway_url": os.environ.get("API_GATEWAY_URL", "http://api-gateway:8080"),
         "policy_url": os.environ.get(
             "POLICY_SERVICE_URL", "http://policy-orchestrator:5004"
         ),
@@ -79,22 +80,11 @@ def config_from_env() -> dict:
 def _definitions() -> list[dict]:
     return [
         {
-            "name": "get_threat_score",
-            "description": (
-                "Fetch the current threat score and contributing factors for an "
-                "entity (host/user). Returns grounded record ids."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"entity_id": {"type": "string"}},
-                "required": ["entity_id"],
-            },
-        },
-        {
             "name": "get_audit_events",
             "description": (
                 "Fetch recent audit-trail events for an entity within a time "
-                "window (e.g. '24h'). Returns event record ids for citation."
+                "window of hours or days ('24h', '7d'). The entity is what was "
+                "acted on or who acted. Returns event record ids for citation."
             ),
             "input_schema": {
                 "type": "object",
@@ -174,9 +164,14 @@ class ToolRegistry:
         session: Any = None,
         service_token: Optional[str] = None,
         db_connect: Optional[Callable[[], Any]] = None,
+        tenant_id: Optional[int] = None,
+        may_read_audit: bool = False,
     ):
         self.config = config or config_from_env()
-        # Injectable connection factory for the node_alerts read tool. Defaults to
+        self.tenant_id = tenant_id
+        # As on the audit page, only an admin may see who did what.
+        self.may_read_audit = may_read_audit
+        # Injectable connection factory for the database read tools. Defaults to
         # the shared _lib.db.connect (lazy import keeps psycopg2 off the import
         # path for tests/HTTP-only callers).
         self._db_connect = db_connect
@@ -192,7 +187,11 @@ class ToolRegistry:
         )
 
     def definitions(self) -> list[dict]:
-        return _definitions()
+        return [
+            tool
+            for tool in _definitions()
+            if self.may_read_audit or tool["name"] != "get_audit_events"
+        ]
 
     def _headers(self) -> dict:
         return {SERVICE_TOKEN_HEADER: self.service_token}
@@ -213,7 +212,6 @@ class ToolRegistry:
 
     def execute(self, name: str, tool_input: dict) -> dict:
         handler = {
-            "get_threat_score": self._threat_score,
             "get_audit_events": self._audit_events,
             "get_enforcement_state": self._enforcement_state,
             "get_node_alerts": self._node_alerts,
@@ -230,30 +228,44 @@ class ToolRegistry:
 
     # --- read tools -------------------------------------------------------
 
-    def _threat_score(self, args: dict) -> dict:
-        entity = validate_entity_id(args["entity_id"])
-        data = self._get(f"{self.config['ai_engine_url']}/score/{entity}")
-        rid = data.get("id") or entity
-        return {
-            "tool": "get_threat_score",
-            "ok": True,
-            "result": data,
-            "record_ids": [f"score:{rid}"],
-        }
-
     def _audit_events(self, args: dict) -> dict:
         entity = validate_entity_id(args["entity_id"])
-        window = args.get("window", "24h")
-        data = self._get(
-            f"{self.config['api_gateway_url']}/internal/audit",
-            params={"entity_id": entity, "window": window},
-        )
-        events = data.get("events", [])
+        window = _WINDOW_RE.fullmatch(str(args.get("window") or "24h"))
+        if window is None:
+            raise ValueError("window must be a number of hours or days, like 24h or 7d")
+        if not self.may_read_audit:
+            raise PermissionError("only an admin may read the audit log")
+        if self.tenant_id is None:
+            raise ValueError("no tenant for this request")
+        hours = int(window[1]) * (24 if window[2] == "d" else 1)
+        conn = self._db()
+        try:
+            with conn.cursor() as cur:
+                # Local to this transaction; row security reads it.
+                cur.execute(
+                    "SELECT set_config('app.tenant_id', %s, true)",
+                    (str(self.tenant_id),),
+                )
+                # Not details or ip_address: the model may be a hosted one.
+                cur.execute(
+                    f"SELECT {', '.join(_AUDIT_COLS)} FROM audit_log "
+                    "WHERE tenant_id = %s AND (resource_id = %s OR details->>'actor' = %s) "
+                    "AND timestamp > now() - make_interval(hours => %s) "
+                    "ORDER BY id DESC LIMIT %s",
+                    (self.tenant_id, entity, entity, hours, _AUDIT_EVENTS_MAX),
+                )
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+        events = [dict(zip(_AUDIT_COLS, row)) for row in rows]
+        for event in events:
+            if hasattr(event["timestamp"], "isoformat"):
+                event["timestamp"] = event["timestamp"].isoformat()
         return {
             "tool": "get_audit_events",
             "ok": True,
-            "result": data,
-            "record_ids": [f"audit:{e['id']}" for e in events if e.get("id")],
+            "result": {"events": events},
+            "record_ids": [f"audit:{e['id']}" for e in events],
         }
 
     def _enforcement_state(self, args: dict) -> dict:
