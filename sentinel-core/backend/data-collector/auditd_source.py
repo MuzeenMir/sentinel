@@ -112,6 +112,8 @@ def parse_event(lines: list[str]) -> dict | None:
         "ppid": _to_optional_int(syscall_kv_info.get("ppid", (None, False))[0]),
         "ses": _session_id(syscall_kv_info.get("ses", (None, False))[0]),
         "cwd": cwd,
+        # Set by exec-tap when part of the command line could not be verified.
+        "args_partial": syscall_kv_info.get("args_partial", ("", False))[0] == "1",
         "success": syscall_kv_info.get("success", ("yes", False))[0] != "no",
         "raw": "\n".join(lines),
     }

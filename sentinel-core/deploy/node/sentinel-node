@@ -114,16 +114,24 @@ EOF
 }
 
 install_files() {
-  mkdir -p "$HOME_DIR"
-  # Files dropped from a newer version should not linger. The settings stay.
-  find "$HOME_DIR" -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf {} +
+  # Unpacked where only root can reach it, so nobody can change a file between
+  # it being copied and being made safe, then swapped in.
+  local staging
+  umask 022
+  staging="$(mktemp -d /opt/.sentinel.XXXXXX)"
   tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
-    --exclude=__pycache__ -cf - . | tar -C "$HOME_DIR" --no-same-owner -xf -
-  if [[ -f "$CORE/.env" && ! -f "$HOME_DIR/.env" ]]; then
-    install -m 0600 "$CORE/.env" "$HOME_DIR/.env"
+    --exclude=__pycache__ --owner=root --group=root --mode=go-w -cf - . |
+    tar -C "$staging" --no-same-owner --no-same-permissions -xf -
+  if [[ -f "$HOME_DIR/.env" ]]; then
+    install -m 0600 "$HOME_DIR/.env" "$staging/.env"
+  elif [[ -f "$CORE/.env" ]]; then
+    install -m 0600 "$CORE/.env" "$staging/.env"
   fi
-  chown -R root:root "$HOME_DIR"
-  chmod -R go-w "$HOME_DIR"
+  chmod 755 "$staging"
+  rm -rf "$HOME_DIR.previous"
+  if [[ -d "$HOME_DIR" ]]; then mv "$HOME_DIR" "$HOME_DIR.previous"; fi
+  mv "$staging" "$HOME_DIR"
+  rm -rf "$HOME_DIR.previous"
   ln -sfn "$HOME_DIR/deploy/node/sentinel-node" "$LINK"
 }
 
