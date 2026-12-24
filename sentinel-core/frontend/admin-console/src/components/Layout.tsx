@@ -140,12 +140,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <button className="relative text-slate-400 hover:text-white">
+          <Link
+            to="/alerts"
+            aria-label="Alerts"
+            className="text-slate-400 hover:text-white"
+          >
             <Bell className="h-5 w-5" />
-            <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
-              3
-            </span>
-          </button>
+          </Link>
 
           <div className="relative">
             <button
