@@ -1,0 +1,107 @@
+"""The WSL2 exec sensor must report what auditd would."""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from auditd_source import parse_event
+from exec_tap import Launch, Log, Pairing, render
+
+
+class Host:
+    def __init__(self, exe="/usr/bin/curl", argv=()):
+        self.exe, self.args = exe, list(argv)
+
+    def link(self, pid, name):
+        return {"exe": self.exe, "cwd": "/srv"}[name]
+
+    def argv(self, pid):
+        return self.args
+
+
+def _feed(tap, *records):
+    out = [tap.feed(json.dumps({"type": k, "data": d})) for k, d in records]
+    return out[-1]
+
+
+def _enter(tid, path, *argv):
+    return ("printf", f"E {tid} {path}"), ("join", "\x1f".join(argv))
+
+
+def _return(tid, ret, comm, pid=7, uid=33):
+    return ("printf", f"X {tid} {ret} {pid} 5 3 {uid} {comm}")
+
+
+def test_only_successful_launches_are_reported():
+    """A PATH search enters execve once per directory and fails all but once."""
+    tap = Pairing(Host())
+    for directory in ("/usr/local/bin", "/tmp/node_modules/.bin"):
+        assert (
+            _feed(tap, *_enter(9, f"{directory}/curl", "curl"), _return(9, -2, "sh"))
+            is None
+        )
+    launch = _feed(
+        tap, *_enter(9, "/usr/bin/curl", "curl", "-T", "a b"), _return(9, 0, "curl")
+    )
+    assert launch.argv == ["curl", "-T", "a b"]
+    assert (launch.pid, launch.ppid, launch.ses, launch.uid) == (7, 5, 3, 33)
+
+
+def test_scripts_are_reported_as_auditd_reports_them():
+    tap = Pairing(Host(exe="/usr/bin/dash"))
+    launch = _feed(tap, *_enter(9, "/tmp/x", "/tmp/x", "arg"), _return(9, 0, "x"))
+    assert launch.exe == "/usr/bin/dash"
+    assert launch.argv == ["/usr/bin/dash", "/tmp/x", "arg"]
+
+
+def test_arguments_cannot_forge_a_record():
+    tap = Pairing(Host())
+    forged = "x\nX 9 0 1 1 1 0 init"
+    launch = _feed(
+        tap, *_enter(9, "/usr/bin/curl", "curl", forged), _return(9, 0, "curl")
+    )
+    assert launch.pid == 7 and launch.argv == ["curl", forged]
+
+
+def test_a_launch_without_a_path_is_still_reported():
+    """Running from a file descriptor is how code avoids touching disk."""
+    tap = Pairing(Host(exe="/memfd:x (deleted)", argv=["kworker", "-c"]))
+    launch = _feed(tap, _enter(9, "")[0], _return(9, 0, "3"))
+    assert launch.exe == "/memfd:x (deleted)" and launch.argv == ["kworker", "-c"]
+    assert _feed(tap, _return(44, 0, "late")).comm == "late"  # entry lost
+
+
+def test_a_stray_argument_list_is_not_attached():
+    tap = Pairing(Host(argv=["curl", "real"]))
+    header, _ = _enter(9, "/usr/bin/curl")
+    launch = _feed(
+        tap, header, _return(8, -2, "sh"), ("join", "other"), _return(9, 0, "curl")
+    )
+    assert launch.argv == ["curl", "real"]
+
+
+def test_processes_outside_our_namespace_are_skipped():
+    assert (
+        _feed(Pairing(Host()), *_enter(9, "/x", "x"), _return(9, 0, "x", pid=0)) is None
+    )
+
+
+def test_records_survive_the_real_parser():
+    argv = ["sh", "-c", 'echo "hi there" > /tmp/ü\nid', ""]
+    launch = Launch(9, 5, 4294967295, 1000, "sh", "/usr/bin/dash", "/srv/my app", argv)
+    event = parse_event(render(launch, 1, 1_760_000_000.123).splitlines())
+    assert event["args"] == argv
+    assert (event["ppid"], event["ses"], event["cwd"]) == (5, None, "/srv/my app")
+    assert event["comm"] == "sh" and event["success"]
+
+
+def test_log_rotates_and_is_private(tmp_path):
+    path = tmp_path / "audit" / "audit.log"
+    log = Log(str(path), max_bytes=100)
+    for _ in range(5):
+        log.write("x" * 60 + "\n")
+    assert path.stat().st_size <= 200
+    assert (tmp_path / "audit" / "audit.log.1").exists()
+    assert path.stat().st_mode & 0o777 == 0o600
