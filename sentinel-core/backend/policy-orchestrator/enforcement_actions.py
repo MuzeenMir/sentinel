@@ -375,8 +375,11 @@ class EnforcementActionStore:
             SET rollback_state = 'revert_failed',
                 revert_reason = %(reason)s,
                 retry_count = retry_count + 1,
-                next_retry_at = NOW()
-                    + make_interval(secs => LEAST(3600, (POWER(2, retry_count)::int * 60))),
+                -- An hour at most. The exponent is what is capped, because the
+                -- power itself outgrows an integer after some thirty failures.
+                next_retry_at = NOW() + make_interval(
+                    secs => LEAST(3600, POWER(2, LEAST(retry_count, 6)) * 60)
+                ),
                 updated_at = NOW()
             WHERE action_id = %(action_id)s
             """,

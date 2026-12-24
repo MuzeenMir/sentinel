@@ -77,17 +77,20 @@ class EnforcementReaper:
                 logger.warning(
                     "enforcement_revert_failed action=%s: %s", action_id, exc
                 )
-                self.store.mark_revert_failed(action_id, reason=reason)
-                self.alert_callback(
-                    {
-                        "type": "enforcement_revert_failed",
-                        "action_id": action_id,
-                        "vendor": action.get("vendor_name"),
-                        "reason": reason,
-                    }
-                )
-                try:
-                    self.audit_log(
+                result["failed"] += 1
+                # None of these may stop the actions still to come. One whose
+                # failure cannot be stored stays claimed, and is due again soon.
+                for report in (
+                    lambda: self.store.mark_revert_failed(action_id, reason=reason),
+                    lambda: self.alert_callback(
+                        {
+                            "type": "enforcement_revert_failed",
+                            "action_id": action_id,
+                            "vendor": action.get("vendor_name"),
+                            "reason": reason,
+                        }
+                    ),
+                    lambda: self.audit_log(
                         AuditCategory.POLICY,
                         "enforcement_revert_failed",
                         tenant_id=action.get("tenant_id"),
@@ -97,10 +100,12 @@ class EnforcementReaper:
                             "vendor": action.get("vendor_name"),
                             "reason": reason,
                         },
-                    )
-                except Exception:
-                    logger.exception("Failed to audit enforcement revert failure")
-                result["failed"] += 1
+                    ),
+                ):
+                    try:
+                        report()
+                    except Exception:
+                        logger.exception("could not report a failed undo")
 
         return result
 
@@ -164,10 +169,15 @@ def main() -> None:
         sys.exit(f"{left} action(s) could not be undone" if left else 0)
 
     while True:
-        reaper.run_once(limit=batch_size)
-        if os.environ.get("NODE_RESPONDER_KEY"):
-            reaper.restore()
-        beat()
+        try:
+            reaper.run_once(limit=batch_size)
+            if os.environ.get("NODE_RESPONDER_KEY"):
+                reaper.restore()
+            beat()
+        except Exception:
+            # Most likely the database restarting. Every query opens its own
+            # connection, so the next cycle can succeed.
+            logger.exception("reaper cycle failed; trying again in %ss", interval)
         time.sleep(interval)
 
 
