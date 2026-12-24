@@ -5,7 +5,6 @@ Enterprise-grade authentication and authorization service with JWT tokens,
 role-based access control, and security best practices.
 """
 
-import hashlib
 import os
 import sys
 import re
@@ -138,7 +137,7 @@ def _challenge_key() -> str:
     """Per pending login: each gets few tries, without blocking the others."""
     data = request.get_json(silent=True)
     pending = data.get("mfa_token") if isinstance(data, dict) else ""
-    return "mfa:" + hashlib.sha256(str(pending).encode()).hexdigest()[:32]
+    return f"mfa:{str(pending)[:64]}"
 
 
 DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"dummy-password-for-timing-only", bcrypt.gensalt())
