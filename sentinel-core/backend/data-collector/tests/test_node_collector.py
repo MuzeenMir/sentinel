@@ -84,9 +84,40 @@ def test_events_written_around_a_rotation_are_not_lost(tmp_path):
     assert [e["comm"] for e in _events(client)] == ["bash", "nc"]
 
 
-def test_stream_length_is_capped():
-    client = fakeredis.FakeStrictRedis(decode_responses=True)
-    collector = NodeCollector(client, maxlen=50)
-    for _ in range(500):
-        collector.emit({"pid": 1})
-    assert client.xlen("node:events") < 500
+class _Stream:
+    """Just enough of Redis to observe trimming decisions."""
+
+    def __init__(self, length, groups):
+        self.length, self.groups, self.trimmed_to = length, groups, None
+
+    def xlen(self, _name):
+        return self.length
+
+    def xinfo_groups(self, _name):
+        return self.groups
+
+    def xtrim(self, _name, maxlen, approximate):
+        self.trimmed_to = maxlen
+
+
+def _trimmed(length, groups):
+    stream = _Stream(length, groups)
+    NodeCollector(stream, maxlen=100, hard_maxlen=300).trim()
+    return stream.trimmed_to
+
+
+def test_read_events_are_trimmed():
+    assert _trimmed(200, [{"lag": 5, "pending": 5}]) == 100
+    assert _trimmed(80, [{"lag": 0, "pending": 0}]) is None
+
+
+def test_flooding_cannot_evict_unread_events():
+    assert _trimmed(250, [{"lag": 180, "pending": 0}]) is None
+    assert _trimmed(250, [{"lag": 0, "pending": 0}, {"lag": 150, "pending": 0}]) is None
+    assert _trimmed(250, [{"lag": None, "pending": 0}]) is None  # unknown
+    assert _trimmed(250, []) is None  # detector has never started
+
+
+def test_hard_limit_drops_loudly(caplog):
+    assert _trimmed(400, [{"lag": 400, "pending": 0}]) == 300
+    assert "EVENTS DROPPED" in caplog.text

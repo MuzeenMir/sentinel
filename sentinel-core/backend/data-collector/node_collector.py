@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -12,9 +13,14 @@ from auditd_source import parse_event
 
 _SERIAL_RE = re.compile(r"audit\(\d+\.\d+:(\d+)\)")
 DEFAULT_STREAM = os.environ.get("NODE_EVENT_STREAM", "node:events")
-# Cap the stream so an idle or dead consumer cannot grow Redis without bound.
-# Trimming is approximate (Redis drops whole macro-nodes) and never below this.
+# Events kept once the detector has read them.
 DEFAULT_STREAM_MAXLEN = int(os.environ.get("NODE_STREAM_MAXLEN", "100000"))
+# Unread events are kept up to this many, then dropped with an error: losing the
+# oldest is better than exhausting Redis, which every service depends on.
+DEFAULT_STREAM_HARD_MAXLEN = int(os.environ.get("NODE_STREAM_HARD_MAXLEN", "300000"))
+_TRIM_EVERY = 1000  # events between trims
+
+logger = logging.getLogger("node_collector")
 
 
 _MAX_BUFFER = 1000  # lines held before emitting without an end of file
@@ -59,17 +65,52 @@ class NodeCollector:
         redis_client,
         stream: str = DEFAULT_STREAM,
         maxlen: int = DEFAULT_STREAM_MAXLEN,
+        hard_maxlen: int = DEFAULT_STREAM_HARD_MAXLEN,
     ):
         self.redis = redis_client
         self.stream = stream
         self.maxlen = maxlen
+        self.hard_maxlen = max(hard_maxlen, maxlen)
+        self._since_trim = 0
 
     def emit(self, event: dict) -> str:
-        return self.redis.xadd(
-            self.stream,
-            {"event": json.dumps(event)},
-            maxlen=self.maxlen,
-            approximate=True,
+        event_id = self.redis.xadd(self.stream, {"event": json.dumps(event)})
+        self._since_trim += 1
+        if self._since_trim >= _TRIM_EVERY:
+            self._since_trim = 0
+            self.trim()
+        return event_id
+
+    def trim(self) -> None:
+        """Bound the stream without discarding events the detector has not read.
+
+        Trimming blindly would let anyone who can run many commands flush out
+        the one that matters while the detector is slow or down.
+        """
+        length = self.redis.xlen(self.stream)
+        if length <= self.maxlen:
+            return
+        if self._unread() <= self.maxlen:
+            self.redis.xtrim(self.stream, maxlen=self.maxlen, approximate=True)
+        elif length > self.hard_maxlen:
+            logger.error(
+                "EVENTS DROPPED: stream %s holds %d events and the detector is "
+                "not keeping up; discarding the oldest beyond %d",
+                self.stream,
+                length,
+                self.hard_maxlen,
+            )
+            self.redis.xtrim(self.stream, maxlen=self.hard_maxlen, approximate=True)
+
+    def _unread(self) -> float:
+        """Most events any consumer group still has to finish. Infinite when no
+        group exists yet or Redis cannot tell."""
+        groups = self.redis.xinfo_groups(self.stream)
+        if not groups:
+            return float("inf")
+        return max(
+            float("inf") if g.get("lag") is None else g["lag"] + g["pending"]
+            for g in groups
         )
 
     def feed_lines(self, lines: Iterable[str]) -> int:
@@ -144,12 +185,9 @@ def _rotated(fh, path: str) -> bool:
 
 
 def main() -> None:  # pragma: no cover - supervisor loop; pieces unit-tested
-    import logging
-
     import redis
 
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
-    logger = logging.getLogger("node_collector")
 
     redis_client = redis.from_url(
         os.environ.get("REDIS_URL", "redis://localhost:6379"),
