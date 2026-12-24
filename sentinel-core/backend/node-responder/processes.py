@@ -22,6 +22,9 @@ _LARGE_PID_SPACE = 4_194_304
 _MAX_PROCESSES = 5000
 _MAX_ROUNDS = 50
 SOCKET_DIRECTORY = "/run/sentinel"
+# An empty volume mounted into the services that hold what is needed to undo an
+# action. Only root can add a mount, so unlike a name it cannot be claimed.
+MARKER_DIRECTORY = "/run/sentinel-protected"
 
 # Stopping any of these would take the host, or this product, down with it. They
 # only count when they run as root in the host's own pid namespace: otherwise
@@ -92,12 +95,11 @@ class ProcessTable:
             return False
         return is_root and self._link(pid, "ns", "pid") == self._link(1, "ns", "pid")
 
-    def shares_our_socket(self, pid: int) -> bool:
-        """Whether this process belongs to a service that can reach us. Those
-        are the ones that undo what we do, so they must keep running."""
-        ours = _socket_mount(self._read_or_empty("self", "mountinfo"))
-        theirs = _socket_mount(self._read_or_empty(str(pid), "mountinfo"))
-        return ours is not None and ours == theirs
+    def is_sentinel(self, pid: int) -> bool:
+        """Whether this process belongs to a service that undoing depends on."""
+        ours = _shared_mounts(self._read_or_empty("self", "mountinfo"))
+        theirs = _shared_mounts(self._read_or_empty(str(pid), "mountinfo"))
+        return bool(ours & theirs)
 
     def _read_or_empty(self, *parts: str) -> str:
         try:
@@ -121,13 +123,14 @@ class ProcessTable:
         return self._read("sys", "kernel", "random", "boot_id").strip()
 
 
-def _socket_mount(mountinfo: str) -> tuple[str, str] | None:
-    """(device, directory within it) of the shared socket directory, if any."""
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        if len(fields) > 4 and fields[4] == SOCKET_DIRECTORY:
-            return fields[2], fields[3]
-    return None
+def _shared_mounts(mountinfo: str) -> set[tuple[str, str]]:
+    """(device, directory within it) of each volume that marks our services."""
+    rows = (line.split() for line in mountinfo.splitlines())
+    return {
+        (row[2], row[3])
+        for row in rows
+        if len(row) > 4 and row[4] in (SOCKET_DIRECTORY, MARKER_DIRECTORY)
+    }
 
 
 def tree(table: dict[int, Proc], root: int) -> list[Proc]:
@@ -220,7 +223,7 @@ class ProcessControl:
                 raise Refused(
                     f"this would freeze {executable}, which the host depends on"
                 )
-            if self.table.shares_our_socket(proc.pid):
+            if self.table.is_sentinel(proc.pid):
                 raise Refused("this would freeze Sentinel itself")
 
     def _alive(self, proc: Proc) -> bool:

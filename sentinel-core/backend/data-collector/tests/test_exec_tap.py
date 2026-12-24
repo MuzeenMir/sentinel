@@ -82,6 +82,17 @@ def test_a_stray_argument_list_is_not_attached():
     assert launch.argv == ["curl", "real"]
 
 
+def test_padding_cannot_hide_the_end_of_a_command():
+    padded = ["curl", *["-v"] * 15]
+    whole = [*padded, "-T", "/etc/shadow"]
+    alive = Pairing(Host(argv=whole))
+    launch = _feed(alive, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
+    assert launch.argv == whole
+    gone = Pairing(Host())
+    launch = _feed(gone, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
+    assert launch.argv[-1] == "[arguments truncated]"
+
+
 def test_processes_outside_our_namespace_are_skipped():
     assert (
         _feed(Pairing(Host()), *_enter(9, "/x", "x"), _return(9, 0, "x", pid=0)) is None

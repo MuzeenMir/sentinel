@@ -148,8 +148,12 @@ def test_what_cannot_be_identified_is_not_frozen(spawn, control, monkeypatch):
 
 def test_services_that_undo_our_work_are_recognised():
     line = "36 35 0:52 /vol/_data /run/sentinel rw - ext4 /dev/sda rw"
-    assert processes._socket_mount(line) == ("0:52", "/vol/_data")
-    assert processes._socket_mount("36 35 0:52 / /tmp rw - tmpfs x rw") is None
+    marker = "37 35 0:52 /m/_data /run/sentinel-protected ro - ext4 /dev/sda rw"
+    assert processes._shared_mounts(f"{line}\n{marker}") == {
+        ("0:52", "/vol/_data"),
+        ("0:52", "/m/_data"),
+    }
+    assert processes._shared_mounts("36 35 0:52 / /tmp rw - tmpfs x rw") == set()
 
 
 def test_a_job_the_user_paused_is_not_resumed_by_thaw(spawn, control):

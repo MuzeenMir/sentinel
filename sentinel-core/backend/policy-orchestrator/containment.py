@@ -123,6 +123,17 @@ class Containment:
         self, action_id: str, *, approver: str, tenant_id: Optional[int]
     ) -> dict[str, Any]:
         """Undo an action now instead of waiting for it to expire."""
+
+        def audit(event: str, **more: Any) -> None:
+            self.audit(
+                AuditCategory.POLICY,
+                event,
+                tenant_id=tenant_id,
+                detail={"action_id": action_id, "approver": approver, **more},
+            )
+
+        # Lifting a control is recorded before it happens, like applying one.
+        audit("enforcement_release_authorized")
         action = self.store.claim_for_release(action_id, tenant_id=tenant_id)
         if action is None:
             raise ContainmentError("no active action with that id", 404)
@@ -136,18 +147,14 @@ class Containment:
             reason = str(result.get("message"))
             # The claim made it due, so the reaper keeps trying.
             self.store.mark_revert_failed(action_id, reason=reason, tenant_id=tenant_id)
+            audit("enforcement_revert_failed", reason=reason)
             raise ContainmentError(
                 f"could not be released yet and will be retried: {reason}", 502
             )
         self.store.mark_reverted(
             action_id, reason=f"released by {approver}", tenant_id=tenant_id
         )
-        self.audit(
-            AuditCategory.POLICY,
-            "enforcement_reverted",
-            tenant_id=tenant_id,
-            detail={"action_id": action_id, "approver": approver, "reason": "released"},
-        )
+        audit("enforcement_reverted", reason="released")
         return {"action_id": action_id, "rollback_state": "reverted"}
 
 

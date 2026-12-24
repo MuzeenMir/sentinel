@@ -148,6 +148,19 @@ def test_release_undoes_now(responder, audits):
     _containment(store, audits).release("enf_1", approver="mir", tenant_id=1)
     assert responder.calls == [("thaw", FROZEN)]
     assert store.marks == [("reverted", "released by mir", 1)]
+    assert audits[0][0] == "enforcement_release_authorized"
+
+
+def test_nothing_is_released_unless_it_can_be_recorded(responder):
+    def audit(*_args, **_kw):
+        raise RuntimeError("audit log down")
+
+    row = {"vendor_name": "host", "rules": [{"kind": "process", "frozen": FROZEN}]}
+    with pytest.raises(RuntimeError):
+        Containment(Store(row=row), VendorFactory(), audit).release(
+            "enf_1", approver="mir", tenant_id=1
+        )
+    assert responder.calls == []
 
 
 def test_failed_release_is_left_for_the_reaper(responder, audits):

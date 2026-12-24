@@ -23,7 +23,11 @@ def _connect_pg():
     url = os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL is required for enforcement action storage")
-    return psycopg2.connect(url)
+    # A stalled database must fail the request, which takes the action back,
+    # rather than leave the host changed with no undo record.
+    return psycopg2.connect(
+        url, connect_timeout=5, options="-c statement_timeout=10000"
+    )
 
 
 class EnforcementActionStore:

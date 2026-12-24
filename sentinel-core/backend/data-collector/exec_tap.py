@@ -26,6 +26,7 @@ from typing import Iterator
 OUT_PATH = os.environ.get("AUDIT_LOG_PATH", "/host/audit/audit.log")
 MAX_LOG_BYTES = int(os.environ.get("EXEC_TAP_MAX_LOG_BYTES", str(64 * 1024 * 1024)))
 _SEP = "\x1f"
+_JOIN_MAX_ARGS, _JOIN_MAX_LENGTH = 16, 1000  # what bpftrace's join() keeps
 _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 
 # Strings from the process come last in each message, and bpftrace emits every
@@ -95,6 +96,10 @@ class Proc:
         return [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0")[:-1]]
 
 
+def _may_be_cut(argv: list[str]) -> bool:
+    return len(argv) >= _JOIN_MAX_ARGS or any(len(a) >= _JOIN_MAX_LENGTH for a in argv)
+
+
 class Pairing:
     """Joins the entry, arguments and return of each execve."""
 
@@ -122,6 +127,19 @@ class Pairing:
             print(f"exec_tap: LOST EVENTS {data}", file=sys.stderr, flush=True)
         return None
 
+    def _complete(self, pid: int, argv: list[str]) -> list[str]:
+        """``argv`` as launched, even where the kernel side could not carry it.
+
+        Padding a command line to push the telling part past the limit must not
+        go unnoticed, so a cut that cannot be repaired is marked.
+        """
+        if argv and not _may_be_cut(argv):
+            return argv
+        full = self._proc.argv(pid)
+        if full and (not argv or full[0] == argv[0]):
+            return full
+        return [*argv, "[arguments truncated]"] if argv else []
+
     def _returned(self, data: str) -> Launch | None:
         fields = data.split(" ", 7)
         tid, ret, pid, ppid, ses, uid = (int(f) for f in fields[1:7])
@@ -132,7 +150,7 @@ class Pairing:
         # An empty path is a launch from a file descriptor, which is how code
         # is run without touching disk. Report every success, even if partial.
         exe = self._proc.link(pid, "exe") or path or f"[{name}]"
-        argv = argv or self._proc.argv(pid) or [path or name]
+        argv = self._complete(pid, argv) or [path or name]
         base = os.path.basename
         # For a "#!" script the kernel runs the interpreter with the script as
         # its argument, but names the process after the script.
