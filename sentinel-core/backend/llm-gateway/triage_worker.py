@@ -63,13 +63,30 @@ _SELECT_SQL = (
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
     + " FROM node_alerts a"
     + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
-    + " WHERE t.id IS NULL"
+    + " WHERE t.id IS NULL OR t.status = 'pending'"
     + " OR (t.status = 'failed' AND t.attempts < %s)"
     + " OR (t.status = 'error' AND t.updated_at <"
     + " CURRENT_TIMESTAMP - make_interval(secs =>"
     + " LEAST(%s, %s * POWER(2, t.attempts))))"
-    + " ORDER BY (t.id IS NOT NULL), a.id LIMIT %s"
+    + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE, a.id LIMIT %s"
 )
+
+# Alerts that warrant containment and have nothing to approve yet. Not limited
+# to what is about to be explained: explaining can take minutes each, and a
+# burst of decoys must not keep the one that matters out of Approvals.
+_UNOFFERED_SQL = (
+    "SELECT "
+    + ", ".join(f"a.{c}" for c in ALERT_COLS)
+    + " FROM node_alerts a"
+    + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
+    + " WHERE t.id IS NULL AND a.severity = ANY(%s)"
+    + " ORDER BY (a.severity <> 'critical'), a.id DESC LIMIT 200"
+)
+_OFFER_SQL = """
+    INSERT INTO node_alert_triage (alert_id, status, attempts, proposal, provider, model)
+    VALUES (%s, 'pending', 0, %s::jsonb, %s, %s)
+    ON CONFLICT (alert_id) DO NOTHING
+"""
 
 UPSERT_COLS = (
     "alert_id",
@@ -289,17 +306,34 @@ class TriageWorker:
             "error": None,
         }
 
-    def propose(self, ctx, alert: dict) -> tuple[dict | None, str | None]:
-        """(proposal, problem) for an alert that warrants containment.
+    def offer(self, conn, ctx) -> int:
+        """Give every alert that warrants it something to approve, now.
 
         Built from the alert alone, before any model is asked and whatever it
-        answers. An attacker influences what the model reads, so if a failed
-        answer meant no proposal, they could keep themselves out of Approvals.
+        later answers. An attacker influences what the model reads and how long
+        it takes, so neither may decide whether an admin gets to act.
         """
-        if alert.get("severity") not in self.proposal_severities:
-            return None, None
-        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
-        return self._draft_proposal(ctx, alert, summary)
+        with conn.cursor() as cur:
+            cur.execute(_UNOFFERED_SQL, (list(self.proposal_severities),))
+            alerts = [dict(zip(ALERT_COLS, row)) for row in cur.fetchall()]
+        offered = 0
+        for alert in alerts:
+            summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
+            try:
+                proposal, problem = self._draft_proposal(ctx, alert, summary)
+                if proposal is None:
+                    raise RuntimeError(problem)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        _OFFER_SQL,
+                        (alert["id"], json.dumps(proposal), self.provider, self.model),
+                    )
+                conn.commit()
+                offered += 1
+            except Exception as exc:  # noqa: BLE001 - one bad alert must not hide the rest
+                conn.rollback()
+                logger.error("No proposal for alert %s: %r", alert["id"], exc)
+        return offered
 
     def _draft_proposal(self, ctx, alert: dict, summary: str):
         """Draft (never execute) a signed reversible action for human review."""
@@ -351,11 +385,13 @@ class TriageWorker:
     # --- loop --------------------------------------------------------------
 
     def poll_once(self, conn) -> int:
+        offers = self.registry_only()
+        self.offer(conn, offers)
         alerts = self.fetch_untriaged(conn)
         if not alerts:
             return 0
         explain = self.inference_gate()
-        ctx = self.context_factory() if explain else self.registry_only()
+        ctx = self.context_factory() if explain else offers
         triaged = 0
         for alert in alerts:
             try:
@@ -371,9 +407,9 @@ class TriageWorker:
                     "provenance": {},
                     "error": str(exc),
                 }
-            outcome["proposal"], problem = self.propose(ctx, alert)
-            outcome["error"] = outcome["error"] or problem
+            outcome["proposal"] = None  # already offered; the stored one stands
             self.record(conn, alert, outcome)
+            self.offer(conn, offers)  # for alerts raised while the model was busy
             # Beat inside the batch: one slow local-inference call must not
             # push the heartbeat past the healthcheck's stale threshold.
             self._heartbeat()
