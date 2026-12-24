@@ -32,11 +32,15 @@ class ResponderError(RuntimeError):
     """The responder could not be reached or refused the request."""
 
 
+class NotDone(ResponderError):
+    """The host is certainly unchanged: the request was refused or never sent."""
+
+
 def load_key() -> bytes:
     """The shared key. Raises rather than run with a missing or weak one."""
     key = os.environ.get(KEY_ENV, "")
     if len(key) < _MIN_KEY or key.startswith("replace-with"):
-        raise ResponderError(f"{KEY_ENV} must be a random value of 32+ characters")
+        raise NotDone(f"{KEY_ENV} must be a random value of 32+ characters")
     return key.encode()
 
 
@@ -98,13 +102,19 @@ def read_line(connection: socket.socket) -> bytes:
 
 
 def call(operation: str, timeout: float = 15.0, **arguments: Any) -> dict[str, Any]:
-    """Ask the responder to do something. Raises ``ResponderError`` on refusal."""
+    """Ask the responder to do something.
+
+    Raises ``NotDone`` if it did not, and ``ResponderError`` if it may have.
+    """
     path = os.environ.get(SOCKET_ENV, DEFAULT_SOCKET)
     request = seal(load_key(), operation, arguments)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
-            connection.connect(path)
+            try:
+                connection.connect(path)
+            except OSError as exc:
+                raise NotDone(f"node responder unavailable: {exc}") from exc
             connection.sendall(request)
             reply = json.loads(read_line(connection) or b"null")
     except (OSError, ValueError) as exc:
@@ -112,5 +122,6 @@ def call(operation: str, timeout: float = 15.0, **arguments: Any) -> dict[str, A
     if not isinstance(reply, dict):
         raise ResponderError("node responder closed the connection")
     if not reply.get("ok"):
-        raise ResponderError(str(reply.get("error", "refused")))
+        kind = NotDone if reply.get("refused") else ResponderError
+        raise kind(str(reply.get("error", "refused")))
     return reply["result"]

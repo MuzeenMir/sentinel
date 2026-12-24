@@ -80,7 +80,11 @@ class Firewall:
 
     def remove(self, address: str, mode: str) -> dict:
         """Lift a block. Safe to repeat, and after a reboot."""
-        network = parse(address)
+        try:
+            network = parse(address)
+        except Refused:
+            # add() refuses it as well, so it was never blocked.
+            return {"address": address, "removed": False}
         if not self.ready():
             return {"address": str(network), "removed": False}
         # Deleting a missing element is an error, so put it there first. Both
@@ -91,7 +95,8 @@ class Firewall:
     def _apply(self, script: str) -> None:
         result = self._run(script, "-f", "-")
         if result.returncode != 0:
-            raise RuntimeError(f"nft: {result.stderr.strip()[:500]}")
+            # The whole script is one transaction, so none of it took effect.
+            raise Refused(f"nft: {result.stderr.strip()[:500]}")
 
 
 def _element(verb: str, mode: str, network: Network) -> str:

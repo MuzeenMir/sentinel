@@ -7,6 +7,7 @@ makes it safe to offer as a first response to something only suspected.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import time
@@ -39,6 +40,11 @@ _PROTECTED = {
     "/usr/sbin/sshd",
     "/usr/sbin/auditd",
 }
+
+
+# What is frozen, by the id its caller gave each freeze. Kept beside the socket
+# so that it outlives this service. The directory belongs to root.
+JOURNAL = os.path.join(SOCKET_DIRECTORY, "frozen.json")
 
 
 class Refused(ValueError):
@@ -165,6 +171,10 @@ def _shared_mounts(mountinfo: str) -> set[tuple[str, str]]:
     }
 
 
+def _identities(held: dict[str, list[list[int]]]) -> set[tuple[int, int]]:
+    return {(pid, ticks) for frozen in held.values() for pid, ticks in frozen}
+
+
 def tree(table: dict[int, Proc], root: int) -> list[Proc]:
     children: dict[int, list[Proc]] = {}
     for proc in table.values():
@@ -178,23 +188,31 @@ def tree(table: dict[int, Proc], root: int) -> list[Proc]:
 
 
 class ProcessControl:
-    def __init__(self, table: ProcessTable | None = None):
+    def __init__(self, table: ProcessTable | None = None, journal: str = JOURNAL):
         self.table = table or ProcessTable()
+        self.journal = journal
 
-    def freeze(self, pid: int, seen_at: float) -> dict:
+    def freeze(self, pid: int, seen_at: float, freeze_id: str) -> dict:
         """Stop ``pid`` and everything under it.
 
         ``seen_at`` is when the sensor saw this pid run something. If the
         process now holding the pid started after that, the one we have evidence
         about is gone and its number was reused.
+
+        ``freeze_id`` is enough to undo this, even if nobody hears the answer.
         """
         target = self.table.get(pid)
         if target is None or target.state in "ZX":
             raise Refused("the process has already exited")
         if self.table.started_at(target) > seen_at + self.table.clock_slack():
             raise Refused("the process has exited and its pid was reused")
+        held = self._held()
+        if not freeze_id or freeze_id in held:
+            raise Refused("a freeze needs an id that is not in use")
+        elsewhere = _identities(held)
 
-        stopped: list[Proc] = []
+        frozen: list[list[int]] = []
+        was_running = False
         known: set[tuple[int, int]] = set()
         try:
             # A stopped process cannot fork, so repeating until nothing new
@@ -208,36 +226,90 @@ class ProcessControl:
                 if not members:
                     break
                 self._check(members, len(known))
-                for proc in members:
-                    known.add((proc.pid, proc.ticks))
-                    # Leave out what someone already paused: thawing later
-                    # must not resume a job they stopped on purpose.
-                    if proc.state not in "TtZX" and self._signal(proc, signal.SIGSTOP):
-                        stopped.append(proc)
+                known |= {(p.pid, p.ticks) for p in members}
+                # Leave out what someone already paused: thawing later must not
+                # resume a job they stopped on purpose. What another freeze
+                # stopped is ours too, so that it stays frozen when that ends.
+                ours = [
+                    p
+                    for p in members
+                    if p.state not in "TtZX"
+                    or (p.state in "Tt" and (p.pid, p.ticks) in elsewhere)
+                ]
+                if ours:
+                    # Written down before the first signal, or a crash between
+                    # the two would leave processes frozen for good.
+                    held.setdefault(freeze_id, []).extend(
+                        [p.pid, p.ticks] for p in ours
+                    )
+                    self._hold(held)
+                for proc in ours:
+                    if self._signal(proc, signal.SIGSTOP):
+                        frozen.append([proc.pid, proc.ticks])
+                        was_running |= proc.state not in "Tt"
             else:
                 raise Refused("the process tree keeps growing")
+            if not was_running:
+                raise Refused("nothing was running to freeze")
         except BaseException:
-            for proc in stopped:
-                self._signal(proc, signal.SIGCONT)
+            self.thaw(freeze_id=freeze_id)
             raise
-        if not stopped:
-            raise Refused("nothing was running to freeze")
         return {
             "boot_id": self.table.boot_id(),
-            "processes": [[p.pid, p.ticks] for p in stopped],
+            "processes": frozen,
+            "freeze_id": freeze_id,
         }
 
-    def thaw(self, processes: list[list[int]], boot_id: str) -> dict:
-        """Resume exactly what ``freeze`` stopped. Safe to repeat."""
-        if boot_id != self.table.boot_id():
-            return {"resumed": 0, "gone": len(processes)}  # nothing survives a reboot
-        resumed = 0
+    def thaw(
+        self,
+        processes: list[list[int]] | None = None,
+        boot_id: str = "",
+        freeze_id: str = "",
+    ) -> dict:
+        """Resume what a freeze stopped, unless another still covers it.
+
+        Safe to repeat. The id is enough. The list is for a freeze that is not
+        in the journal, such as one made before there was a journal.
+        """
+        held = self._held()
+        mine = held.pop(freeze_id, None)
+        recorded = mine is not None
+        if mine is None:
+            mine = processes or []
+            if boot_id != self.table.boot_id():
+                return {"resumed": 0, "gone": len(mine)}  # none survive a reboot
+        elsewhere = _identities(held)
+        resumed = kept = 0
         # Children first, so a parent does not wake to find them missing.
-        for pid, ticks in reversed(processes):
+        for pid, ticks in reversed(mine):
+            if (int(pid), int(ticks)) in elsewhere:
+                kept += 1
+                continue
             proc = self.table.get(int(pid))
             if proc is not None and proc.ticks == int(ticks):
                 resumed += self._signal(proc, signal.SIGCONT)
-        return {"resumed": resumed, "gone": len(processes) - resumed}
+        if recorded:
+            self._hold(held)
+        return {"resumed": resumed, "gone": len(mine) - resumed - kept}
+
+    def _held(self) -> dict[str, list[list[int]]]:
+        """Every freeze in force since this boot."""
+        try:
+            with open(self.journal, encoding="utf-8") as f:
+                journal = json.load(f)
+        except FileNotFoundError:
+            return {}
+        return journal["held"] if journal["boot_id"] == self.table.boot_id() else {}
+
+    def _hold(self, held: dict[str, list[list[int]]]) -> None:
+        """Replace the journal in one step, so a crash cannot leave half of it."""
+        partial = self.journal + ".new"
+        with open(partial, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump({"boot_id": self.table.boot_id(), "held": held}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, self.journal)
 
     def _check(self, members: list[Proc], already: int) -> None:
         if len(members) + already > _MAX_PROCESSES:

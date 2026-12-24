@@ -49,8 +49,8 @@ def spawn():
 
 
 @pytest.fixture
-def control():
-    return processes.ProcessControl()
+def control(tmp_path):
+    return processes.ProcessControl(journal=str(tmp_path / "frozen.json"))
 
 
 def _states(control, frozen):
@@ -68,7 +68,7 @@ def test_a_tree_is_frozen_and_resumes_where_it_was(spawn, control, tmp_path):
         and len(processes.tree(control.table.all(), proc.pid)) >= 3
     )
 
-    frozen = control.freeze(proc.pid, time.time())
+    frozen = control.freeze(proc.pid, time.time(), "a1")
     for pid, _ in frozen["processes"]:
         assert processes.wait_stopped(control.table, pid)
     size = ticks.stat().st_size
@@ -83,7 +83,7 @@ def test_a_tree_that_keeps_forking_is_fully_stopped(spawn, control, tmp_path):
     count = tmp_path / "count"
     proc = spawn(f"f() {{ echo x >> {count}; sleep 0.001; f & }}; f & f & f & sleep 60")
     _wait(lambda: count.exists() and count.stat().st_size > 20)
-    control.freeze(proc.pid, time.time())
+    control.freeze(proc.pid, time.time(), "a1")
     time.sleep(0.1)
     before = count.stat().st_size
     time.sleep(0.2)
@@ -114,7 +114,7 @@ def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_pa
     _wait(lambda: ") Z " in open(stat).read() and ticks.exists())
     assert control.table.executable(proc.pid) == os.path.realpath(sys.executable)
 
-    frozen = control.freeze(proc.pid, time.time())
+    frozen = control.freeze(proc.pid, time.time(), "a1")
     assert processes.wait_stopped(control.table, proc.pid)
     size = ticks.stat().st_size
     time.sleep(0.2)
@@ -127,7 +127,7 @@ def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_pa
 def test_a_reused_pid_is_not_frozen(spawn, control):
     proc = spawn("sleep 60")
     with pytest.raises(processes.Refused, match="reused"):
-        control.freeze(proc.pid, time.time() - 3600)
+        control.freeze(proc.pid, time.time() - 3600, "a1")
     assert control.table.get(proc.pid).state in "RS"
 
 
@@ -135,13 +135,13 @@ def test_an_exited_process_is_reported(control):
     gone = subprocess.Popen(["true"])
     gone.wait()
     with pytest.raises(processes.Refused, match="exited"):
-        control.freeze(gone.pid, time.time())
+        control.freeze(gone.pid, time.time(), "a1")
 
 
 @pytest.mark.parametrize("pid", [1, os.getpid(), os.getppid()])
 def test_init_and_sentinel_itself_are_refused(control, pid):
     with pytest.raises(processes.Refused):
-        control.freeze(pid, time.time())
+        control.freeze(pid, time.time(), "a1")
 
 
 def test_a_protected_program_anywhere_in_the_tree_stops_nothing(
@@ -158,7 +158,7 @@ def test_a_protected_program_anywhere_in_the_tree_stops_nothing(
     )
     monkeypatch.setattr(control.table, "runs_as_host_root", lambda pid: pid == leaf)
     with pytest.raises(processes.Refused, match="dockerd"):
-        control.freeze(proc.pid, time.time())
+        control.freeze(proc.pid, time.time(), "a1")
     assert "T" not in {p.state for p in processes.tree(control.table.all(), proc.pid)}
 
 
@@ -166,14 +166,14 @@ def test_a_decoy_cannot_make_a_tree_unfreezable(spawn, control, monkeypatch):
     """An ordinary user may run a copy of sshd. That protects nothing."""
     proc = spawn("sleep 60")
     monkeypatch.setattr(control.table, "executable", lambda pid: "/usr/sbin/sshd")
-    assert control.freeze(proc.pid, time.time())["processes"]
+    assert control.freeze(proc.pid, time.time(), "a1")["processes"]
 
 
 def test_what_cannot_be_identified_is_not_frozen(spawn, control, monkeypatch):
     proc = spawn("sleep 60")
     monkeypatch.setattr(control.table, "executable", lambda pid: "")
     with pytest.raises(processes.Refused, match="identified"):
-        control.freeze(proc.pid, time.time())
+        control.freeze(proc.pid, time.time(), "a1")
 
 
 def test_services_that_undo_our_work_are_recognised():
@@ -192,19 +192,134 @@ def test_a_job_the_user_paused_is_not_resumed_by_thaw(spawn, control):
     child = processes.tree(control.table.all(), proc.pid)[1].pid
     os.kill(child, signal.SIGSTOP)
     assert processes.wait_stopped(control.table, child)
-    control.thaw(**control.freeze(proc.pid, time.time()))
+    control.thaw(**control.freeze(proc.pid, time.time(), "a1"))
     _wait(lambda: control.table.get(proc.pid).state == "S")
     assert control.table.get(child).state == "T"
 
 
 def test_thaw_is_repeatable_and_ignores_strangers(spawn, control):
     proc = spawn("sleep 60")
-    frozen = control.freeze(proc.pid, time.time())
+    frozen = control.freeze(proc.pid, time.time(), "a1")
     assert control.thaw(**frozen)["resumed"] == len(frozen["processes"])
     assert control.thaw(**frozen)["resumed"] >= 0
     stranger = [[proc.pid, 1]]  # same pid, different start time
     assert control.thaw(stranger, frozen["boot_id"]) == {"resumed": 0, "gone": 1}
     assert control.thaw(frozen["processes"], "another-boot")["resumed"] == 0
+
+
+# --- freezes that overlap, and freezes cut short ---------------------------------
+
+
+@pytest.fixture
+def family(spawn, control):
+    """A parent and a child, both running."""
+    parent = spawn("sleep 60 & echo; wait").pid
+    _wait(lambda: len(processes.tree(control.table.all(), parent)) == 2)
+    return parent, processes.tree(control.table.all(), parent)[1].pid
+
+
+def _freeze(control, pid, freeze_id):
+    control.freeze(pid, time.time(), freeze_id)
+    assert processes.wait_stopped(control.table, pid)
+
+
+def _state(control, pid):
+    time.sleep(0.05)  # signals are asynchronous
+    return control.table.get(pid).state
+
+
+def test_a_process_stays_frozen_until_the_last_freeze_of_it_ends(family, control):
+    parent, child = family
+    _freeze(control, child, "child")
+    _freeze(control, parent, "parent")
+    control.thaw(freeze_id="child")
+    assert (_state(control, parent), _state(control, child)) == ("T", "T")
+    control.thaw(freeze_id="parent")
+    assert (_state(control, parent), _state(control, child)) == ("S", "S")
+
+
+def test_the_order_in_which_overlapping_freezes_end_does_not_matter(family, control):
+    parent, child = family
+    _freeze(control, child, "child")
+    _freeze(control, parent, "parent")
+    control.thaw(freeze_id="parent")
+    assert (_state(control, parent), _state(control, child)) == ("S", "T")
+    control.thaw(freeze_id="child")
+    assert _state(control, child) == "S"
+
+
+def test_a_failed_freeze_leaves_an_earlier_one_in_place(family, control, monkeypatch):
+    parent, child = family
+    _freeze(control, child, "child")
+    monkeypatch.setattr(control.table, "all", _then_fail(control.table.all))
+    with pytest.raises(RuntimeError):
+        control.freeze(parent, time.time(), "parent")
+    assert (_state(control, parent), _state(control, child)) == ("S", "T")
+
+
+def _then_fail(real):
+    answers = [real()]
+
+    def call():
+        if not answers:
+            raise RuntimeError("interrupted")
+        return answers.pop()
+
+    return call
+
+
+def test_a_freeze_the_responder_did_not_survive_is_undone_by_its_id(family, tmp_path):
+    parent, child = family
+    journal = str(tmp_path / "frozen.json")
+    # Killed outright once it has sent every signal, so it never answers.
+    script = (
+        "import os, sys, time, processes\n"
+        "control = processes.ProcessControl(journal=sys.argv[1])\n"
+        "real, calls = control.table.all, []\n"
+        "def all():\n"
+        "    calls.append(1)\n"
+        "    if len(calls) == 2: os.kill(os.getpid(), 9)\n"
+        "    return real()\n"
+        "control.table.all = all\n"
+        "control.freeze(int(sys.argv[2]), time.time(), 'a1')\n"
+    )
+    died = subprocess.run(
+        [sys.executable, "-B", "-c", script, journal, str(parent)],
+        cwd=os.path.join(_HERE, ".."),
+    )
+    assert died.returncode == -signal.SIGKILL
+    restarted = processes.ProcessControl(journal=journal)
+    assert (_state(restarted, parent), _state(restarted, child)) == ("T", "T")
+
+    assert restarted.thaw(freeze_id="a1")["resumed"] == 2
+    assert (_state(restarted, parent), _state(restarted, child)) == ("S", "S")
+
+
+def test_a_freeze_that_never_started_is_undone_by_doing_nothing(control):
+    assert control.thaw(freeze_id="unknown") == {"resumed": 0, "gone": 0}
+
+
+def test_nothing_is_stopped_unless_it_can_be_written_down_first(spawn, tmp_path):
+    control = processes.ProcessControl(journal=str(tmp_path / "no" / "frozen.json"))
+    proc = spawn("sleep 60")
+    with pytest.raises(OSError):
+        control.freeze(proc.pid, time.time(), "a1")
+    assert _state(control, proc.pid) in "RS"
+
+
+def test_a_freeze_needs_an_id_of_its_own(family, control):
+    parent, child = family
+    _freeze(control, child, "a1")
+    for used_or_empty in ("a1", ""):
+        with pytest.raises(processes.Refused, match="id"):
+            control.freeze(parent, time.time(), used_or_empty)
+
+
+def test_what_was_frozen_before_a_reboot_is_forgotten(family, control, monkeypatch):
+    parent, child = family
+    _freeze(control, parent, "a1")
+    monkeypatch.setattr(control.table, "boot_id", lambda: "the next boot")
+    assert control.thaw(freeze_id="a1") == {"resumed": 0, "gone": 0}
 
 
 # --- firewall ---------------------------------------------------------------------
@@ -281,7 +396,11 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setenv(wire.KEY_ENV, KEY)
     monkeypatch.setenv(wire.SOCKET_ENV, path)
     service = responder.Responder(fw=object())
-    service.operations = {"echo": lambda value: {"value": value}}
+    service.operations = {
+        "echo": lambda value: {"value": value},
+        "break": lambda: 1 / 0,
+        "slow": lambda: time.sleep(0.2) or {},
+    }
     server = responder.make_server(path, KEY.encode(), service)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield
@@ -329,6 +448,32 @@ def test_a_missing_or_placeholder_key_is_fatal(monkeypatch, key):
     monkeypatch.setenv(wire.KEY_ENV, key)
     with pytest.raises(wire.ResponderError):
         wire.load_key()
+
+
+def test_a_caller_can_tell_whether_anything_may_have_changed(
+    served, monkeypatch, tmp_path
+):
+    """What was refused needs no undoing. What went quiet might."""
+    with pytest.raises(wire.NotDone):
+        wire.call("kill", pid=1)
+    with pytest.raises(wire.ResponderError, match="failed") as failed:
+        wire.call("break")
+    assert not isinstance(failed.value, wire.NotDone)
+    with pytest.raises(wire.ResponderError, match="timed out") as silent:
+        wire.call("slow", timeout=0.05)
+    assert not isinstance(silent.value, wire.NotDone)
+    with pytest.raises(wire.NotDone):
+        monkeypatch.setenv(wire.KEY_ENV, "z" * 40)
+        wire.call("echo", value=1)
+    with pytest.raises(wire.NotDone):
+        monkeypatch.setenv(wire.SOCKET_ENV, str(tmp_path / "none.sock"))
+        wire.call("echo", value=1)
+
+
+def test_a_block_that_was_refused_can_still_be_lifted():
+    """An undo of it must succeed, or it would be retried for ever."""
+    fw = firewall.Firewall(run=None)
+    assert fw.remove("10.0.0.0/8", "blocked")["removed"] is False
 
 
 def test_work_is_undone_when_the_caller_has_gone(tmp_path):
