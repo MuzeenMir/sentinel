@@ -80,3 +80,19 @@ def test_default_services_do_not_depend_on_profiled_ones():
         deps = set(deps) if not isinstance(deps, str) else {deps}
         offenders = deps & FULL_ONLY
         assert not offenders, f"{name} depends on profiled services: {offenders}"
+
+
+def test_every_long_running_service_returns_after_a_reboot():
+    """Dependents retry forever, so a store that stays down after the host
+    restarts leaves the whole node crash-looping and blind."""
+    services = _services()
+    one_shot = {"db-migrate"}
+    stuck = {n for n, s in services.items() if s.get("restart") in (None, "no")}
+    assert stuck == one_shot
+
+
+def test_gateway_can_read_what_it_serves():
+    """Audit log endpoints query Postgres from the gateway itself. They
+    must do so as sentinel_app, so row-level security applies."""
+    env = dict(e.split("=", 1) for e in _services()["api-gateway"]["environment"])
+    assert env["DATABASE_URL"].startswith("postgresql://sentinel_app:")

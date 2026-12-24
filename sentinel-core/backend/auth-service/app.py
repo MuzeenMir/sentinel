@@ -18,6 +18,7 @@ from flask_jwt_extended import (
     create_refresh_token,
     jwt_required,
     get_jwt_identity,
+    verify_jwt_in_request,
     get_jwt,
 )
 from flask_cors import CORS
@@ -97,15 +98,47 @@ redis_pool = redis.ConnectionPool.from_url(
 )
 redis_client = redis.Redis(connection_pool=redis_pool)
 
+
 # Rate limiting
+def _caller_key() -> str:
+    """The signed-in user if the token is genuine, otherwise the address.
+
+    Everyone arrives through the gateway, from one address. Counting by address
+    alone would let one busy user, or one guessing at codes, use up everybody's
+    allowance.
+    """
+    try:
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+    except Exception:  # noqa: BLE001 - any unusable token means "not signed in"
+        identity = None
+    return f"user:{identity}" if identity else get_remote_address()
+
+
 limiter = Limiter(
-    key_func=get_remote_address,
+    key_func=_caller_key,
     app=app,
-    default_limits=["200 per day", "50 per hour"],
+    default_limits=["60 per minute", "1000 per hour"],
     storage_uri=app.config["REDIS_URL"],
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _login_key() -> str:
+    """Per account as well as address, so that one account under attack does
+    not lock out everyone else arriving through the gateway."""
+    data = request.get_json(silent=True)
+    name = data.get("username") if isinstance(data, dict) else ""
+    return f"{get_remote_address()}:{str(name)[:80].lower()}"
+
+
+def _challenge_key() -> str:
+    """Per pending login: each gets few tries, without blocking the others."""
+    data = request.get_json(silent=True)
+    pending = data.get("mfa_token") if isinstance(data, dict) else ""
+    return f"mfa:{str(pending)[:64]}"
+
 
 DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"dummy-password-for-timing-only", bcrypt.gensalt())
 
@@ -336,7 +369,12 @@ def health_check():
 
 @app.route("/api/v1/auth/register", methods=["POST"])
 @limiter.limit("10 per hour")
+@require_role(UserRole.ADMIN)
 def register():
+    """Create an account. Admin only: the caller chooses the new user's role.
+
+    The first admin comes from ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD.
+    """
     try:
         data = request.get_json()
 
@@ -359,6 +397,10 @@ def register():
                 }
             ), 400
 
+        role = UserRole.__members__.get(str(data["role"]).upper())
+        if role is None:
+            return jsonify({"error": "Invalid role"}), 400
+
         # Check if user already exists
         existing_user = User.query.filter(
             (User.username == data["username"]) | (User.email == data["email"])
@@ -371,7 +413,7 @@ def register():
         user = User(
             username=data["username"],
             email=data["email"],
-            role=getattr(UserRole, data["role"].upper(), UserRole.SECURITY_ANALYST),
+            role=role,
             status=UserStatus.ACTIVE,
             tenant_id=_default_tenant_id(),
         )
@@ -422,7 +464,7 @@ def register():
 
 
 @app.route("/api/v1/auth/login", methods=["POST"])
-@limiter.limit("5 per minute")
+@limiter.limit("5 per minute", key_func=_login_key)
 def login():
     try:
         data = request.get_json()
@@ -560,7 +602,8 @@ def login():
 
 
 @app.route("/api/v1/auth/mfa/challenge", methods=["POST"])
-@limiter.limit("10 per minute")
+@limiter.limit("5 per minute; 30 per hour", key_func=_challenge_key)
+@limiter.limit("60 per minute")
 def mfa_challenge():
     """Complete MFA challenge: exchange mfa_token + TOTP code for full JWT."""
     try:
@@ -722,6 +765,7 @@ def get_profile():
 
 
 @app.route("/api/v1/auth/change-password", methods=["PUT"])
+@limiter.limit("5 per minute; 30 per hour")
 @jwt_required()
 def change_password():
     try:
@@ -949,6 +993,7 @@ def deactivate_tenant(tenant_pk):
 
 # Verify token endpoint
 @app.route("/api/v1/auth/verify", methods=["POST"])
+@limiter.exempt  # called by the gateway for every request to the platform
 @jwt_required()
 def verify_token():
     """Verify authentication token and return user info"""
@@ -1079,6 +1124,17 @@ _bootstrap_initial_admin()
 from enterprise_auth import register_enterprise_auth
 
 register_enterprise_auth(app)
+
+# Guessing a code or password from a stolen session must be as slow as at login.
+for _name in ("mfa.mfa_verify", "mfa.mfa_disable", "mfa.mfa_backup_codes"):
+    if _name in app.view_functions:
+        app.view_functions[_name] = limiter.limit("5 per minute; 30 per hour")(
+            app.view_functions[_name]
+        )
+# Probed every few seconds. A 429 here marks a healthy service as failed.
+for _name in ("health_check", "prometheus_metrics"):
+    if _name in app.view_functions:
+        limiter.exempt(app.view_functions[_name])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ on:
 
 jobs:
   redteam:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: sentinel-core/backend/llm-gateway

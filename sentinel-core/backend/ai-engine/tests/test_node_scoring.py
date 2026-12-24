@@ -255,3 +255,39 @@ def test_path_merely_containing_tmp_substring_is_not_world_writable():
         )
     )
     assert v["is_threat"] is False
+
+
+def test_private_temp_directory_is_not_an_alert():
+    """apt runs exactly this on every update."""
+    event = {"comm": "chmod", "args": ["chmod", "700", "/tmp/apt-key-gpghome.Ab12"]}
+    assert not score_event(event)["is_threat"]
+    shared = {"comm": "chmod", "args": ["chmod", "755", "/tmp/payload"]}
+    assert score_event(shared)["is_threat"]
+
+
+def test_interactive_flag_must_belong_to_the_shell():
+    def alerts(*argv):
+        return score_event({"comm": argv[0], "args": list(argv)})["is_threat"]
+
+    assert alerts("bash", "-i")
+    assert alerts("bash", "-li")
+    assert alerts("sh", "-ic", "id")
+    assert alerts("bash", "--rcfile", "/dev/shm/r", "-i")
+    assert alerts("bash", "--norc", "-o", "vi", "-i")
+    assert alerts("bash", "+e", "-i")
+    assert not alerts("sh", "-c", "grep -i error /srv/log")
+    assert not alerts("sh", "-c", "lsb_release -is 2>/dev/null")
+    assert not alerts("bash", "deploy.sh", "-i")
+    assert not alerts("bash", "-eo", "pipefail", "-c", "sort -i x")
+
+
+def test_script_launched_from_temp_path_is_flagged():
+    """auditd reports the interpreter as exe, so exe alone misses scripts."""
+
+    def launch(comm, *argv):
+        return score_event({"comm": comm, "exe": "/usr/bin/dash", "args": list(argv)})
+
+    assert launch("x", "/bin/sh", "/tmp/x")["is_threat"]
+    assert launch("x", "/bin/sh", "-e", "/tmp/x", "arg")["is_threat"]
+    assert not launch("backup", "/bin/sh", "/usr/local/bin/backup")["is_threat"]
+    assert not launch("sh", "sh", "/tmp/x")["is_threat"]

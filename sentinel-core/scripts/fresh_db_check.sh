@@ -80,7 +80,10 @@ if [ ! -d "${VENV_DIR}" ]; then
   python3 -m venv "${VENV_DIR}"
 fi
 "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
-"${VENV_DIR}/bin/pip" install --quiet alembic psycopg2-binary
+# Same versions as auth-service's lockfile, whose image runs the migrations.
+# Unpinned, SQLAlchemy 2.1 switched the default driver and broke this check.
+"${VENV_DIR}/bin/pip" install --quiet \
+  alembic==1.18.4 sqlalchemy==2.0.51 psycopg2-binary==2.9.12
 
 ALEMBIC="${VENV_DIR}/bin/alembic"
 export DATABASE_URL="postgresql://${PG_USER}:${PG_PASS}@localhost:${PG_PORT}/${PG_DB}"

@@ -40,7 +40,7 @@ jobs:
     # the repo filesystem and block if HIGH-severity license or secrets are found.
     name: sbom-source
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +58,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_run'
       && github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -178,7 +178,7 @@ jobs:
     # Aggregator is green when either PR source SBOM OR image SBOM+sign succeeded.
     needs: [sbom-source, sbom-images]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Aggregate
         run: |

@@ -25,7 +25,7 @@ jobs:
     # Prove migrations are idempotent on a fresh database
     # (upgrade → downgrade → upgrade). Wired by Phase 0 slice 3.
     name: integration-migrations
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
     # test slice, tear down. Separate from e2e-smoke (which does end-to-end
     # login + authenticated API calls).
     name: integration-compose
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -146,7 +146,17 @@ jobs:
 
   integration:
     name: integration
+    # A job skipped because a dependency failed counts as passing for branch
+    # protection, so this must always run and check the results itself.
+    if: always()
     needs: [integration-migrations, integration-compose]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - run: echo "integration green"
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

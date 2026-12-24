@@ -1338,3 +1338,20 @@ class _StatefulRedis:
 
     def get(self, key):
         return self.values.get(key)
+
+
+def test_invented_tokens_are_counted_by_address(asgi_client, monkeypatch):
+    """Each one is a new session key, so no session limit would ever apply."""
+    import asgi_app
+
+    counts = {"n": 0}
+
+    def incr(_key):
+        counts["n"] += 1
+        return counts["n"]
+
+    monkeypatch.setattr(asgi_app.core.redis_client, "incr", incr)
+    monkeypatch.setattr(asgi_app.core.redis_client, "expire", lambda *a: True)
+    request = type("R", (), {"client": type("C", (), {"host": "203.0.113.9"})()})()
+    assert not any(asgi_app._too_many_bad_tokens(request) for _ in range(120))
+    assert asgi_app._too_many_bad_tokens(request)

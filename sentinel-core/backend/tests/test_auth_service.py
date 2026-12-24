@@ -8,6 +8,7 @@ external dependencies.
 import os
 import sys
 import pytest
+from flask.testing import FlaskClient
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timedelta
 
@@ -73,9 +74,33 @@ def setup_db():
     _mock_redis.get.return_value = None
 
 
+class _Client(FlaskClient):
+    """Sends an admin token when registering, unless a test sets headers."""
+
+    def post(self, path, *args, **kwargs):
+        if path == "/api/v1/auth/register" and "headers" not in kwargs:
+            kwargs["headers"] = {"Authorization": f"Bearer {_admin_token()}"}
+        return super().post(path, *args, **kwargs)
+
+
+def _admin_token():
+    admin = User.query.filter_by(username="root_admin").first()
+    if admin is None:
+        admin = User(
+            username="root_admin",
+            email="root@test.local",
+            role=UserRole.ADMIN,
+            status=UserStatus.ACTIVE,
+            password_hash="unused",
+        )
+        db.session.add(admin)
+        db.session.commit()
+    return auth_mod.create_access_token(identity=str(admin.id))
+
+
 @pytest.fixture
 def client():
-    return app.test_client()
+    return _Client(app, app.response_class)
 
 
 def _register(
@@ -392,3 +417,55 @@ class TestTokenBlacklist:
         _mock_redis.get.return_value = b"revoked"
         resp = client.get("/api/v1/auth/profile", headers=_auth_header(token))
         assert resp.status_code == 401
+
+
+class TestRateLimits:
+    """The gateway verifies every request here, from one address."""
+
+    @pytest.fixture
+    def counting(self, monkeypatch):
+        """The real limiter with an in-memory count, whatever Redis does."""
+        from limits.storage import MemoryStorage
+        from limits.strategies import FixedWindowRateLimiter
+
+        monkeypatch.setattr(auth_mod.limiter, "enabled", True)
+        monkeypatch.setattr(
+            auth_mod.limiter, "_limiter", FixedWindowRateLimiter(MemoryStorage())
+        )
+
+    def test_verifying_tokens_and_probes_are_not_rationed(self, client, counting):
+        headers = {"Authorization": f"Bearer {_admin_token()}"}
+        for method, path in (("post", "/api/v1/auth/verify"), ("get", "/health")):
+            codes = {
+                getattr(client, method)(path, headers=headers).status_code
+                for _ in range(80)
+            }
+            assert codes == {200}
+
+    def test_password_guessing_from_a_session_is_slow(self, client, counting):
+        headers = {"Authorization": f"Bearer {_admin_token()}"}
+        body = {"current_password": "x", "new_password": VALID_PASSWORD}
+        codes = [
+            client.put(
+                "/api/v1/auth/change-password", json=body, headers=headers
+            ).status_code
+            for _ in range(7)
+        ]
+        assert codes[-1] == 429
+
+    def test_a_forged_token_does_not_earn_its_own_allowance(self):
+        for token in ("x", "a.b.c"):
+            with app.test_request_context(headers={"Authorization": f"Bearer {token}"}):
+                assert not auth_mod._caller_key().startswith("user:")
+
+    def test_guessing_one_account_does_not_lock_out_another(self):
+        keys = set()
+        for name in ("alice", "ALICE", "bob"):
+            with app.test_request_context(json={"username": name}):
+                keys.add(auth_mod._login_key())
+        assert len(keys) == 2
+
+    def test_malformed_login_bodies_still_have_a_key(self):
+        for body in ("[]", "null", "{", '{"username": {}}'):
+            with app.test_request_context(data=body, content_type="application/json"):
+                assert auth_mod._login_key()

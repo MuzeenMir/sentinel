@@ -49,10 +49,13 @@ def score_event(event: dict) -> dict:
     if comm in THREAT_COMMS:
         score = max(score, 0.9)
         reasons.append(f"offensive tool '{comm}'")
-    if exe.startswith(WORLD_WRITABLE_PREFIXES):
+    launched = exe
+    if not exe.startswith(WORLD_WRITABLE_PREFIXES):
+        launched = script_path(event).lower()
+    if launched.startswith(WORLD_WRITABLE_PREFIXES):
         score = max(score, 0.7)
-        reasons.append(f"exec from world-writable path '{exe}'")
-    if comm in SHELL_COMMS and (" -i" in f" {args}" or args.endswith(" -i")):
+        reasons.append(f"exec from world-writable path '{launched}'")
+    if comm in SHELL_COMMS and _is_interactive(event.get("args") or []):
         score = max(score, 0.6)
         reasons.append("interactive shell")
 
@@ -113,6 +116,54 @@ def score_event(event: dict) -> dict:
     }
 
 
+# Shell options that take the next word as their value.
+_SHELL_VALUE_OPTIONS = {"--rcfile", "--init-file"}
+
+
+def _is_interactive(argv: list[str]) -> bool:
+    """True when the shell itself was given -i, alone or bundled (-li, -ic).
+
+    Only the shell's own options count. Searching the whole command line would
+    also match programs it runs, such as ``sh -c "grep -i error log"``.
+    """
+    words = iter(argv[1:])
+    for word in words:
+        if word in _SHELL_VALUE_OPTIONS:
+            next(words, None)
+        elif word.startswith("--") and len(word) > 2:
+            continue
+        elif word[:1] in ("-", "+") and len(word) > 1 and word != "--":
+            if word[0] == "-" and "i" in word:
+                return True
+            if "o" in word.lower():  # -o pipefail, +O extglob, -eo pipefail
+                next(words, None)
+        else:
+            return False  # a script, or the string after -c: options are over
+    return False
+
+
+def script_path(event: dict) -> str:
+    """Path of a ``#!`` script that was launched directly, or "".
+
+    The kernel then reports the interpreter as ``exe`` and puts it in argv[0],
+    but names the process after the script. ``sh /tmp/x`` is not a match: there
+    the process is named after the shell.
+    """
+    argv = [str(a) for a in event.get("args") or []]
+    comm = event.get("comm") or ""
+    if len(argv) < 2 or not comm or _basename(argv[0]).startswith(comm):
+        return ""
+    # "#!/bin/sh -e" adds one argument before the script.
+    for word in argv[1:3]:
+        if "/" in word and _basename(word).startswith(comm):
+            return word
+    return ""
+
+
+def _basename(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
 def _writes(args: str) -> bool:
     """True when the command line redirects/appends into a file (>, >>, tee)."""
     return ">>" in args or ">" in args or "tee " in args
@@ -123,9 +174,14 @@ def _setuid_numeric(args: str) -> bool:
 
 
 def _exec_numeric(args: str) -> bool:
-    """A numeric chmod mode granting execute to anyone (modes are octal)."""
+    """A numeric chmod mode granting execute beyond the owner (modes are octal).
+
+    Owner-only modes such as 700 are how programs make private temp
+    *directories* (apt does it on every update), and argv cannot tell a
+    directory from a file. Launching the file afterwards still alerts.
+    """
     for token in args.split():
-        if re.fullmatch(r"[0-7]{3,4}", token) and int(token[-3:], 8) & 0o111:
+        if re.fullmatch(r"[0-7]{3,4}", token) and int(token[-3:], 8) & 0o011:
             return True
     return False
 

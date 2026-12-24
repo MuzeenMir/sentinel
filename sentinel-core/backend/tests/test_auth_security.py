@@ -9,6 +9,7 @@ import os
 import sys
 import json
 import pytest
+from flask.testing import FlaskClient
 from unittest.mock import patch, MagicMock
 
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-security-tests")
@@ -71,9 +72,33 @@ def _stub_audit_log(monkeypatch):
     monkeypatch.setattr(auth_mod, "audit_log", lambda *a, **k: "audit_stub")
 
 
+class _Client(FlaskClient):
+    """Sends an admin token when registering, unless a test sets headers."""
+
+    def post(self, path, *args, **kwargs):
+        if path == "/api/v1/auth/register" and "headers" not in kwargs:
+            kwargs["headers"] = {"Authorization": f"Bearer {_admin_token()}"}
+        return super().post(path, *args, **kwargs)
+
+
+def _admin_token():
+    admin = User.query.filter_by(username="root_admin").first()
+    if admin is None:
+        admin = User(
+            username="root_admin",
+            email="root@test.local",
+            role=UserRole.ADMIN,
+            status=UserStatus.ACTIVE,
+            password_hash="unused",
+        )
+        db.session.add(admin)
+        db.session.commit()
+    return auth_mod.create_access_token(identity=str(admin.id))
+
+
 @pytest.fixture
 def client():
-    return app.test_client()
+    return _Client(app, app.response_class)
 
 
 def _create_user(client, username="secuser", role="viewer"):
@@ -512,3 +537,36 @@ class TestT031_AuditFailurePolicy:
 
         # Token revocation is durable even if audit fails (fail-soft-secure).
         assert resp.status_code == 200
+
+
+class TestSEC10_AccountCreation:
+    """Whoever creates an account picks its role, so only admins may."""
+
+    def _payload(self, role):
+        return {
+            "username": "newcomer",
+            "email": "newcomer@test.local",
+            "password": VALID_PASSWORD,
+            "role": role,
+        }
+
+    @pytest.mark.parametrize("role", ["admin", "viewer"])
+    def test_anonymous_caller_cannot_create_an_account(self, client, role):
+        resp = client.post(
+            "/api/v1/auth/register", json=self._payload(role), headers={}
+        )
+        assert resp.status_code == 401
+        assert User.query.filter_by(username="newcomer").first() is None
+
+    def test_ordinary_user_cannot_create_an_admin(self, client):
+        _create_user(client, "plain", role="security_analyst")
+        token = _login(client, "plain").json["access_token"]
+        resp = client.post(
+            "/api/v1/auth/register", json=self._payload("admin"), headers=_auth(token)
+        )
+        assert resp.status_code == 403
+        assert User.query.filter_by(username="newcomer").first() is None
+
+    def test_unknown_role_is_rejected_not_defaulted(self, client):
+        resp = client.post("/api/v1/auth/register", json=self._payload("wizard"))
+        assert resp.status_code == 400

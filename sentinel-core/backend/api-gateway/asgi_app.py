@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import time
 
 import requests
@@ -34,9 +36,20 @@ asgi.add_middleware(
     allow_headers=["*"],
 )
 
+
+def _client_key(request: Request) -> str:
+    """One allowance per signed-in session. Everyone using the console arrives
+    from the same proxy address, so the address alone would be shared."""
+    token = request.headers.get("authorization")
+    if token:
+        return "session:" + hashlib.sha256(token.encode()).hexdigest()[:32]
+    return get_remote_address(request)
+
+
+# Per route and session. An open console polls several routes every few seconds.
 limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["200 per hour"],
+    key_func=_client_key,
+    default_limits=[os.environ.get("GATEWAY_RATE_LIMIT", "300/minute")],
     storage_uri=core.CONFIG["REDIS_URL"],
 )
 asgi.state.limiter = limiter
@@ -85,6 +98,15 @@ async def not_found(request: Request, _exc: object) -> JSONResponse:
     )
 
 
+def _too_many_bad_tokens(request: Request) -> bool:
+    """Sessions are limited by token, so invented tokens are counted by address.
+    Otherwise a new one per request would never reach any limit."""
+    key = f"gateway:bad_tokens:{get_remote_address(request)}:{int(time.time() // 60)}"
+    count = core.redis_client.incr(key)
+    core.redis_client.expire(key, 120)
+    return int(count) > 120
+
+
 def require_current_user(
     request: Request, *, allow_query_token: bool = False
 ) -> dict[str, object] | JSONResponse:
@@ -112,6 +134,8 @@ def require_current_user(
             timeout=5,
         )
         if response.status_code != 200:
+            if _too_many_bad_tokens(request):
+                return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
             return JSONResponse({"error": "Invalid token"}, status_code=401)
         user_info = response.json()
         request.state.verified_token = token
@@ -269,6 +293,7 @@ def auth_verify(request: Request) -> JSONResponse:
     "/api/v1/auth/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE"],
 )
+@limiter.limit("300/minute", key_func=get_remote_address)
 async def auth_proxy(path: str, request: Request) -> JSONResponse:
     """Proxy authentication requests to auth service."""
     if path.startswith("/") or not core._AUTH_PATH_RE.fullmatch(path):

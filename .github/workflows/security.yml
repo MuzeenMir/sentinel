@@ -28,7 +28,7 @@ permissions:
 jobs:
   security-gitleaks:
     name: security-gitleaks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
 
   security-pip-audit:
     name: security-pip-audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +95,14 @@ jobs:
             # PyTorch trust-boundary set; see T-011 acceptance "PyTorch advisory set".
             --ignore-vuln PYSEC-2025-194
 
+            # PIP-AUDIT-IGNORE: GHSA-rr9w-vmjp-9cg9
+            # Package: pillow 13.0.0
+            # Reason: MODERATE, affects every release and has no fix. It needs
+            # ImageMath division on a crafted TIFF. Nothing here uses ImageMath
+            # or opens images supplied by anyone else.
+            # Revisit: 2027-02-01 or when pillow ships a fixed release.
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
+
             # PIP-AUDIT-IGNORE: GHSA-rrmf-rvhw-rf47
             # Package: torch 2.12.0 (ai-engine, drl-engine)
             # Reason: advisory published 2026-06; pip-audit reports no fixed
@@ -125,7 +133,7 @@ jobs:
 
   security-bandit:
     name: security-bandit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +174,7 @@ jobs:
 
   security-npm-audit:
     name: security-npm-audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -183,7 +191,7 @@ jobs:
 
   security-semgrep:
     name: security-semgrep
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: returntocorp/semgrep:1.82.0
@@ -206,7 +214,7 @@ jobs:
 
   security-trivy:
     name: security-trivy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -230,7 +238,7 @@ jobs:
 
   security-codeql:
     name: security-codeql
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -249,7 +257,7 @@ jobs:
 
   security-auth-tests:
     name: security-auth-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -269,7 +277,7 @@ jobs:
 
   security-compose-validator:
     name: security-compose-validator
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -286,7 +294,7 @@ jobs:
     # every PR and is visible in the PR check list.
     name: security-dast
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: []
     env:
@@ -359,6 +367,9 @@ jobs:
 
   security:
     name: security
+    # A job skipped because a dependency failed counts as passing for branch
+    # protection, so this must always run and check the results itself.
+    if: always()
     needs:
       - security-gitleaks
       - security-pip-audit
@@ -369,6 +380,13 @@ jobs:
       - security-codeql
       - security-auth-tests
       - security-compose-validator
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - run: echo "security green"
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
