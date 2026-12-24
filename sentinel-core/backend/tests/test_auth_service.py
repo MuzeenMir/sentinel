@@ -422,10 +422,41 @@ class TestTokenBlacklist:
 class TestRateLimits:
     """The gateway verifies every request here, from one address."""
 
-    def test_verifying_tokens_is_not_rationed(self):
-        limits = auth_mod.limiter.limit_manager
-        assert not limits.default_limits
-        assert not limits.decorated_limits(app.view_functions["verify_token"])
+    @pytest.fixture
+    def counting(self, monkeypatch):
+        """The real limiter with an in-memory count, whatever Redis does."""
+        from limits.storage import MemoryStorage
+        from limits.strategies import FixedWindowRateLimiter
+
+        monkeypatch.setattr(auth_mod.limiter, "enabled", True)
+        monkeypatch.setattr(
+            auth_mod.limiter, "_limiter", FixedWindowRateLimiter(MemoryStorage())
+        )
+
+    def test_verifying_tokens_and_probes_are_not_rationed(self, client, counting):
+        headers = {"Authorization": f"Bearer {_admin_token()}"}
+        for method, path in (("post", "/api/v1/auth/verify"), ("get", "/health")):
+            codes = {
+                getattr(client, method)(path, headers=headers).status_code
+                for _ in range(80)
+            }
+            assert codes == {200}
+
+    def test_password_guessing_from_a_session_is_slow(self, client, counting):
+        headers = {"Authorization": f"Bearer {_admin_token()}"}
+        body = {"current_password": "x", "new_password": VALID_PASSWORD}
+        codes = [
+            client.put(
+                "/api/v1/auth/change-password", json=body, headers=headers
+            ).status_code
+            for _ in range(7)
+        ]
+        assert codes[-1] == 429
+
+    def test_a_forged_token_does_not_earn_its_own_allowance(self):
+        for token in ("x", "a.b.c"):
+            with app.test_request_context(headers={"Authorization": f"Bearer {token}"}):
+                assert not auth_mod._caller_key().startswith("user:")
 
     def test_guessing_one_account_does_not_lock_out_another(self):
         keys = set()
