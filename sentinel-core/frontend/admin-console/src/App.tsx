@@ -29,6 +29,12 @@ const Copilot = lazy(() =>
 const Approvals = lazy(() =>
   import("./pages/Approvals").then((m) => ({ default: m.Approvals })),
 );
+const Chains = lazy(() =>
+  import("./pages/Chains").then((m) => ({ default: m.Chains })),
+);
+const ChainDetail = lazy(() =>
+  import("./pages/ChainDetail").then((m) => ({ default: m.ChainDetail })),
+);
 const Hardening = lazy(() =>
   import("./pages/Hardening").then((m) => ({ default: m.Hardening })),
 );
@@ -113,6 +119,8 @@ function App() {
           <Route path="/threats" element={<Threats />} />
           <Route path="/threats/:id" element={<ThreatDetail />} />
           <Route path="/alerts" element={<Alerts />} />
+          <Route path="/chains" element={<Chains />} />
+          <Route path="/chains/:id" element={<ChainDetail />} />
           <Route path="/copilot" element={<Copilot />} />
           <Route path="/approvals" element={<Approvals />} />
           <Route path="/policies" element={<Policies />} />

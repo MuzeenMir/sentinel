@@ -22,6 +22,7 @@ import {
   Sparkles,
   FileCheck,
   BadgeCheck,
+  Waypoints,
 } from "lucide-react";
 import { useAuthStore } from "../store/authStore";
 
@@ -29,6 +30,7 @@ const navigation = [
   { name: "Dashboard", to: "/", icon: LayoutDashboard },
   { name: "Threats", to: "/threats", icon: Shield },
   { name: "Alerts", to: "/alerts", icon: Bell },
+  { name: "Attack Chains", to: "/chains", icon: Waypoints },
   { name: "Copilot", to: "/copilot", icon: Sparkles },
   { name: "Approvals", to: "/approvals", icon: BadgeCheck },
   { name: "Policies", to: "/policies", icon: FileText },

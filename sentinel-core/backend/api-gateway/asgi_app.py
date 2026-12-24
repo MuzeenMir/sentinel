@@ -15,6 +15,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
+import chain_store
 import gateway_core as core
 
 
@@ -955,6 +956,51 @@ async def copilot_proxy(path: str, request: Request) -> Response:
 @asgi.get("/api/v1/copilot/{path:path}")
 async def copilot_proxy_get(path: str, request: Request) -> Response:
     return await _copilot_proxy_get(request, path)
+
+
+# Chains show other users' command lines. Masking secrets in them is best effort,
+# so they are for responders, not every account.
+_CHAIN_ROLES = {"admin", "operator", "security_analyst"}
+
+
+def _require_chain_reader(request: Request) -> dict[str, object] | JSONResponse:
+    current_user = require_current_user(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    if current_user.get("role") not in _CHAIN_ROLES:
+        return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
+    return current_user
+
+
+# Own limit: an open console polls these, which would exhaust the shared default.
+@asgi.get("/api/v1/chains")
+@limiter.limit("120/minute")
+def get_chains(request: Request) -> JSONResponse:
+    """List attack chains, most recently active first."""
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    try:
+        chains = chain_store.list_chains(limit=_query_int(request, "limit", 50))
+    except chain_store.ChainStoreError:
+        return JSONResponse({"error": "Chain store unavailable"}, status_code=503)
+    return JSONResponse({"chains": chains}, status_code=200)
+
+
+@asgi.get("/api/v1/chains/{chain_id}")
+@limiter.limit("120/minute")
+def get_chain(chain_id: str, request: Request) -> JSONResponse:
+    """One chain with its process graph and the alerts raised along it."""
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    try:
+        chain = chain_store.get_chain(chain_id)
+    except chain_store.ChainStoreError:
+        return JSONResponse({"error": "Chain store unavailable"}, status_code=503)
+    if chain is None:
+        return JSONResponse({"error": "Chain not found"}, status_code=404)
+    return JSONResponse(chain, status_code=200)
 
 
 @asgi.get("/api/v1/audit/events")

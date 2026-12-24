@@ -150,7 +150,7 @@ services:
       - HARDENING_SERVICE_URL=http://hardening-service:5011
       - HIDS_AGENT_URL=http://hids-agent:5010
       - REDIS_URL=redis://redis:6379
-      # Audit log reads, as the runtime app role (RLS applies).
+      # Audit log and attack chain reads, as the runtime app role (RLS applies).
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
       - INTERNAL_SERVICE_TOKEN=${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
@@ -392,6 +392,8 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - AUDIT_LOG_PATH=/host/audit/audit.log
+      - NODE_STREAM_MAXLEN=${NODE_STREAM_MAXLEN:-100000}
+      - NODE_STREAM_HARD_MAXLEN=${NODE_STREAM_HARD_MAXLEN:-300000}
     volumes:
       # Host auditd directory (override AUDIT_LOG_DIR for dev boxes without
       # auditd). Mounted read-only — the collector must never write it.
@@ -428,6 +430,39 @@ services:
       - sentinel-network
     healthcheck:
       disable: true
+    restart: unless-stopped
+
+  # Node spine, side branch: correlate the same host events into attack chains
+  # (node_chains rows). Independent of node-consumer by design, so a fault here
+  # cannot delay alerting. Advisory-only: it writes evidence, never enforcement.
+  chain-worker:
+    build:
+      context: ./backend
+      dockerfile: ai-engine/Dockerfile
+    container_name: sentinel-chain-worker
+    command: ["python", "chain_worker.py"]
+    environment:
+      - REDIS_URL=redis://redis:6379
+      # node_chains writes are owner-only (20261224_001), like node_alerts.
+      - DATABASE_URL=postgresql://sentinel:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
+      - CHAIN_WINDOW_SECONDS=${CHAIN_WINDOW_SECONDS:-1800}
+      - CHAIN_MIN_SCORE=${CHAIN_MIN_SCORE:-0.6}
+      - CHAIN_MIN_TACTICS=${CHAIN_MIN_TACTICS:-3}
+      - CHAIN_MAX_PROCESSES=${CHAIN_MAX_PROCESSES:-50000}
+    depends_on:
+      redis:
+        condition: service_started
+      db-migrate:
+        condition: service_completed_successfully
+    networks:
+      - sentinel-network
+    # No HTTP surface: probe heartbeat freshness, as for triage-worker.
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/chain-heartbeat 2>/dev/null || echo 0) )) -lt 60"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
 
   # LLM Gateway — grounded analyst copilot (advisory-only)

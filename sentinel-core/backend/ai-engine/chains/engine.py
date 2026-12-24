@@ -1,0 +1,352 @@
+"""Group signals into attack chains and decide when one is worth opening.
+
+A chain opens for one of two reasons:
+
+* ``alert``    a single command already crossed the detector threshold. The
+               chain supplies the story around it.
+* ``emergent`` no single command did, but weak signals from one causal group
+               add up: enough combined weight, spread over enough tactics,
+               close enough in time.
+
+The tactic requirement is what separates an intrusion from an administrator.
+Someone debugging a host runs many discovery commands; they rarely also read a
+private key, build an archive and upload it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Iterable, Optional
+
+from chains.cuts import compute_cuts
+from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
+from chains.signals import (
+    PACKAGE_MANAGERS,
+    ROUTINE_FOR_PACKAGES,
+    TACTIC_LABELS,
+    Signal,
+    tag_event,
+)
+
+_CHAIN_NAMESPACE = uuid.UUID("5a5b0f1e-4c1d-5e0b-9f0a-7d1c2e3f4a5b")
+_CONTEXT_CHILDREN = 25  # plain children shown under an alert-level process
+_MAX_NODES = 300
+
+
+@dataclass
+class Chain:
+    chain_id: str
+    anchor_event_id: str
+    host: str
+    origin: str
+    score: float
+    severity: str
+    title: str
+    tactics: list[str]
+    techniques: list[str]
+    first_seen: float
+    last_seen: float
+    detected_at: float
+    first_alert_at: Optional[float]
+    steps: list[Step] = field(repr=False)
+    graph: dict = field(repr=False)
+
+    @property
+    def event_ids(self) -> list[str]:
+        return list(dict.fromkeys(s.event_id for s in self.steps))
+
+
+def combined_weight(signals: Iterable[Signal]) -> tuple[float, int]:
+    """(noisy-or over distinct techniques, number of distinct tactics).
+
+    Repeating a technique adds nothing: ``ps`` run forty times is still one
+    weak observation.
+    """
+    best: dict[str, float] = {}
+    tactics = set()
+    for signal in signals:
+        best[signal.technique] = max(best.get(signal.technique, 0.0), signal.weight)
+        tactics.add(signal.tactic)
+    miss = 1.0
+    for weight in best.values():
+        miss *= 1.0 - weight
+    return 1.0 - miss, len(tactics)
+
+
+def severity_of(score: float) -> str:
+    # Same bands as node_scoring.score_event.
+    return "critical" if score >= 0.9 else "high" if score >= 0.7 else "medium"
+
+
+def iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+class ChainEngine:
+    def __init__(
+        self,
+        window: float = 1800.0,
+        min_score: float = 0.6,
+        min_tactics: int = 3,
+        max_processes: int = 50_000,
+    ):
+        self.window = window
+        self.min_score = min_score
+        self.min_tactics = min_tactics
+        self.graph = ProcessGraph(max_processes=max_processes)
+
+    def ingest(self, event_id: str, event: dict) -> list[Signal]:
+        # A failed exec left the process unchanged. Shells probing PATH produce
+        # several per command.
+        if event.get("event_type", "execve") != "execve" or not event.get(
+            "success", True
+        ):
+            return []
+        proc = self.graph.add(event_id, event)
+        signals = tag_event(event)
+        if signals and self._run_by_package_manager(proc):
+            signals = [
+                s
+                for s in signals
+                if s.is_alert or s.technique not in ROUTINE_FOR_PACKAGES
+            ]
+        self.graph.mark(proc, signals)
+        return signals
+
+    def _run_by_package_manager(self, proc: Process) -> bool:
+        return any(
+            # Any user can run dpkg on a private directory with a hook. Only as
+            # root does it install packages.
+            image.exe in PACKAGE_MANAGERS and image.uid == 0
+            for ancestor in self.graph.ancestry(proc)
+            for image in ancestor.images
+        )
+
+    # --- evaluation --------------------------------------------------------
+
+    def chains(self) -> list[Chain]:
+        """Every chain currently open, oldest first."""
+        out = []
+        for steps, artifacts in self._causal_groups():
+            for segment in self._segments(steps):
+                chain = self._evaluate(segment, artifacts)
+                if chain is not None:
+                    out.append(chain)
+        return sorted(out, key=lambda c: (c.first_seen, c.chain_id))
+
+    def _causal_groups(self) -> list[tuple[list[Step], list[ArtifactEdge]]]:
+        """Partition signals by process tree, joining trees that share a
+        written-then-executed file."""
+        leader: dict[str, str] = {}
+
+        def find(key: str) -> str:
+            leader.setdefault(key, key)
+            while leader[key] != key:
+                leader[key] = leader[leader[key]]
+                key = leader[key]
+            return key
+
+        edges = []
+        for edge in self.graph.artifacts:
+            a = find(self.graph.root(edge.writer).key)
+            b = find(self.graph.root(edge.runner).key)
+            leader[b] = a
+            edges.append((a, edge))
+
+        steps: dict[str, list[Step]] = defaultdict(list)
+        for proc in self.graph.suspects.values():
+            group = find(self.graph.root(proc).key)
+            steps[group] += [
+                Step(image.ts, image.event_id, proc, signal, image)
+                for signal, image in proc.signals
+            ]
+        artifacts: dict[str, list[ArtifactEdge]] = defaultdict(list)
+        for key, edge in edges:
+            artifacts[find(key)].append(edge)
+        return [
+            (sorted(found, key=lambda s: (s.ts, s.event_id)), artifacts[group])
+            for group, found in steps.items()
+        ]
+
+    def _segments(self, steps: list[Step]) -> Iterable[list[Step]]:
+        """Split where nothing suspicious happened for a whole window."""
+        current: list[Step] = []
+        for step in steps:
+            if current and step.ts - current[-1].ts > self.window:
+                yield current
+                current = []
+            current.append(step)
+        if current:
+            yield current
+
+    def _evaluate(
+        self, steps: list[Step], artifacts: list[ArtifactEdge]
+    ) -> Optional[Chain]:
+        detected_at, origin, peak = None, "", 0.0
+        # Distinct signals inside the window, with counts. There are only a few
+        # dozen kinds, so a flood of one command stays cheap to evaluate.
+        in_window: Counter[Signal] = Counter()
+        start = 0
+        for step in steps:
+            in_window[step.signal] += 1
+            while step.ts - steps[start].ts > self.window:
+                in_window[steps[start].signal] -= 1
+                if not in_window[steps[start].signal]:
+                    del in_window[steps[start].signal]
+                start += 1
+            weight, tactics = combined_weight(in_window)
+            peak = max(peak, weight)
+            if detected_at is None:
+                if step.signal.is_alert:
+                    detected_at, origin = step.ts, "alert"
+                elif weight >= self.min_score and tactics >= self.min_tactics:
+                    detected_at, origin = step.ts, "emergent"
+        if detected_at is None:
+            return None
+
+        tactics_seen = list(dict.fromkeys(s.signal.tactic for s in steps))
+        first = steps[0]
+        members, edges = self._members(steps, artifacts)
+        return Chain(
+            chain_id=str(
+                uuid.uuid5(_CHAIN_NAMESPACE, f"{first.proc.host}|{first.event_id}")
+            ),
+            anchor_event_id=first.event_id,
+            host=first.proc.host,
+            origin=origin,
+            score=round(peak, 4),
+            severity=severity_of(peak),
+            title=_title(steps, tactics_seen),
+            tactics=tactics_seen,
+            techniques=list(dict.fromkeys(s.signal.technique for s in steps)),
+            first_seen=first.ts,
+            last_seen=steps[-1].ts,
+            detected_at=detected_at,
+            first_alert_at=next((s.ts for s in steps if s.signal.is_alert), None),
+            steps=steps,
+            graph=self._snapshot(steps, members, edges, detected_at),
+        )
+
+    # --- snapshot ----------------------------------------------------------
+
+    def _members(
+        self, steps: list[Step], artifacts: list[ArtifactEdge]
+    ) -> tuple[dict[str, Process], list[ArtifactEdge]]:
+        """The processes worth showing: every suspect, how it got there, and
+        what an alert-level process went on to start."""
+        members: dict[str, Process] = {}
+
+        def include(proc: Process) -> None:
+            for node in self.graph.ancestry(proc):
+                if node.key in members:
+                    break
+                members[node.key] = node
+
+        for step in steps:
+            include(step.proc)
+        roots = {self.graph.root(s.proc).key for s in steps}
+        edges = []
+        for edge in artifacts:
+            joins_trees = (
+                self.graph.root(edge.writer).key != self.graph.root(edge.runner).key
+            )
+            touches = edge.writer.key in members or edge.runner.key in members
+            reaches = self.graph.root(edge.runner).key in roots
+            if touches or (joins_trees and reaches):
+                include(edge.writer)
+                include(edge.runner)
+                edges.append(edge)
+        for step in steps:
+            if step.signal.is_alert:
+                for child in list(step.proc.children.values())[:_CONTEXT_CHILDREN]:
+                    members.setdefault(child.key, child)
+        return members, edges
+
+    def _snapshot(
+        self,
+        steps: list[Step],
+        members: dict[str, Process],
+        edges: list[ArtifactEdge],
+        detected_at: float,
+    ) -> dict:
+        ordered = sorted(members.values(), key=lambda p: (p.start, p.key))
+        if len(ordered) > _MAX_NODES:
+            # Keep suspects; drop context first. A child whose parent was
+            # dropped renders as a root, so say that the view is partial.
+            wanted = {s.proc.key for s in steps}
+            ordered = sorted(
+                sorted(ordered, key=lambda p: p.key not in wanted)[:_MAX_NODES],
+                key=lambda p: (p.start, p.key),
+            )
+        ids = {p.key: f"p{i}" for i, p in enumerate(ordered)}
+        signals_by_proc: dict[str, list[dict]] = defaultdict(list)
+        for step in steps:
+            signals_by_proc[step.proc.key].append(
+                {
+                    "ts": iso(step.ts),
+                    "event_id": step.event_id,
+                    "technique": step.signal.technique,
+                    "name": step.signal.name,
+                    "tactic": step.signal.tactic,
+                    "weight": step.signal.weight,
+                    "alert": step.signal.is_alert,
+                    "reason": step.signal.reason,
+                }
+            )
+        nodes = []
+        for proc in ordered:
+            parent = proc.parent if proc.parent and proc.parent.key in ids else None
+            nodes.append(
+                {
+                    "id": ids[proc.key],
+                    "pid": proc.pid,
+                    "uid": proc.uid,
+                    "name": proc.name,
+                    "ghost": proc.ghost,
+                    "start": iso(proc.start),
+                    "parent": ids[parent.key] if parent else None,
+                    "inferred": bool(parent and proc.inferred_parent),
+                    "commands": [
+                        {
+                            "ts": iso(i.ts),
+                            "exe": i.exe,
+                            "argv": i.argv,
+                        }
+                        for i in proc.images
+                    ],
+                    "signals": signals_by_proc.get(proc.key, []),
+                }
+            )
+        cuts, best = compute_cuts(ordered, steps, edges, detected_at)
+        return {
+            "nodes": nodes,
+            "artifacts": [
+                {
+                    "from": ids[e.writer.key],
+                    "to": ids[e.runner.key],
+                    "path": e.path,
+                    "written": iso(e.written),
+                    "run": iso(e.run),
+                }
+                for e in edges
+                if e.writer.key in ids and e.runner.key in ids
+            ],
+            "cuts": {
+                ids[key]: {**cut, "blocks": sorted(ids[k] for k in cut["blocks"])}
+                for key, cut in cuts.items()
+            },
+            "best_cut": ids[best] if best else None,
+            "truncated": len(members) > len(ordered),
+        }
+
+
+def _title(steps: list[Step], tactics: list[str]) -> str:
+    labels = [TACTIC_LABELS.get(t, t) for t in tactics]
+    if len(labels) == 1:
+        return f"{steps[0].signal.name} by {steps[0].proc.name}"
+    if len(labels) > 4:
+        labels = labels[:3] + [f"{len(labels) - 3} more"]
+    return " → ".join(labels)

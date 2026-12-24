@@ -48,6 +48,7 @@ NODE_DEFAULT = {
     "enforcement-reaper",
     "node-collector",
     "node-consumer",
+    "chain-worker",
     "llm-gateway",
 }
 
@@ -92,7 +93,7 @@ def test_every_long_running_service_returns_after_a_reboot():
 
 
 def test_gateway_can_read_what_it_serves():
-    """Audit log endpoints query Postgres from the gateway itself. They
-    must do so as sentinel_app, so row-level security applies."""
+    """Audit log and chain endpoints query Postgres from the gateway itself.
+    They must do so as sentinel_app, so row-level security applies."""
     env = dict(e.split("=", 1) for e in _services()["api-gateway"]["environment"])
     assert env["DATABASE_URL"].startswith("postgresql://sentinel_app:")

@@ -7,7 +7,8 @@ Server and endpoint security platform: telemetry collection, AI-assisted detecti
 ## What ships today (v1)
 
 - **Backend microservices** (Flask, Python): auth, API gateway, alert, AI engine, XAI, data collector, policy orchestrator, compliance engine, DRL engine (demoted to research), hardening service.
-- **Admin console** (React 18 + TypeScript + Vite): dashboard, policy and alert views.
+- **Admin console** (React 18 + TypeScript + Vite): dashboard, policy, alert and attack chain views.
+- **Attack chains** (node path): links host commands by what started them, so a multi-step intrusion can surface even when no single command alerts. Advisory only. See `sentinel-core/docs/attack-chains.md`.
 - **Stream processing**: Apache Flink jobs over Kafka.
 - **ML detection**: XGBoost, LSTM, Isolation Forest, Autoencoder ensemble. Accuracy numbers are research-grade, not production benchmarks.
 - **Explainability**: SHAP integration via XAI service.
