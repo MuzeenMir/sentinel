@@ -167,6 +167,7 @@ def _writes(args: str) -> bool:
 
 
 _LONGEST_MODE = 64
+_MODE_CHARACTERS = r"[-+=,ugoarwxXst0-7]*"
 _CLAUSE_RE = re.compile(r"([ugoa]*)((?:[-+=](?:[rwxXst]*|[ugo]|[0-7]+))+)")
 _OPERATION_RE = re.compile(r"([-+=])([rwxXst]*|[ugo]|[0-7]+)(?=[-+=]|$)")
 # Where a setgid file is a program that runs with its group's rights, rather
@@ -192,18 +193,19 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
             uid = True  # copies a mode we cannot see
         candidates = [word]
         if word.startswith("--"):
-            candidates = [word.partition("=")[2]]
-        elif comm == "install":
-            # "-Dm4755": what follows an "m" in a bundle of options.
-            head = word[:_LONGEST_MODE]
-            candidates += [word[k + 1 :] for k, c in enumerate(head) if c == "m"]
+            # A long option's value, unless the word is itself a mode ("--x,u+s").
+            if not re.fullmatch(_MODE_CHARACTERS, word):
+                candidates = [word.partition("=")[2]]
+        elif comm == "install" and word.startswith("-"):
+            # "-Dm4755": the first "m" in a bundle takes all that follows it.
+            candidates.append(word.partition("m")[2])
         for candidate in candidates:
             if not candidate or "/" in candidate:
                 continue
             if len(candidate) > _LONGEST_MODE:
                 # No real mode is this long, but chmod accepts a padded one. Made
                 # only of what modes are made of, it is no file name either.
-                uid = uid or bool(re.fullmatch(r"[-+=,ugoarwxXst0-7]*", candidate))
+                uid = uid or bool(re.fullmatch(_MODE_CHARACTERS, candidate))
                 continue
             sets_uid, sets_gid = _special_bits(candidate)
             uid, gid = uid or sets_uid, gid or sets_gid

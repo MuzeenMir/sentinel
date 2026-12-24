@@ -361,6 +361,9 @@ def test_file_names_are_not_mistaken_for_modes():
         ("install", "--mod=" + "0" * 70 + "4755", "a", "/srv/tool"),
         ("install", "--mod=u+" + "s" * 90, "a", "/srv/tool"),
         ("install", "-Tm" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "-" + "v" * 70 + "m4755", "a", "/srv/tool"),
+        ("install", "-m", "--x,u+s", "a", "/srv/tool"),
+        ("chmod", "--", "--x,u+s", "/srv/tool"),
         ("install", "-Zm" + "0" * 70 + "4755", "a", "/srv/tool"),
     ],
 )
@@ -401,3 +404,9 @@ def test_hostile_words_are_cheap_to_check(unit):
     for comm in ("chmod", "install"):
         _alerts(comm, (unit * 130_000)[:130_000], *[unit * 20] * 500)
     assert time.monotonic() - started < 2
+
+
+def test_values_of_other_long_options_are_not_modes():
+    assert not _alerts(
+        "install", "--owner=syslog", "--suffix=.s", "-m", "644", "a", "/etc/app/b"
+    )
