@@ -344,6 +344,7 @@ services:
       - COPILOT_PROPOSAL_SIGNING_KEY=${COPILOT_PROPOSAL_SIGNING_KEY:-}
       # Compose bridge peers need the HTTP listener on the container interface.
       - SENTINEL_BIND_HOST=0.0.0.0
+    group_add: ["10550"]
     volumes:
       - responder_socket:/run/sentinel
     depends_on:
@@ -373,6 +374,7 @@ services:
       - ENFORCEMENT_REAPER_INTERVAL_SECONDS=${ENFORCEMENT_REAPER_INTERVAL_SECONDS:-30}
       - ENFORCEMENT_REAPER_BATCH_SIZE=${ENFORCEMENT_REAPER_BATCH_SIZE:-100}
       - NODE_RESPONDER_KEY=${NODE_RESPONDER_KEY:?set NODE_RESPONDER_KEY}
+    group_add: ["10550"]
     volumes:
       - responder_socket:/run/sentinel
     depends_on:
@@ -402,6 +404,8 @@ services:
     container_name: sentinel-node-responder
     environment:
       - NODE_RESPONDER_KEY=${NODE_RESPONDER_KEY:?set NODE_RESPONDER_KEY}
+    # The group owns the socket; see group_add on the services that may use it.
+    user: "0:10550"
     # The host's processes and the host's firewall, rather than its own.
     pid: host
     network_mode: host

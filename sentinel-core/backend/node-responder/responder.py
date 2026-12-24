@@ -75,9 +75,9 @@ class Responder:
             return {"ok": False, "error": str(exc)}
         except TypeError as exc:
             return {"ok": False, "error": f"bad arguments: {exc}"}
-        except Exception as exc:  # noqa: BLE001 - one failure must not end the service
+        except Exception:  # noqa: BLE001 - one failure must not end the service
             logger.exception("%s failed", operation)
-            return {"ok": False, "error": f"{operation} failed: {exc}"}
+            return {"ok": False, "error": f"{operation} failed; see the log here"}
         logger.info("%s %s", operation, json.dumps(arguments)[:300])
         return {"ok": True, "result": result}
 
@@ -120,10 +120,9 @@ def main() -> None:
         os.unlink(path)
     responder = Responder()
     responder.status()  # fail now if the firewall is unusable, not at an incident
+    # For root and the group compose gives the two services that may ask.
+    os.umask(0o117)
     with make_server(path, key, responder) as server:
-        # Clients run as another uid. The directory is a private volume and
-        # every request is signed.
-        os.chmod(path, 0o666)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         logger.info("listening on %s", path)
         server.serve_forever()

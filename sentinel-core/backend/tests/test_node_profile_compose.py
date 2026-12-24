@@ -107,6 +107,8 @@ def test_host_control_is_confined_to_the_responder():
         if any("responder_socket" in str(v) for v in s.get("volumes") or [])
         or any("NODE_RESPONDER_KEY" in str(e) for e in s.get("environment") or [])
     }
+    allowed = {n for n, s in services.items() if "10550" in (s.get("group_add") or [])}
+    assert allowed == {"policy-orchestrator", "enforcement-reaper"}
     assert holders == {"node-responder", "policy-orchestrator", "enforcement-reaper"}
 
 

@@ -28,7 +28,13 @@ class ContainmentError(Exception):
 
     def __init__(self, message: str, status: int):
         super().__init__(message)
+        self.message = message  # written for the person asking
         self.status = status
+
+
+def _line(value: Any) -> str:
+    """One log line, whatever the value contains."""
+    return str(value).replace("\r", " ").replace("\n", " ")[:500]
 
 
 def clamp_ttl(value: Any, default: int) -> int:
@@ -71,7 +77,7 @@ class Containment:
 
         result = vendor.apply_rules(rules)
         if not result.get("success"):
-            logger.error("containment failed on %s: %s", vendor_name, result)
+            logger.error("containment failed: %s", _line(result))
             raise ContainmentError(
                 str(result.get("message") or "the enforcement adapter failed"), 502
             )
@@ -92,11 +98,11 @@ class Containment:
                 tenant_id=tenant_id,
             )
         except Exception as exc:
-            logger.exception("no undo record for %s; taking it back", reference[:80])
+            logger.exception("no undo record for %s; taking it back", _line(reference))
             try:
                 vendor.remove_rules(rules)
             except Exception:
-                logger.exception("taking back %s FAILED; act by hand", reference[:80])
+                logger.exception("taking back %s FAILED; act by hand", _line(reference))
             raise ContainmentError("Failed to record enforcement", 500) from exc
 
         self.audit(

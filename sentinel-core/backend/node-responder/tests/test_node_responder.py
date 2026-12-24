@@ -44,7 +44,7 @@ def spawn():
             try:
                 os.killpg(proc.pid, number)
             except ProcessLookupError:
-                pass
+                break  # already gone, which is what we want
         proc.wait()
 
 

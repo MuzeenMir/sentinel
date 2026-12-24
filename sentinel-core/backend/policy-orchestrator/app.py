@@ -732,7 +732,7 @@ def enforce_proposal():
         ), 201
 
     except ContainmentError as exc:
-        return jsonify({"error": str(exc), "enforced": False}), exc.status
+        return jsonify({"error": exc.message, "enforced": False}), exc.status
     except Exception as exc:
         logger.error("Enforce proposal error: %s", exc)
         return jsonify({"error": "Failed to enforce proposal"}), 500
@@ -816,7 +816,7 @@ def freeze_chain_process():
             },
         )
     except ContainmentError as exc:
-        return jsonify({"error": str(exc)}), exc.status
+        return jsonify({"error": exc.message}), exc.status
     except Exception as exc:
         logger.error("Freeze error: %s", exc)
         return jsonify({"error": "Failed to freeze the process"}), 500
@@ -834,7 +834,7 @@ def release_containment(action_id):
             action_id, approver=approver, tenant_id=get_tenant_id()
         )
     except ContainmentError as exc:
-        return jsonify({"error": str(exc)}), exc.status
+        return jsonify({"error": exc.message}), exc.status
     except Exception as exc:
         logger.error("Release error: %s", exc)
         return jsonify({"error": "Failed to release"}), 500
