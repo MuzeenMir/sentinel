@@ -879,15 +879,6 @@ class TestStatisticsEndpoint:
 
         def get_router(*args, **kwargs):
             url = args[0] if args else ""
-            if "/alerts/statistics" in url:
-                return _mock_response(
-                    200,
-                    {
-                        "total_alerts": 42,
-                        "by_severity": {"high": 10},
-                        "by_status": {"open": 30},
-                    },
-                )
             if "/threats" in url:
                 return _mock_response(200, {"total": 99})
             if "/statistics" in url:
@@ -901,6 +892,7 @@ class TestStatisticsEndpoint:
             return _mock_response(200, {})
 
         mock_get.side_effect = get_router
+        monkeypatch.setattr(gw.core.alert_store, "totals", lambda: {"alerts_total": 42})
         resp = client.get("/api/v1/stats", headers=AUTH_HEADER)
         assert resp.status_code == 200
         data = resp.get_json()
@@ -950,8 +942,8 @@ class TestStatisticsEndpoint:
         resp = client.get("/api/v1/stats", headers=AUTH_HEADER)
         assert resp.status_code == 200
         data = resp.get_json()
-        assert data["threats_detected"] == 0
-        assert data["alerts_total"] == 0
+        assert data["threats_detected"] is None
+        assert data["alerts_total"] is None
 
 
 # ===================================================================
@@ -1461,15 +1453,6 @@ class TestFetchDownstreamStats:
 
         def router(*args, **kwargs):
             url = args[0] if args else ""
-            if "/alerts/statistics" in url:
-                return _mock_response(
-                    200,
-                    {
-                        "total_alerts": 10,
-                        "by_severity": {"high": 5},
-                        "by_status": {"open": 8},
-                    },
-                )
             if "/threats" in url:
                 return _mock_response(200, {"total": 77})
             if "/statistics" in url:
@@ -1479,6 +1462,7 @@ class TestFetchDownstreamStats:
             return _mock_response(200, {})
 
         mock_get.side_effect = router
+        monkeypatch.setattr(gw.core.alert_store, "totals", lambda: {"alerts_total": 10})
         with gw.app.app_context():
             result = gw._fetch_downstream_stats()
         assert result["alerts_total"] == 10
@@ -1512,9 +1496,9 @@ class TestFetchDownstreamStats:
         _patch_redis.get.return_value = None
         with gw.app.app_context():
             result = gw._fetch_downstream_stats()
-        assert result["threats_detected"] == 0
-        assert result["alerts_total"] == 0
-        assert result["policies_total"] == 0
+        assert result["threats_detected"] is None
+        assert result["alerts_total"] is None
+        assert result["policies_total"] is None
 
     @patch("requests.get")
     def test_partial_downstream_failure(
@@ -1524,18 +1508,14 @@ class TestFetchDownstreamStats:
         _patch_redis.get.return_value = None
 
         def router(*args, **kwargs):
-            url = args[0] if args else ""
-            if "/alerts/statistics" in url:
-                return _mock_response(
-                    200, {"total_alerts": 5, "by_severity": {}, "by_status": {}}
-                )
             raise _requests_lib.exceptions.ConnectionError("service down")
 
         mock_get.side_effect = router
+        monkeypatch.setattr(gw.core.alert_store, "totals", lambda: {"alerts_total": 5})
         with gw.app.app_context():
             result = gw._fetch_downstream_stats()
         assert result["alerts_total"] == 5
-        assert result["threats_detected"] == 0
+        assert result["threats_detected"] is None
 
 
 # ===================================================================

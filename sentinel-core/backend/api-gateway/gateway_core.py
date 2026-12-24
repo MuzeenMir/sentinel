@@ -17,10 +17,14 @@ import requests
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from audit_logger import (  # noqa: E402
     AuditCategory as AuditCategory,
+    AuditLogError as AuditLogError,
+    audit_log as audit_log,
     get_audit_stats as get_audit_stats,
     query_audit_log as query_audit_log,
     verify_integrity as verify_integrity,
 )
+import alert_store  # noqa: E402
+from chain_store import ChainStoreError  # noqa: E402
 
 
 CONFIG = {
@@ -122,29 +126,21 @@ def _fetch_downstream_stats() -> dict[str, Any]:
     if cached:
         return json.loads(cached)
 
+    # None means unknown. Zero would claim that somebody looked.
     result: dict[str, Any] = {
-        "threats_detected": 0,
-        "alerts_total": 0,
-        "alerts_by_severity": {},
-        "alerts_by_status": {},
-        "policies_total": 0,
-        "policies_by_action": {},
+        "threats_detected": None,
+        "alerts_total": None,
+        "alerts_by_severity": None,
+        "alerts_by_status": None,
+        "policies_total": None,
+        "policies_by_action": None,
     }
     headers = _internal_service_headers()
 
     try:
-        response = requests.get(
-            f"{CONFIG['ALERT_SERVICE_URL']}/api/v1/alerts/statistics",
-            headers=headers,
-            timeout=3,
-        )
-        if response.status_code == 200:
-            data = response.json()
-            result["alerts_total"] = data.get("total_alerts", 0)
-            result["alerts_by_severity"] = data.get("by_severity", {})
-            result["alerts_by_status"] = data.get("by_status", {})
-    except requests.exceptions.RequestException:
-        logger.debug("Alert service stats unavailable")
+        result.update(alert_store.totals())
+    except ChainStoreError:
+        logger.warning("Alert totals unavailable")
 
     try:
         response = requests.get(

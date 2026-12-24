@@ -120,17 +120,6 @@ export const configApi = {
     api.put("/api/v1/config", data),
 };
 
-export const alertApi = {
-  getAlerts: (params?: { status?: string; severity?: string; page?: number }) =>
-    api.get("/api/v1/alerts", { params }),
-  getAlert: (id: string) => api.get(`/api/v1/alerts/${id}`),
-  acknowledge: (id: string) => api.post(`/api/v1/alerts/${id}/acknowledge`),
-  resolve: (id: string) => api.post(`/api/v1/alerts/${id}/resolve`),
-  ignore: (id: string) =>
-    api.put(`/api/v1/alerts/${id}`, { status: "ignored" }),
-  getStats: () => api.get("/api/v1/alerts/stats"),
-};
-
 export const hardeningApi = {
   getScan: () => api.get("/api/v1/hardening/scan"),
   triggerScan: () => api.post("/api/v1/hardening/scan"),

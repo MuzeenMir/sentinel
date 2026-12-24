@@ -26,19 +26,41 @@ import {
   Snowflake,
 } from "lucide-react";
 import { useAuthStore } from "../store/authStore";
+import {
+  useOptionalServices,
+  type OptionalService,
+} from "../services/nodeServices";
 
-const navigation = [
+interface NavItem {
+  name: string;
+  to: string;
+  icon: typeof Shield;
+  /** Set when the page is empty without a service a node may not have. */
+  service?: OptionalService;
+}
+
+const navigation: NavItem[] = [
   { name: "Dashboard", to: "/", icon: LayoutDashboard },
-  { name: "Threats", to: "/threats", icon: Shield },
+  { name: "Threats", to: "/threats", icon: Shield, service: "data-collector" },
   { name: "Alerts", to: "/alerts", icon: Bell },
   { name: "Attack Chains", to: "/chains", icon: Waypoints },
   { name: "Containment", to: "/containment", icon: Snowflake },
   { name: "Copilot", to: "/copilot", icon: Sparkles },
   { name: "Approvals", to: "/approvals", icon: BadgeCheck },
   { name: "Policies", to: "/policies", icon: FileText },
-  { name: "Compliance", to: "/compliance", icon: CheckCircle },
-  { name: "Hardening", to: "/hardening", icon: Lock },
-  { name: "HIDS", to: "/hids", icon: Eye },
+  {
+    name: "Compliance",
+    to: "/compliance",
+    icon: CheckCircle,
+    service: "compliance-engine",
+  },
+  {
+    name: "Hardening",
+    to: "/hardening",
+    icon: Lock,
+    service: "hardening-service",
+  },
+  { name: "HIDS", to: "/hids", icon: Eye, service: "hids-agent" },
   { name: "Users", to: "/users", icon: Users },
   { name: "Audit Log", to: "/audit", icon: ClipboardList },
   { name: "Ledger Verify", to: "/audit-verify", icon: FileCheck },
@@ -54,6 +76,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
   const location = useLocation();
+  const services = useOptionalServices();
+  // Optional entries wait for the answer, so that they never flash and vanish.
+  const visible = navigation.filter(
+    (n) =>
+      !n.service || (!services.isLoading && !services.isMissing(n.service)),
+  );
   const activeNav = navigation.find((n) =>
     n.to === "/"
       ? location.pathname === "/"
@@ -98,7 +126,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
 
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
-          {navigation.map((item) => (
+          {visible.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

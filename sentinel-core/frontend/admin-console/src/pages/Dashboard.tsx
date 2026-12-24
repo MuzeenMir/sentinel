@@ -72,7 +72,7 @@ export function Dashboard() {
           value={openChains}
           to="/chains"
         />
-        <Stat label="Alerts, last 24 hours" value={alerts} />
+        <Stat label="Alerts, last 24 hours" value={alerts} to="/alerts" />
         <Stat label="Contained now" value={contained} to="/containment" />
       </div>
 

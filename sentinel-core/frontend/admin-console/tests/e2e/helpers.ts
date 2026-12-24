@@ -88,80 +88,50 @@ export const mockThreatRoutes = async (page: Page) => {
 /* ------------------------------------------------------------------ */
 
 const ALERT_SEED = [
-  {
-    id: 'ALR-1',
-    type: 'Brute Force',
-    severity: 'critical',
-    status: 'new',
-    timestamp: '2026-03-10T08:00:00Z',
-    description: 'Repeated SSH login failures from 10.0.0.5',
-    source: 'auth-service',
-    tags: ['ssh', 'brute-force'],
-    details: {},
-  },
-  {
-    id: 'ALR-2',
-    type: 'Port Scan',
-    severity: 'medium',
-    status: 'new',
-    timestamp: '2026-03-10T09:30:00Z',
-    description: 'Sequential port scan detected from 10.0.0.8',
-    source: 'xdp-collector',
-    tags: ['recon'],
-    details: {},
-  },
-  {
-    id: 'ALR-3',
-    type: 'Malware Beacon',
-    severity: 'high',
-    status: 'acknowledged',
-    timestamp: '2026-03-09T14:00:00Z',
-    description: 'Outbound C2 beacon detected',
-    source: 'hids-agent',
-    tags: ['c2', 'malware'],
-    details: {},
-  },
-]
-
-const ALERT_STATS = { new: 2, acknowledged: 1, resolved: 0, ignored: 0 }
+  { id: 3, severity: 'critical', comm: 'nc', summary: "offensive tool 'nc'", status: 'new', chain: { chain_id: 'c-1', title: 'Discovery to exfiltration' } },
+  { id: 2, severity: 'medium', comm: 'curl', summary: 'download into a temporary directory', status: 'new', chain: null },
+  { id: 1, severity: 'high', comm: 'useradd', summary: 'account created', status: 'acknowledged', chain: null },
+].map((a) => ({
+  ...a,
+  created_at: '2026-03-10T08:00:00Z',
+  hostname: 'web-01',
+  triage_text: null,
+  changed_by: a.status === 'new' ? null : 'demo',
+  changed_at: a.status === 'new' ? null : '2026-03-10T09:00:00Z',
+}))
 
 export const mockAlertRoutes = async (page: Page) => {
-  // Match /api/v1/alerts, /api/v1/alerts?x=y, /api/v1/alerts/stats,
-  // /api/v1/alerts/ALR-1/acknowledge, etc. The `?` alternative is the fix
-  // for list requests carrying query params (e.g. ?severity=critical).
-  await page.route(/\/api\/v1\/alerts(?:$|[/?])/, async (route) => {
-    const url = route.request().url()
-    const method = route.request().method()
+  const alerts = ALERT_SEED.map((a) => ({ ...a }))
 
-    if (url.includes('/stats')) {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ALERT_STATS) })
+  await page.route(/\/api\/v1\/node\/alerts/, async (route) => {
+    const url = new URL(route.request().url())
+    const change = url.pathname.match(/alerts\/(\d+)\/(acknowledge|resolve)$/)
+    if (change) {
+      const alert = alerts.find((a) => a.id === Number(change[1]))!
+      alert.status = change[2] === 'resolve' ? 'resolved' : 'acknowledged'
+      alert.changed_by = 'demo'
+      return route.fulfill({ json: { id: alert.id, status: alert.status } })
     }
 
-    if (url.includes('/acknowledge') && method === 'POST') {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'acknowledged' }) })
-    }
-
-    if (url.includes('/resolve') && method === 'POST') {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'resolved' }) })
-    }
-
-    if (url.includes('/ignore') && method === 'POST') {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ignored' }) })
-    }
-
-    const urlObj = new URL(url)
-    let filtered = [...ALERT_SEED]
-    const severityParam = urlObj.searchParams.get('severity')
-    const statusParam = urlObj.searchParams.get('status')
-    if (severityParam) filtered = filtered.filter((a) => a.severity === severityParam)
-    if (statusParam) filtered = filtered.filter((a) => a.status === statusParam)
-
+    const severity = url.searchParams.get('severity')
+    const status = url.searchParams.get('status')
+    const matching = alerts.filter((a) => !severity || a.severity === severity)
+    const count = (s: string) => matching.filter((a) => a.status === s).length
+    const shown = matching.filter((a) => !status || a.status === status)
     return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ alerts: filtered, total: filtered.length }),
+      json: {
+        alerts: shown,
+        total: shown.length,
+        by_status: { new: count('new'), acknowledged: count('acknowledged'), resolved: count('resolved') },
+      },
     })
   })
+}
+
+export const mockServices = async (page: Page, state: 'running' | 'not_installed') => {
+  const names = ['data-collector', 'compliance-engine', 'hardening-service', 'hids-agent']
+  await page.route(/\/api\/v1\/node\/services$/, (route) =>
+    route.fulfill({ json: { services: Object.fromEntries(names.map((n) => [n, state])) } }))
 }
 
 /* ------------------------------------------------------------------ */
@@ -336,6 +306,7 @@ export const mockAllApiRoutes = async (page: Page) => {
   await mockDashboardRoutes(page)
   await mockThreatRoutes(page)
   await mockAlertRoutes(page)
+  await mockServices(page, 'running')
   await mockPolicyRoutes(page)
   await mockComplianceRoutes(page)
   await mockUserRoutes(page)

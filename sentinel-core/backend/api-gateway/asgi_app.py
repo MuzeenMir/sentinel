@@ -21,8 +21,10 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
+import alert_store
 import chain_store
 import gateway_core as core
+import optional_services
 
 
 asgi = FastAPI(title="SENTINEL API Gateway")
@@ -666,7 +668,7 @@ async def update_config(request: Request) -> JSONResponse:
 @asgi.get("/api/v1/stats")
 @asgi.get("/api/v1/statistics")
 def get_statistics(request: Request) -> JSONResponse:
-    """Aggregate real-time statistics from downstream services."""
+    """Aggregate statistics. A figure that could not be read is null, not zero."""
     current_user = require_current_user(request)
     if isinstance(current_user, JSONResponse):
         return current_user
@@ -675,12 +677,12 @@ def get_statistics(request: Request) -> JSONResponse:
         downstream = core._fetch_downstream_stats()
         stats = {
             "requests": core.get_request_stats(),
-            "threats_detected": downstream.get("threats_detected", 0),
-            "alerts_total": downstream.get("alerts_total", 0),
-            "alerts_by_severity": downstream.get("alerts_by_severity", {}),
-            "alerts_by_status": downstream.get("alerts_by_status", {}),
-            "policies_total": downstream.get("policies_total", 0),
-            "policies_by_action": downstream.get("policies_by_action", {}),
+            "threats_detected": downstream.get("threats_detected"),
+            "alerts_total": downstream.get("alerts_total"),
+            "alerts_by_severity": downstream.get("alerts_by_severity"),
+            "alerts_by_status": downstream.get("alerts_by_status"),
+            "policies_total": downstream.get("policies_total"),
+            "policies_by_action": downstream.get("policies_by_action"),
             "system_health": "healthy",
             "timestamp": time.time(),
         }
@@ -1116,6 +1118,82 @@ def node_overview(request: Request) -> JSONResponse:
     except chain_store.ChainStoreError:
         return JSONResponse({"error": "Node status unavailable"}, status_code=503)
     return JSONResponse(data, status_code=200)
+
+
+@asgi.get("/api/v1/node/services")
+def node_services(request: Request) -> JSONResponse:
+    """Which optional services exist here, so the console can leave out the rest."""
+    current_user = require_current_user(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    return JSONResponse(
+        {"services": optional_services.states(core.redis_client, core.CONFIG)},
+        status_code=200,
+    )
+
+
+# Alert summaries quote command lines, so the same roles apply as for chains.
+@asgi.get("/api/v1/node/alerts")
+@limiter.limit("120/minute")
+def get_node_alerts(request: Request) -> JSONResponse:
+    """Alerts raised on this node, newest first."""
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    severity = request.query_params.get("severity") or None
+    status = request.query_params.get("status") or None
+    if severity and severity not in alert_store.SEVERITIES:
+        return JSONResponse({"error": "Unknown severity"}, status_code=400)
+    if status and status not in alert_store.STATUSES:
+        return JSONResponse({"error": "Unknown status"}, status_code=400)
+    try:
+        page = alert_store.list_alerts(
+            severity=severity,
+            status=status,
+            limit=_query_int(request, "limit", 50),
+            offset=_query_int(request, "offset", 0),
+        )
+    except chain_store.ChainStoreError:
+        return JSONResponse({"error": "Alert store unavailable"}, status_code=503)
+    return JSONResponse(page, status_code=200)
+
+
+@asgi.post("/api/v1/node/alerts/{alert_id}/{verb}")
+def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONResponse:
+    """Record that someone has taken on or finished with an alert."""
+    status = {"acknowledge": "acknowledged", "resolve": "resolved"}.get(verb)
+    if status is None:
+        return JSONResponse({"error": "Endpoint not found"}, status_code=404)
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    if not 0 < alert_id < 2**63:
+        return JSONResponse({"error": "Alert not found"}, status_code=404)
+    actor = f"user:{current_user.get('id')}"
+    resolved = JSONResponse({"error": "Alert is already resolved"}, status_code=409)
+    try:
+        previous = alert_store.current_status(alert_id)
+        if previous is None:
+            return JSONResponse({"error": "Alert not found"}, status_code=404)
+        if previous == "resolved":
+            return resolved
+        # Audited first, so no change can exist without a record of it.
+        core.audit_log(
+            core.AuditCategory.ALERT,
+            f"node_alert_{status}",
+            actor=actor,
+            resource=f"node_alert:{alert_id}",
+            tenant_id=current_user.get("tenant_id"),
+            detail={"alert_id": alert_id, "from": previous, "to": status},
+        )
+        changed = alert_store.set_status(
+            alert_id, status, str(current_user.get("username") or actor)[:255]
+        )
+    except (chain_store.ChainStoreError, core.AuditLogError):
+        return JSONResponse({"error": "The change could not be saved"}, status_code=503)
+    if not changed:
+        return resolved
+    return JSONResponse({"id": alert_id, "status": status}, status_code=200)
 
 
 @asgi.get("/api/v1/chains/{chain_id}")

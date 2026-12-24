@@ -243,40 +243,6 @@ describe("API service", () => {
     });
   });
 
-  describe("alertApi", () => {
-    it("getAlerts sends GET to /api/v1/alerts with params", () => {
-      const getSpy = vi.spyOn(api.api, "get").mockResolvedValue({ data: {} });
-      api.alertApi.getAlerts({ status: "new", severity: "high", page: 2 });
-      expect(getSpy).toHaveBeenCalledWith("/api/v1/alerts", {
-        params: { status: "new", severity: "high", page: 2 },
-      });
-      getSpy.mockRestore();
-    });
-
-    it("acknowledge sends POST to /api/v1/alerts/:id/acknowledge", () => {
-      const postSpy = vi.spyOn(api.api, "post").mockResolvedValue({ data: {} });
-      api.alertApi.acknowledge("a-1");
-      expect(postSpy).toHaveBeenCalledWith("/api/v1/alerts/a-1/acknowledge");
-      postSpy.mockRestore();
-    });
-
-    it("resolve sends POST to /api/v1/alerts/:id/resolve", () => {
-      const postSpy = vi.spyOn(api.api, "post").mockResolvedValue({ data: {} });
-      api.alertApi.resolve("a-1");
-      expect(postSpy).toHaveBeenCalledWith("/api/v1/alerts/a-1/resolve");
-      postSpy.mockRestore();
-    });
-
-    it("ignore sends PUT to /api/v1/alerts/:id with status=ignored", () => {
-      const putSpy = vi.spyOn(api.api, "put").mockResolvedValue({ data: {} });
-      api.alertApi.ignore("a-1");
-      expect(putSpy).toHaveBeenCalledWith("/api/v1/alerts/a-1", {
-        status: "ignored",
-      });
-      putSpy.mockRestore();
-    });
-  });
-
   describe("complianceApi", () => {
     it("getFrameworks sends GET to /api/v1/frameworks", () => {
       const getSpy = vi.spyOn(api.api, "get").mockResolvedValue({ data: {} });
