@@ -131,6 +131,11 @@ OIDC_ISSUER = os.environ.get("OIDC_ISSUER")
 OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID")
 OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET")
 OIDC_REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI")
+# Only for a provider that is known to verify addresses but never says so. An
+# address it reports as unverified is refused regardless.
+OIDC_ALLOW_MISSING_EMAIL_VERIFIED = (
+    os.environ.get("OIDC_ALLOW_MISSING_EMAIL_VERIFIED", "false").lower() == "true"
+)
 OIDC_SCOPES = os.environ.get("OIDC_SCOPES", "openid email profile")
 
 _oidc_metadata: dict | None = None
@@ -218,7 +223,10 @@ def oidc_callback():
 
         # Accounts are matched by address, so an address the provider has not
         # confirmed would let anyone sign in as its owner.
-        if userinfo.get("email_verified") in (False, "false"):
+        verified = userinfo.get("email_verified")
+        if "email_verified" not in userinfo:
+            verified = OIDC_ALLOW_MISSING_EMAIL_VERIFIED
+        if verified is not True and verified != "true":
             return jsonify({"error": "Email address is not verified"}), 403
 
         groups = userinfo.get("groups", [])

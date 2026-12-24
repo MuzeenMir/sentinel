@@ -9,6 +9,9 @@ from unittest.mock import MagicMock, patch
 
 import pyotp
 import pytest
+from flask_jwt_extended import decode_token
+from limits.storage import MemoryStorage
+from limits.strategies import FixedWindowRateLimiter
 
 sys.path.insert(0, os.path.dirname(__file__))
 from test_enterprise_auth import (  # noqa: E402, F401 - fixtures are used by name
@@ -30,6 +33,7 @@ from test_enterprise_auth import (  # noqa: E402, F401 - fixtures are used by na
 import enterprise_auth  # noqa: E402
 
 NEW_PASSWORD = "Other@5678"
+MISSING = object()
 
 
 def _set(user, **values):
@@ -103,7 +107,9 @@ class TestSessionEnd:
         user = _create_user()
         stolen = _login(client, user).json
         with patch.object(auth_mod, "datetime", wraps=datetime) as clock:
-            clock.utcnow.return_value = datetime.utcnow() + timedelta(seconds=5)
+            # The same second in which the session began.
+            issued = decode_token(stolen["access_token"])["iat"]
+            clock.utcnow.return_value = datetime.utcfromtimestamp(issued)
             resp = client.put(
                 "/api/v1/auth/change-password",
                 headers=_auth_header(stolen["access_token"]),
@@ -117,9 +123,15 @@ class TestSessionEnd:
         headers = _auth_header(stolen["access_token"])
         assert client.get("/api/v1/auth/profile", headers=headers).status_code == 401
 
-    def test_password_can_be_changed_twice(self, client):
+    def test_password_can_be_changed_twice(self, client, monkeypatch):
         user = _create_user()
-        for old, new in ((VALID_PASSWORD, NEW_PASSWORD), (NEW_PASSWORD, "Third@9012")):
+        now = datetime.utcnow()
+        for age, old, new in (
+            (60, VALID_PASSWORD, NEW_PASSWORD),
+            (0, NEW_PASSWORD, "Third@9012"),
+        ):
+            monkeypatch.setattr(auth_mod, "datetime", MagicMock(wraps=datetime))
+            auth_mod.datetime.utcnow.return_value = now - timedelta(seconds=age)
             resp = client.put(
                 "/api/v1/auth/change-password",
                 headers=_auth_header(_token(user)),
@@ -168,6 +180,20 @@ class TestLockout:
                 "/api/v1/auth/login", json={"username": "nobody", "password": "no"}
             )
         assert _login(client, user).status_code == 200
+
+    def test_one_password_against_many_accounts_is_slowed(self, client, monkeypatch):
+        monkeypatch.setattr(auth_mod.limiter, "enabled", True)
+        monkeypatch.setattr(
+            auth_mod.limiter, "_limiter", FixedWindowRateLimiter(MemoryStorage())
+        )
+        codes = [
+            client.post(
+                "/api/v1/auth/login", json={"username": f"user{n}", "password": 1}
+            ).status_code
+            for n in range(61)
+        ]
+        assert 429 not in codes[:60]
+        assert codes[60] == 429
 
 
 class TestSecondFactor:
@@ -238,6 +264,9 @@ class TestSecondFactor:
 
 class TestSingleSignOn:
     def _callback(self, client, monkeypatch, **userinfo):
+        userinfo.setdefault("email_verified", True)
+        if userinfo["email_verified"] is MISSING:
+            del userinfo["email_verified"]
         monkeypatch.setattr(
             enterprise_auth,
             "_oidc_metadata",
@@ -270,12 +299,30 @@ class TestSingleSignOn:
         )
         assert done.status_code == 200
 
-    def test_unverified_address_does_not_claim_an_account(self, client, monkeypatch):
+    @pytest.mark.parametrize("trusted", [False, True])
+    @pytest.mark.parametrize("claim", [False, "false", None, 0, "yes"])
+    def test_unverified_address_does_not_claim_an_account(
+        self, client, monkeypatch, claim, trusted
+    ):
+        monkeypatch.setattr(
+            enterprise_auth, "OIDC_ALLOW_MISSING_EMAIL_VERIFIED", trusted, raising=False
+        )
         user = _create_user(role=UserRole.ADMIN)
         resp = self._callback(
-            client, monkeypatch, email=user.email, email_verified=False
+            client, monkeypatch, email=user.email, email_verified=claim
         )
         assert resp.status_code == 403
+
+    @pytest.mark.parametrize("trusted, status", [(False, 403), (True, 200)])
+    def test_provider_that_never_sends_the_claim_needs_opting_in(
+        self, client, monkeypatch, trusted, status
+    ):
+        monkeypatch.setattr(
+            enterprise_auth, "OIDC_ALLOW_MISSING_EMAIL_VERIFIED", trusted, raising=False
+        )
+        info = {"email": _create_user().email}
+        resp = self._callback(client, monkeypatch, email_verified=MISSING, **info)
+        assert resp.status_code == status
 
     def test_known_user_still_signs_in(self, client, monkeypatch):
         user = _create_user()

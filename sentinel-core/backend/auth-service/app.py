@@ -504,6 +504,8 @@ def register():
 
 @app.route("/api/v1/auth/login", methods=["POST"])
 @limiter.limit("5 per minute", key_func=_login_key)
+# One password tried against many accounts never reaches the limit above.
+@limiter.limit("60 per minute", key_func=get_remote_address)
 def login():
     try:
         data = request.get_json()
@@ -1165,9 +1167,10 @@ def check_if_token_revoked(jwt_header, jwt_payload):
     for entry in entries:
         if entry.jti != f"user:{identity}":
             return True
-        # Password changed: only tokens from before the change are revoked.
+        # Password changed: only tokens from before the change are revoked. Issue
+        # times are whole seconds, so the second of the change counts as before.
         changed_at = calendar.timegm(entry.revoked_at.utctimetuple())
-        if jwt_payload.get("iat", 0) < changed_at:
+        if jwt_payload.get("iat", 0) <= changed_at:
             return True
     # A token outlives the account it was issued to. Refusing it here covers
     # every route, not only those that remember to look at the status.
