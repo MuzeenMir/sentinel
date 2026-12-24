@@ -33,6 +33,7 @@ def node(monkeypatch):
         if os.environ.get("NODE_E2E_REQUIRE"):
             pytest.fail("PostgreSQL unreachable but NODE_E2E_REQUIRE is set")
         pytest.skip("PostgreSQL not reachable")
+        return
     conn.autocommit = True
     monkeypatch.setenv("DATABASE_URL", APP_URL)
     host = f"alert-test-{uuid.uuid4().hex[:8]}"
