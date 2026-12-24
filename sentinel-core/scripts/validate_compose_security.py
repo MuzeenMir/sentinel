@@ -66,6 +66,7 @@ INTERNAL_SERVICES = {
     "data-collector",
     "node-collector",
     "node-consumer",
+    "chain-worker",
     "triage-worker",
     "xdp-collector",
     "alert-service",

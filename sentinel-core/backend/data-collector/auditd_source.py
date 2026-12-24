@@ -11,6 +11,7 @@ _MSG_TS_RE = re.compile(r"audit\((\d+)\.(\d+):(\d+)\)")
 _HEX_RE = re.compile(r"^(?:[0-9a-fA-F]{2})+$")
 # x86_64 execve=59, execveat=322; auditd may also render the name when interpreted.
 _EXECVE_SYSCALLS = {"59", "322", "execve", "execveat"}
+_UNSET_SESSION = 4294967295
 _HOSTNAME = socket.gethostname()
 
 
@@ -54,6 +55,19 @@ def _to_int(v: object, default: int = 0) -> int:
         return default
 
 
+def _to_optional_int(v: object) -> int | None:
+    try:
+        return int(v)  # type: ignore[call-overload]
+    except (ValueError, TypeError):
+        return None
+
+
+def _session_id(v: object) -> int | None:
+    """Audit session id, or None for daemons (auditd renders "unset" as -1)."""
+    ses = _to_optional_int(v)
+    return None if ses in (None, _UNSET_SESSION, -1) else ses
+
+
 def _decode_args(execve_line: str) -> list[str]:
     kv_info = _parse_kv_with_quote_info(execve_line)
     args: list[str] = []
@@ -68,11 +82,15 @@ def _decode_args(execve_line: str) -> list[str]:
 def parse_event(lines: list[str]) -> dict | None:
     syscall_kv_info: dict[str, tuple[str, bool]] = {}
     execve_line = ""
+    cwd = None
     for line in lines:
         if line.startswith("type=SYSCALL"):
             syscall_kv_info = _parse_kv_with_quote_info(line)
         elif line.startswith("type=EXECVE"):
             execve_line = line
+        elif line.startswith("type=CWD"):
+            cwd_val, cwd_quoted = _parse_kv_with_quote_info(line).get("cwd", ("", True))
+            cwd = _maybe_hex_decode(cwd_val, cwd_quoted) or None
     if syscall_kv_info.get("syscall", ("", False))[0] not in _EXECVE_SYSCALLS:
         return None
     msg = next((ln for ln in lines if "msg=audit(" in ln), "")
@@ -89,5 +107,11 @@ def parse_event(lines: list[str]) -> dict | None:
         "exe": _maybe_hex_decode(exe_val, exe_quoted),
         "args": _decode_args(execve_line),
         "hostname": _HOSTNAME,
+        # Lineage context for attack chains (ai-engine/chains). None means the
+        # sensor did not report the field, never a guessed value.
+        "ppid": _to_optional_int(syscall_kv_info.get("ppid", (None, False))[0]),
+        "ses": _session_id(syscall_kv_info.get("ses", (None, False))[0]),
+        "cwd": cwd,
+        "success": syscall_kv_info.get("success", ("yes", False))[0] != "no",
         "raw": "\n".join(lines),
     }
