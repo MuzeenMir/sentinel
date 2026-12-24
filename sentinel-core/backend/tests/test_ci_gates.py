@@ -42,6 +42,6 @@ def test_tests_beside_each_service_are_run():
 
 
 def test_runners_are_pinned():
-    """"ubuntu-latest" moved to 26.04 while nobody was looking and broke four
+    """ "ubuntu-latest" moved to 26.04 while nobody was looking and broke four
     required checks at once: new Python, no Playwright, newer kernel headers."""
     assert {j["runs-on"] for j in _JOBS.values()} == {"ubuntu-24.04"}
