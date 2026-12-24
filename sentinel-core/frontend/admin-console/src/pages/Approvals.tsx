@@ -6,6 +6,11 @@ import {
   type CopilotProposal,
   type PendingProposal,
 } from "../services/copilot";
+import {
+  containmentApi,
+  failureReason,
+  untilText,
+} from "../services/containment";
 import { ProposalCard } from "../components/ProposalCard";
 
 const SEVERITY_STYLES: Record<string, string> = {
@@ -31,11 +36,11 @@ export function Approvals() {
 
   const confirm = useMutation({
     mutationFn: (proposal: CopilotProposal) =>
-      copilotApi.confirm(proposal).then((r) => r.data),
-    onSuccess: (data, proposal) => {
+      containmentApi.approve(proposal).then((r) => r.data.enforcement_action),
+    onSuccess: (action, proposal) => {
       setConfirmedIds((m) => ({
         ...m,
-        [proposal.proposal_id]: data.forward_to ?? "Confirmed for enforcement.",
+        [proposal.proposal_id]: `In force ${untilText(action.expires_at)}.`,
       }));
     },
   });
@@ -120,11 +125,19 @@ export function Approvals() {
               </div>
             )}
 
-            <ProposalCard
-              proposal={item.proposal}
-              pending={confirm.isPending}
-              onConfirm={(proposal) => confirm.mutate(proposal)}
-            />
+            {!confirmedIds[item.proposal.proposal_id] && (
+              <ProposalCard
+                proposal={item.proposal}
+                pending={confirm.isPending}
+                onConfirm={(proposal) => confirm.mutate(proposal)}
+              />
+            )}
+            {confirm.isError &&
+              confirm.variables?.proposal_id === item.proposal.proposal_id && (
+                <p role="alert" className="text-sm text-red-400">
+                  Nothing was changed: {failureReason(confirm.error)}
+                </p>
+              )}
 
             {confirmedIds[item.proposal.proposal_id] && (
               <p className="flex items-center gap-2 text-sm text-emerald-400">
@@ -137,9 +150,8 @@ export function Approvals() {
       </div>
 
       <p className="text-[11px] text-slate-600">
-        The copilot is advisory only. Confirming validates the proposal&apos;s
-        signature and TTL and records the decision; enforcement is applied by
-        the policy service, not the copilot.
+        The copilot only proposes. Approving applies the action to this host
+        under your name, and it is undone automatically when it expires.
       </p>
     </div>
   );

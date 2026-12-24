@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { ShieldAlert, Lock } from "lucide-react";
 import type { CopilotProposal } from "../services/copilot";
+import { proposalTitle } from "./proposalTitle";
 import { ConfirmDialog } from "./ConfirmDialog";
+
+const minutes = (seconds: number) => Math.round(seconds / 60);
 
 interface ProposalCardProps {
   proposal: CopilotProposal;
@@ -29,9 +32,8 @@ export function ProposalCard({
       <div className="flex items-center gap-2">
         <ShieldAlert className="h-4 w-4 text-amber-400" />
         <span className="text-sm font-semibold text-white">
-          {proposal.action_type}
+          {proposalTitle(proposal)}
         </span>
-        <span className="text-sm text-slate-400">on {proposal.entity_id}</span>
         <span className="ml-auto rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-amber-300">
           Proposed — not executed
         </span>
@@ -42,7 +44,7 @@ export function ProposalCard({
       )}
 
       <div className="flex items-center gap-3 text-[11px] text-slate-500">
-        <span>Reversible · TTL {proposal.ttl_seconds}s</span>
+        <span>Undone after {minutes(proposal.ttl_seconds)} minutes</span>
         {proposal.signature && (
           <span className="flex items-center gap-1 text-emerald-400">
             <Lock className="h-3 w-3" /> Signed
@@ -55,19 +57,31 @@ export function ProposalCard({
         onClick={() => setDialogOpen(true)}
         className="rounded-lg bg-amber-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
       >
-        Review &amp; confirm…
+        Review and approve
       </button>
 
       <ConfirmDialog
         open={dialogOpen}
-        proposal={proposal}
+        title={proposalTitle(proposal)}
+        confirmLabel="Approve and apply"
         pending={pending}
         onCancel={() => setDialogOpen(false)}
         onConfirm={() => {
           onConfirm(proposal);
           setDialogOpen(false);
         }}
-      />
+      >
+        <p>
+          This takes effect on the host immediately and is undone automatically
+          after {minutes(proposal.ttl_seconds)} minutes. It is recorded under
+          your name.
+        </p>
+        {proposal.rationale && (
+          <p className="rounded-lg bg-slate-800/60 p-3 text-xs text-slate-400">
+            {proposal.rationale}
+          </p>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

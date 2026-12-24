@@ -24,7 +24,9 @@ describe("ProposalCard", () => {
     expect(screen.getByText(/proposed — not executed/i)).toBeInTheDocument();
     expect(onConfirm).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: /review & confirm/i }));
+    await user.click(
+      screen.getByRole("button", { name: /review and approve/i }),
+    );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     // Opening the dialog must NOT execute the action.
     expect(onConfirm).not.toHaveBeenCalled();
@@ -35,9 +37,11 @@ describe("ProposalCard", () => {
     const user = userEvent.setup();
     render(<ProposalCard proposal={proposal} onConfirm={onConfirm} />);
 
-    await user.click(screen.getByRole("button", { name: /review & confirm/i }));
     await user.click(
-      screen.getByRole("button", { name: /confirm in enforcement/i }),
+      screen.getByRole("button", { name: /review and approve/i }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /approve and apply/i }),
     );
 
     expect(onConfirm).toHaveBeenCalledTimes(1);

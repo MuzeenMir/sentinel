@@ -1,334 +1,221 @@
-import { useEffect } from "react";
+import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
-  ResponsiveContainer,
-  LineChart,
-  BarChart,
-  Line,
   Bar,
+  BarChart,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
 } from "recharts";
-import {
-  Shield,
-  ShieldCheck,
-  FileText,
-  CheckCircle,
-  AlertTriangle,
-} from "lucide-react";
-import { statsApi } from "../services/api";
-import { createSseClient } from "../services/stream";
+import { chainsApi, type NodeOverview } from "../services/chains";
+import { containmentApi } from "../services/containment";
 
-const FALLBACK_STATS = {
-  totalThreats: 1247,
-  blockedThreats: 1189,
-  activePolicies: 42,
-  complianceScore: 94,
-};
+const REFRESH = 30_000;
+/** Any working host runs something more often than this. */
+const SILENT_AFTER_SECONDS = 300;
 
-interface RecentThreat {
-  id: string;
-  type: string;
-  severity: string;
-  source_ip: string;
-  timestamp: string;
-}
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+const hourLabel = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-const FALLBACK_THREATS: RecentThreat[] = [
-  {
-    id: "t-1",
-    type: "DDoS Attack",
-    severity: "critical",
-    source_ip: "203.0.113.42",
-    timestamp: "2026-03-13T10:15:00Z",
-  },
-  {
-    id: "t-2",
-    type: "Port Scan",
-    severity: "high",
-    source_ip: "198.51.100.17",
-    timestamp: "2026-03-13T09:42:00Z",
-  },
-  {
-    id: "t-3",
-    type: "Brute Force",
-    severity: "medium",
-    source_ip: "192.0.2.88",
-    timestamp: "2026-03-13T08:30:00Z",
-  },
-  {
-    id: "t-4",
-    type: "SQL Injection",
-    severity: "high",
-    source_ip: "172.16.0.99",
-    timestamp: "2026-03-13T07:55:00Z",
-  },
-];
-
-function generateFallbackTraffic() {
-  return Array.from({ length: 24 }, (_, i) => ({
-    time: `${String(i).padStart(2, "0")}:00`,
-    inbound: 200 + ((i * 37 + 13) % 500),
-    outbound: 100 + ((i * 23 + 7) % 300),
-    blocked: (i * 11 + 3) % 50,
-  }));
-}
-
-function generateFallbackActivity() {
-  return Array.from({ length: 24 }, (_, i) => ({
-    time: `${String(i).padStart(2, "0")}:00`,
-    count: 5 + ((i * 17 + 11) % 30),
-  }));
-}
-
-const FALLBACK_TRAFFIC = generateFallbackTraffic();
-const FALLBACK_ACTIVITY = generateFallbackActivity();
-
-function severityBadge(severity: string) {
-  const map: Record<string, string> = {
-    critical: "badge-critical",
-    high: "badge-high",
-    medium: "badge-medium",
-    low: "badge-low",
-  };
-  return map[severity] ?? "badge-info";
-}
-
+/**
+ * Answers two questions, in order: is Sentinel watching, and has it found
+ * anything. Every figure comes from this node. When one cannot be read the page
+ * says so and shows nothing in its place.
+ */
 export function Dashboard() {
-  const queryClient = useQueryClient();
-
-  const statsQuery = useQuery({
-    queryKey: ["dashboard-stats"],
-    queryFn: () => statsApi.getDashboardStats().then((r) => r.data),
-    refetchInterval: 30_000,
+  const overview = useQuery({
+    queryKey: ["node-overview"],
+    queryFn: () => chainsApi.overview().then((r) => r.data),
+    refetchInterval: REFRESH,
+  });
+  const containment = useQuery({
+    queryKey: ["containment"],
+    queryFn: () => containmentApi.list().then((r) => r.data),
+    refetchInterval: REFRESH,
+    retry: false,
+  });
+  const chains = useQuery({
+    queryKey: ["chains"],
+    queryFn: () => chainsApi.list().then((r) => r.data.chains),
+    refetchInterval: REFRESH,
+    retry: false,
   });
 
-  const trafficQuery = useQuery({
-    queryKey: ["traffic-stats"],
-    queryFn: () => statsApi.getTrafficStats().then((r) => r.data),
-    refetchInterval: 30_000,
-  });
-
-  useEffect(() => {
-    const es = createSseClient("/api/v1/stream/alerts", () => {
-      queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
-    });
-    return () => es.close();
-  }, [queryClient]);
-
-  const hasLiveData = statsQuery.isSuccess;
-  const isOffline = statsQuery.isError;
-
-  const stats = {
-    totalThreats:
-      statsQuery.data?.stats?.totalThreats ?? FALLBACK_STATS.totalThreats,
-    blockedThreats:
-      statsQuery.data?.stats?.blockedThreats ?? FALLBACK_STATS.blockedThreats,
-    activePolicies:
-      statsQuery.data?.stats?.activePolicies ?? FALLBACK_STATS.activePolicies,
-    complianceScore:
-      statsQuery.data?.stats?.complianceScore ?? FALLBACK_STATS.complianceScore,
-  };
-
-  const recentThreats: RecentThreat[] = hasLiveData
-    ? (statsQuery.data?.recentThreats ?? [])
-    : FALLBACK_THREATS;
-
-  const trafficData =
-    trafficQuery.data && Array.isArray(trafficQuery.data)
-      ? trafficQuery.data
-      : FALLBACK_TRAFFIC;
-
-  const statCards = [
-    {
-      label: "Total Threats",
-      value: stats.totalThreats,
-      icon: Shield,
-      color: "text-red-400",
-      bg: "bg-red-500/10",
-    },
-    {
-      label: "Blocked Threats",
-      value: stats.blockedThreats,
-      icon: ShieldCheck,
-      color: "text-green-400",
-      bg: "bg-green-500/10",
-    },
-    {
-      label: "Active Policies",
-      value: stats.activePolicies,
-      icon: FileText,
-      color: "text-blue-400",
-      bg: "bg-blue-500/10",
-    },
-    {
-      label: "Compliance Score",
-      value: `${stats.complianceScore}%`,
-      icon: CheckCircle,
-      color: "text-cyan-400",
-      bg: "bg-cyan-500/10",
-    },
-  ];
+  const data = overview.data;
+  const openChains = data && sum(Object.values(data.chains_by_severity));
+  const alerts = data && sum(data.alerts_by_hour.map((h) => h.alerts));
+  const contained = containment.data?.actions.filter(
+    (a) => a.state !== "reverted",
+  ).length;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-white">Security Overview</h1>
-      </div>
+    <div className="mx-auto max-w-5xl space-y-6">
+      <h1 className="text-2xl font-bold text-white">Overview</h1>
 
-      {isOffline && (
-        <div className="flex items-center gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-3 text-sm text-yellow-400">
-          <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-          Live telemetry is unavailable — showing cached data.
-        </div>
+      {overview.isLoading && (
+        <p className="text-sm text-slate-400">Loading node status…</p>
       )}
+      {overview.isError && (
+        <Notice tone="bad">
+          Node status could not be read, so this page cannot tell you whether
+          the host is being watched.
+        </Notice>
+      )}
+      {data && <Watching node={data} />}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {statCards.map((card) => (
-          <div key={card.label} className="card p-5">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-slate-400">{card.label}</p>
-              <div className={`rounded-lg p-2 ${card.bg}`}>
-                <card.icon className={`h-5 w-5 ${card.color}`} />
-              </div>
-            </div>
-            <p className="mt-2 text-3xl font-bold text-white">{card.value}</p>
-          </div>
-        ))}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Stat
+          label="Attack chains, last 24 hours"
+          value={openChains}
+          to="/chains"
+        />
+        <Stat label="Alerts, last 24 hours" value={alerts} />
+        <Stat label="Contained now" value={contained} to="/containment" />
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="card p-5">
-          <h2 className="text-lg font-semibold text-white mb-4">
-            Network Traffic (24h)
+      {data && !!alerts && <AlertsByHour hours={data.alerts_by_hour} />}
+
+      {!!chains.data?.length && (
+        <section aria-label="Latest attack chains" className="space-y-3">
+          <h2 className="text-sm font-semibold text-slate-200">
+            Latest attack chains
           </h2>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trafficData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                <XAxis dataKey="time" stroke="#64748b" fontSize={12} />
-                <YAxis stroke="#64748b" fontSize={12} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#1e293b",
-                    border: "1px solid #334155",
-                    borderRadius: "8px",
-                  }}
-                  labelStyle={{ color: "#e2e8f0" }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="inbound"
-                  stroke="#06b6d4"
-                  strokeWidth={2}
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="outbound"
-                  stroke="#8b5cf6"
-                  strokeWidth={2}
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="blocked"
-                  stroke="#ef4444"
-                  strokeWidth={2}
-                  dot={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="card p-5">
-          <h2 className="text-lg font-semibold text-white mb-4">
-            Threat Activity (24h)
-          </h2>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={FALLBACK_ACTIVITY}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                <XAxis dataKey="time" stroke="#64748b" fontSize={12} />
-                <YAxis stroke="#64748b" fontSize={12} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#1e293b",
-                    border: "1px solid #334155",
-                    borderRadius: "8px",
-                  }}
-                  labelStyle={{ color: "#e2e8f0" }}
-                />
-                <Bar dataKey="count" fill="#06b6d4" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
-
-      <div className="card p-5">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-white">Recent Threats</h2>
-          <Link
-            to="/threats"
-            className="text-sm text-cyan-400 hover:text-cyan-300"
-          >
-            View All
-          </Link>
-        </div>
-
-        {recentThreats.length === 0 ? (
-          <p className="text-sm text-slate-400 py-8 text-center">
-            No recent threats detected.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-slate-700">
-                  <th className="table-header">Type</th>
-                  <th className="table-header">Severity</th>
-                  <th className="table-header">Source</th>
-                  <th className="table-header">Time</th>
-                  <th className="table-header">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-700/50">
-                {recentThreats.map((threat) => (
-                  <tr key={threat.id} className="hover:bg-slate-800/30">
-                    <td className="table-cell font-medium text-white">
-                      {threat.type}
-                    </td>
-                    <td className="table-cell">
-                      <span className={severityBadge(threat.severity)}>
-                        {threat.severity}
-                      </span>
-                    </td>
-                    <td className="table-cell font-mono text-xs">
-                      {threat.source_ip}
-                    </td>
-                    <td className="table-cell text-slate-400">
-                      {new Date(threat.timestamp).toLocaleTimeString()}
-                    </td>
-                    <td className="table-cell">
-                      <Link
-                        to={`/threats/${threat.id}`}
-                        className="text-sm text-cyan-400 hover:text-cyan-300"
-                      >
-                        Investigate
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+          <ul className="card divide-y divide-slate-700/50">
+            {chains.data.slice(0, 5).map((c) => (
+              <li key={c.chain_id}>
+                <Link
+                  to={`/chains/${c.chain_id}`}
+                  className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm hover:bg-slate-800/60"
+                >
+                  <span className={`badge-${c.severity}`}>{c.severity}</span>
+                  <span className="text-slate-100">{c.title}</span>
+                  <span className="ml-auto text-xs text-slate-400">
+                    {new Date(c.last_seen).toLocaleString()}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
+  );
+}
+
+function Watching({ node }: { node: NodeOverview }) {
+  if (!node.last_event_at || node.seconds_since_event === null)
+    return (
+      <Notice tone="bad">
+        This host is not being watched. The sensor has never reported anything.
+        Check that auditd is running with the Sentinel rules, or start the
+        exec-tap sensor.
+      </Notice>
+    );
+  if (node.seconds_since_event >= SILENT_AFTER_SECONDS)
+    return (
+      <Notice tone="bad">
+        This host may not be watched. The sensor last reported{" "}
+        {new Date(node.last_event_at).toLocaleString()}. Check the
+        node-collector service and the audit log.
+      </Notice>
+    );
+  return (
+    <Notice tone="good">Watching this host. The sensor is reporting.</Notice>
+  );
+}
+
+function Notice({
+  tone,
+  children,
+}: {
+  tone: "good" | "bad";
+  children: ReactNode;
+}) {
+  return (
+    <p
+      role={tone === "bad" ? "alert" : "status"}
+      className={`rounded-lg border p-4 text-sm ${
+        tone === "bad"
+          ? "border-red-500/40 bg-red-500/10 text-red-200"
+          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+      }`}
+    >
+      {children}
+    </p>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  to,
+}: {
+  label: string;
+  value: number | undefined;
+  to?: string;
+}) {
+  const body = (
+    <>
+      <p className="text-3xl font-semibold text-white">
+        {value ?? <span className="text-slate-500">unknown</span>}
+      </p>
+      <p className="mt-1 text-sm text-slate-400">{label}</p>
+    </>
+  );
+  return to ? (
+    <Link to={to} className="card block p-5 hover:bg-slate-800">
+      {body}
+    </Link>
+  ) : (
+    <div className="card p-5">{body}</div>
+  );
+}
+
+function AlertsByHour({ hours }: { hours: NodeOverview["alerts_by_hour"] }) {
+  return (
+    <section aria-label="Alerts by hour" className="card p-5">
+      <h2 className="text-sm font-semibold text-slate-200">Alerts by hour</h2>
+      <div className="mt-3 h-44">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={hours}>
+            <XAxis
+              dataKey="hour"
+              tickFormatter={hourLabel}
+              interval={5}
+              stroke="#64748b"
+              tickLine={false}
+              fontSize={12}
+            />
+            <YAxis
+              allowDecimals={false}
+              width={28}
+              stroke="#64748b"
+              tickLine={false}
+              axisLine={false}
+              fontSize={12}
+            />
+            <Tooltip
+              labelFormatter={(v) => hourLabel(String(v))}
+              cursor={{ fill: "#1e293b" }}
+              contentStyle={{
+                background: "#0f172a",
+                border: "1px solid #334155",
+                borderRadius: 8,
+              }}
+            />
+            <Bar
+              dataKey="alerts"
+              name="Alerts"
+              fill="#22d3ee"
+              radius={[4, 4, 0, 0]}
+              maxBarSize={24}
+            />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </section>
   );
 }

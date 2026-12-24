@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Pause, Play } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Pause, Play, Snowflake } from "lucide-react";
 import {
   chainsApi,
   type ChainDetail as Chain,
@@ -16,6 +16,13 @@ import {
   toRows,
   type TimedSignal,
 } from "../components/chains/model";
+import {
+  containmentApi,
+  failureReason,
+  untilText,
+} from "../services/containment";
+import { useAuthStore } from "../store/authStore";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProcessTimeline } from "../components/chains/ProcessTimeline";
 import { SignalMark, TacticLanes } from "../components/chains/TacticLanes";
 
@@ -167,7 +174,7 @@ export function ChainView({ chain }: { chain: Chain }) {
             </p>
           )}
         </section>
-        {node && <NodePanel chain={chain} node={node} />}
+        {node && <NodePanel key={node.id} chain={chain} node={node} />}
       </div>
     </>
   );
@@ -203,6 +210,66 @@ function Legend() {
   );
 }
 
+const FREEZE_MINUTES = 15;
+
+/** Pauses the process and everything it started. Admins only. */
+function FreezeButton({ chain, node }: { chain: Chain; node: ChainNode }) {
+  const isAdmin = useAuthStore((s) => s.user?.role === "admin");
+  const [asking, setAsking] = useState(false);
+  const freeze = useMutation({
+    mutationFn: () =>
+      containmentApi
+        .freeze(chain.chain_id, node.id, FREEZE_MINUTES * 60)
+        .then((r) => r.data.enforcement_action),
+    onSettled: () => setAsking(false),
+  });
+  if (!isAdmin) return null;
+  if (freeze.isSuccess)
+    return (
+      <p role="status" className="mt-3 text-sm text-cyan-300">
+        Frozen {untilText(freeze.data.expires_at)}.{" "}
+        <Link to="/containment" className="underline">
+          Manage
+        </Link>
+      </p>
+    );
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAsking(true)}
+        className="btn-secondary mt-3"
+      >
+        <Snowflake className="mr-2 h-4 w-4" />
+        Freeze this process
+      </button>
+      {freeze.isError && (
+        <p role="alert" className="mt-2 text-sm text-red-400">
+          Not frozen: {failureReason(freeze.error)}
+        </p>
+      )}
+      <ConfirmDialog
+        open={asking}
+        title={`Freeze ${node.name} (pid ${node.pid})`}
+        confirmLabel="Freeze"
+        pending={freeze.isPending}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => freeze.mutate()}
+      >
+        <p>
+          This pauses the process and everything it started on {chain.hostname}.
+          Nothing is lost: it resumes where it was after {FREEZE_MINUTES}{" "}
+          minutes, or when you release it.
+        </p>
+        <p>
+          While paused it cannot respond, so anything that depends on it will
+          wait.
+        </p>
+      </ConfirmDialog>
+    </>
+  );
+}
+
 function NodePanel({ chain, node }: { chain: Chain; node: ChainNode }) {
   const { graph } = chain;
   const cut = graph.cuts[node.id];
@@ -235,10 +302,10 @@ function NodePanel({ chain, node }: { chain: Chain; node: ChainNode }) {
           <p className="mt-2 text-xs text-slate-500">
             {cut.inferred &&
               "This relies on a parent link that was inferred, not observed. "}
-            Assumes no second attempt by another route. Sentinel does not stop
-            processes; this is for the responder to act on.
+            Assumes no second attempt by another route.
           </p>
         )}
+        {!node.ghost && <FreezeButton chain={chain} node={node} />}
       </div>
 
       {node.commands.length > 0 && (

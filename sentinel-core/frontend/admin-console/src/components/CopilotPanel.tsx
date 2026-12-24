@@ -7,6 +7,11 @@ import {
   type SummarizeResponse,
   type AskResponse,
 } from "../services/copilot";
+import {
+  containmentApi,
+  failureReason,
+  untilText,
+} from "../services/containment";
 import { ProposalCard } from "./ProposalCard";
 
 interface ChatTurn {
@@ -59,9 +64,9 @@ export function CopilotPanel({
 
   const confirm = useMutation({
     mutationFn: (proposal: CopilotProposal) =>
-      copilotApi.confirm(proposal).then((r) => r.data),
-    onSuccess: (data) =>
-      setConfirmation(data.forward_to ?? "Confirmed for enforcement."),
+      containmentApi.approve(proposal).then((r) => r.data.enforcement_action),
+    onSuccess: (action) =>
+      setConfirmation(`In force ${untilText(action.expires_at)}.`),
   });
 
   return (
@@ -139,6 +144,12 @@ export function CopilotPanel({
             />
           ))}
         </div>
+      )}
+
+      {confirm.isError && (
+        <p role="alert" className="text-sm text-red-400">
+          Nothing was changed: {failureReason(confirm.error)}
+        </p>
       )}
 
       {confirmation && (

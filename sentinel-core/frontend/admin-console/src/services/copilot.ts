@@ -35,12 +35,6 @@ export interface AskResponse {
   proposals: CopilotProposal[];
 }
 
-export interface ConfirmResponse {
-  confirmed: boolean;
-  proposal: CopilotProposal;
-  forward_to?: string;
-}
-
 /** One entry in the auto-triage approval queue: an alert the worker triaged,
  * its grounded verdict, and the reversible proposal awaiting confirmation. */
 export interface PendingProposal {
@@ -62,10 +56,8 @@ export interface ProposalsResponse {
 
 /**
  * Analyst-copilot client. The copilot is advisory only: it summarizes, answers
- * with citations, and *proposes* reversible enforcement. A proposal is only
- * ever executed when a human explicitly confirms it via `confirm` (which the
- * backend verifies + audits but does not execute — the human-initiated call to
- * the policy-orchestrator does).
+ * with citations, and *proposes* reversible enforcement. Carrying a proposal
+ * out is a separate call made by a signed-in admin: `containmentApi.approve`.
  */
 // Routed through the api-gateway under the standard /api/v1 prefix; the gateway
 // proxies /api/v1/copilot/* to the llm-gateway's /copilot/* endpoints.
@@ -91,8 +83,6 @@ export const copilotApi = {
       rationale,
       ttl_seconds: ttlSeconds,
     }),
-  confirm: (proposal: CopilotProposal) =>
-    api.post<ConfirmResponse>("/api/v1/copilot/confirm", { proposal }),
   // Read-only approval queue: the reversible actions the auto-triage worker
   // drafted from detector alerts, awaiting one-click human confirmation.
   listProposals: (limit = 50) =>

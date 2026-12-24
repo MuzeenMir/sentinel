@@ -6,13 +6,16 @@ import { MemoryRouter } from "react-router-dom";
 import { Approvals } from "./Approvals";
 
 const mockList = vi.fn();
-const mockConfirm = vi.fn();
+const mockApprove = vi.fn();
 
 vi.mock("../services/copilot", () => ({
   copilotApi: {
     listProposals: (...args: unknown[]) => mockList(...args),
-    confirm: (...args: unknown[]) => mockConfirm(...args),
   },
+}));
+vi.mock("../services/containment", async (original) => ({
+  ...(await original<typeof import("../services/containment")>()),
+  containmentApi: { approve: (...args: unknown[]) => mockApprove(...args) },
 }));
 
 function renderPage() {
@@ -65,11 +68,13 @@ describe("Approvals", () => {
         ],
       },
     });
-    mockConfirm.mockResolvedValue({
+    mockApprove.mockResolvedValue({
       data: {
-        confirmed: true,
-        proposal: PROPOSAL,
-        forward_to: "…/enforcement",
+        enforcement_action: {
+          action_id: "enf_1",
+          expires_at: "2026-12-24T12:15:00Z",
+          rollback_state: "active",
+        },
       },
     });
   });
@@ -93,21 +98,46 @@ describe("Approvals", () => {
 
     await screen.findByTestId("proposal-card");
     // Rendering must NOT have executed anything.
-    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(mockApprove).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: /Review & confirm/i }));
+    await user.click(
+      screen.getByRole("button", { name: /review and approve/i }),
+    );
     // Opening the dialog still must not confirm.
-    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(mockApprove).not.toHaveBeenCalled();
 
     const confirmBtn = await screen.findByRole("button", {
-      name: /Confirm in enforcement/i,
+      name: /approve and apply/i,
     });
     await user.click(confirmBtn);
 
-    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
-    expect(mockConfirm).toHaveBeenCalledWith(PROPOSAL);
-    // The forward_to target from the confirm response is surfaced to the user.
-    expect(await screen.findByText("…/enforcement")).toBeInTheDocument();
+    await waitFor(() => expect(mockApprove).toHaveBeenCalledTimes(1));
+    expect(mockApprove).toHaveBeenCalledWith(PROPOSAL);
+    expect(await screen.findByText(/^In force until/)).toBeInTheDocument();
+    expect(screen.queryByTestId("proposal-card")).not.toBeInTheDocument();
+  });
+
+  it("never shows success when the host refused", async () => {
+    mockApprove.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 502,
+        data: { error: "the process has already exited" },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(
+      await screen.findByRole("button", { name: /review and approve/i }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /approve and apply/i }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Nothing was changed: the process has already exited",
+    );
+    expect(screen.queryByText(/In force/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("proposal-card")).toBeInTheDocument();
   });
 
   it("shows an empty state when nothing is pending", async () => {
