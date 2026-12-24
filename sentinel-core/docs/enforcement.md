@@ -52,10 +52,12 @@ The responder writes down which processes a freeze covers before it stops them,
 in a file beside its socket. A freeze can therefore be undone even if the answer
 was lost, and a process covered by two freezes resumes when the last one ends.
 
-A freeze has five seconds to see everything stop. If something does not, for
-example because a program outside its tree is tracing it, the rest stays frozen
-and the reply lists the pids under `not_stopped`. If nothing stops, the freeze
-fails.
+A freeze has five seconds to see everything stop. Running out of time never
+resumes anything: the freeze stays in force and is shown as partly frozen, with
+the number of processes still running. The same goes for a tree that was still
+growing, or whose first process ended meanwhile. A partial freeze expires and is
+released like any other. Everything is resumed at once if the tree turns out to
+hold something that must not be frozen.
 
 `enforcement-reaper` undoes expired actions, retries any undo that failed, and
 puts address blocks back if a reboot or another tool removed them.

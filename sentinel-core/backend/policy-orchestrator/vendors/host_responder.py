@@ -105,19 +105,19 @@ class HostResponderAdapter(BaseVendorAdapter):
                 "errors": [str(exc)],
                 "uncertain": uncertain,
             }
-        # Frozen all but these, which is worth having but must not go unsaid.
-        missed = [
-            pid
-            for rule in applied
-            for pid in (rule.get("frozen") or {}).get("not_stopped") or []
-        ]
+        # A freeze that missed something is worth having but must not go unsaid.
+        missed: Dict[str, Any] = {}
+        for rule in applied:
+            for key in ("not_stopped", "incomplete"):
+                if value := (rule.get("frozen") or {}).get(key):
+                    missed[key] = value
         return {
             "success": True,
             "message": "partly applied to this host"
             if missed
             else "applied to this host",
             "rules": applied,
-            **({"not_stopped": missed} if missed else {}),
+            **missed,
         }
 
     def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:

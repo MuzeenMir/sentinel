@@ -9,10 +9,11 @@ import {
 } from "../services/containment";
 import { useAuthStore } from "../store/authStore";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { PartialFreezeWarning } from "../components/PartialFreezeWarning";
 
 const title = (a: ContainmentAction) =>
   a.kind === "process"
-    ? `${a.target ?? "Process"} frozen`
+    ? `${a.target ?? "Process"} ${a.state === "partial" ? "partly frozen" : "frozen"}`
     : a.kind === "rate_limit"
       ? `${a.target} limited`
       : `${a.target} blocked`;
@@ -145,6 +146,9 @@ function ActiveRow({
               </Link>
             )}
           </p>
+          {action.state === "partial" && (
+            <PartialFreezeWarning action={action} />
+          )}
           {stuck && (
             <p className="mt-1 text-sm text-red-400">
               Undoing this failed and is being retried: {action.reason}

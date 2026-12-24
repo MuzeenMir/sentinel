@@ -23,6 +23,7 @@ import {
 } from "../services/containment";
 import { useAuthStore } from "../store/authStore";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { PartialFreezeWarning } from "../components/PartialFreezeWarning";
 import { ProcessTimeline } from "../components/chains/ProcessTimeline";
 import { SignalMark, TacticLanes } from "../components/chains/TacticLanes";
 
@@ -226,12 +227,15 @@ function FreezeButton({ chain, node }: { chain: Chain; node: ChainNode }) {
   if (!isAdmin) return null;
   if (freeze.isSuccess)
     return (
-      <p role="status" className="mt-3 text-sm text-cyan-300">
-        Frozen {untilText(freeze.data.expires_at)}.{" "}
-        <Link to="/containment" className="underline">
-          Manage
-        </Link>
-      </p>
+      <>
+        <p role="status" className="mt-3 text-sm text-cyan-300">
+          Frozen {untilText(freeze.data.expires_at)}.{" "}
+          <Link to="/containment" className="underline">
+            Manage
+          </Link>
+        </p>
+        <PartialFreezeWarning action={freeze.data} />
+      </>
     );
   return (
     <>

@@ -166,15 +166,17 @@ def test_the_state_of_a_process_is_that_of_all_its_threads(tmp_path, states, sta
     assert processes.ProcessTable(str(tmp_path)).get(7).state == state
 
 
-def test_success_is_not_reported_until_everything_has_stopped(
+def test_what_is_not_seen_to_stop_is_reported_and_not_let_go(
     spawn, control, monkeypatch
 ):
     proc = spawn("sleep 60")
     monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.2)
     monkeypatch.setattr(control.table, "state", lambda pid: "D")
-    with pytest.raises(processes.Refused, match="did not stop"):
-        control.freeze(proc.pid, time.time(), "a1")
-    _wait(lambda: processes.ProcessTable().get(proc.pid).state == "S")
+    frozen = control.freeze(proc.pid, time.time(), "a1")
+    assert proc.pid in frozen["not_stopped"]
+    _wait(lambda: control.table.look(proc.pid).state == "T")
+    control.thaw(freeze_id="a1")
+    _wait(lambda: control.table.look(proc.pid).state == "S")
 
 
 def test_a_member_that_will_not_stop_does_not_release_the_others(
@@ -267,22 +269,131 @@ def test_the_deadline_covers_a_scan_that_takes_too_long(family, control, monkeyp
     assert frozen["not_stopped"] == [child]
 
 
-def test_a_target_that_ends_midway_leaves_nothing_frozen(family, control, monkeypatch):
-    parent, child = family
+def _kill_after_stopping(control, monkeypatch, target, last):
+    """End ``target`` once ``last`` has been sent its signal."""
     real = control._signal
 
-    def lose_the_target(proc, number):
+    def signal_and_kill(proc, number):
         done = real(proc, number)
-        if proc.pid == parent and number == signal.SIGSTOP:
-            os.kill(parent, signal.SIGKILL)
-            _wait(lambda: control.table.look(parent).state == "Z")
+        if proc.pid == last and number == signal.SIGSTOP:
+            os.kill(target, signal.SIGKILL)
+            _wait(lambda: control.table.look(target).state == "Z")
         return done
 
-    monkeypatch.setattr(control, "_signal", lose_the_target)
-    with pytest.raises(processes.Refused, match="exited"):
-        control.freeze(parent, time.time(), "a1")
+    monkeypatch.setattr(control, "_signal", signal_and_kill)
+
+
+def test_what_a_target_started_stays_frozen_when_it_ends(family, control, monkeypatch):
+    """Even though it no longer belongs to the tree by then."""
+    parent, child = family
+    _kill_after_stopping(control, monkeypatch, parent, child)
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([], "exited")
+    assert _state(control, child) == "T"
+    control.thaw(freeze_id="a1")
     assert _state(control, child) == "S"
     os.kill(child, signal.SIGKILL)
+
+
+def test_a_target_that_ends_alone_is_reported_as_ended(spawn, control, monkeypatch):
+    proc = spawn("exec sleep 60")
+    _kill_after_stopping(control, monkeypatch, proc.pid, proc.pid)
+    with pytest.raises(processes.Refused, match="exited"):
+        control.freeze(proc.pid, time.time(), "a1")
+
+
+def test_a_slow_identification_does_not_cost_the_freeze(family, control, monkeypatch):
+    parent, child = family
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.6)
+    asked = []
+
+    def executable(pid):
+        asked.append((pid, control.table.look(pid).state))
+        while asked[-1][1] != "T" and not control.table.late():
+            time.sleep(0.01)
+        return ""
+
+    monkeypatch.setattr(control.table, "executable", executable)
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([], "")
+    assert (_state(control, parent), _state(control, child)) == ("T", "T")
+    # The first used up the time there was for asking. Both were asked again.
+    assert [state for _, state in asked] == ["S", "T", "T"]
+    assert {pid for pid, _ in asked[1:]} == {parent, child}
+
+
+def test_a_service_of_ours_is_let_go_with_everything_else(family, control, monkeypatch):
+    parent, child = family
+    marker = {("0:52", "/m/_data")}
+    reads = []
+    monkeypatch.setattr(control.table, "own_mounts", lambda: reads.append(1) or marker)
+    monkeypatch.setattr(
+        control.table, "is_sentinel", lambda pid, own: own == marker and pid == child
+    )
+    with pytest.raises(processes.Refused, match="Sentinel"):
+        control.freeze(parent, time.time(), "a1")
+    assert (_state(control, parent), _state(control, child)) == ("S", "S")
+    assert len(reads) == 1
+
+
+def _later(control, monkeypatch, limit, change):
+    """Let ``change`` alter every listing but the first, under a new limit."""
+    real, listings = control.table.all, []
+
+    def listing():
+        table = real()
+        listings.append(1)
+        if len(listings) > 1:
+            monkeypatch.setattr(processes, "_MAX_PROCESSES", limit)
+        return change(table, len(listings))
+
+    monkeypatch.setattr(control.table, "all", listing)
+
+
+def test_a_tree_that_outgrows_the_limit_is_frozen_as_far_as_it_was_seen(
+    family, control, monkeypatch
+):
+    parent, child = family
+
+    def hide_child_at_first(table, listing):
+        if listing == 1:
+            del table[child]
+        return table
+
+    _later(control, monkeypatch, 1, hide_child_at_first)
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([], "growing")
+    assert (_state(control, parent), _state(control, child)) == ("T", "T")
+    monkeypatch.undo()
+    control.thaw(freeze_id="a1")
+    assert (_state(control, parent), _state(control, child)) == ("S", "S")
+
+
+def test_processes_that_have_ended_do_not_count_towards_the_limit(
+    family, control, monkeypatch
+):
+    parent, _ = family
+
+    def add_ended(table, listing):
+        gone = range(10_000_000, 10_000_005 if listing > 1 else 10_000_000)
+        return {**table, **{n: processes.Proc(n, parent, "Z", 1) for n in gone}}
+
+    _later(control, monkeypatch, 2, add_ended)
+    assert control.freeze(parent, time.time(), "a1")["incomplete"] == ""
+
+
+def test_only_so_much_is_read_about_mounts(tmp_path, monkeypatch):
+    """Anyone can create mounts, and the list is read for every process."""
+    line = "37 35 0:52 /m/_data /run/sentinel-protected ro - ext4 /dev/sda rw\n"
+    own = processes._shared_mounts(line)
+    (tmp_path / "7").mkdir()
+    (tmp_path / "7" / "stat").write_text("7 (a) S 1 " + "0 " * 17 + "99 0")
+    mountinfo = tmp_path / "7" / "mountinfo"
+    table = processes.ProcessTable(str(tmp_path))
+    mountinfo.write_text(line)
+    assert table.is_sentinel(7, own)
+    mountinfo.write_text(line + "x" * processes._MAX_MOUNTINFO)
+    assert not table.is_sentinel(7, own)
 
 
 # Traces its child, which is then only ever stopped on the tracer's behalf.
@@ -318,8 +429,7 @@ def test_a_process_traced_from_outside_cannot_be_promised_to_stay_frozen(
 ):
     _, child = traced
     monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.2)
-    with pytest.raises(processes.Refused, match="did not stop"):
-        control.freeze(child, time.time(), "a1")
+    assert control.freeze(child, time.time(), "a1")["not_stopped"] == [child]
 
 
 def test_what_cannot_be_identified_while_it_runs_is_identified_once_stopped(
@@ -386,12 +496,12 @@ def test_a_decoy_cannot_make_a_tree_unfreezable(spawn, control, monkeypatch):
     assert control.freeze(proc.pid, time.time(), "a1")["processes"]
 
 
-def test_what_cannot_be_identified_is_not_frozen(spawn, control, monkeypatch):
+def test_what_cannot_be_identified_stays_frozen(spawn, control, monkeypatch):
+    """Only what is known to be protected is let go."""
     proc = spawn("sleep 60")
     monkeypatch.setattr(control.table, "executable", lambda pid: "")
-    with pytest.raises(processes.Refused, match="identified"):
-        control.freeze(proc.pid, time.time(), "a1")
-    _wait(lambda: control.table.get(proc.pid).state == "S")
+    control.freeze(proc.pid, time.time(), "a1")
+    assert _state(control, proc.pid) == "T"
 
 
 def test_services_that_undo_our_work_are_recognised():

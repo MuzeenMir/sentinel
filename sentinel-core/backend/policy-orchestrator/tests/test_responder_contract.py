@@ -21,7 +21,7 @@ import firewall
 import processes
 import responder
 from _lib import responder_wire
-from containment import Containment, ContainmentError, describe
+from containment import Containment, ContainmentError, describe, state_of
 from vendors.host_responder import HostResponderAdapter
 from vendors.vendor_factory import VendorFactory
 
@@ -108,10 +108,12 @@ def test_a_partial_freeze_is_recorded_reported_and_undone(node, monkeypatch):
             node.control, "_signal", lambda p, n: p.pid == child or real(p, n)
         )
         store = Store()
-        assert _freeze(store, parent.pid)["not_stopped"] == [child]
+        answer = _freeze(store, parent.pid)
+        assert (answer["rollback_state"], answer["not_stopped"]) == ("partial", [child])
         assert store.apply_result["not_stopped"] == [child]
         shown = describe(store.rules)
         assert (shown["process_count"], shown["not_stopped"]) == (1, [child])
+        assert state_of({"rollback_state": "active", "rules": store.rules}) == "partial"
         assert _state(node, parent.pid) == "T"
 
         assert HostResponderAdapter().remove_rules(store.rules)["success"]

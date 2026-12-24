@@ -9,7 +9,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from _lib import responder_wire
+from containment import Containment, state_of
 from enforcement_actions import EnforcementActionStore
+from enforcement_reaper import EnforcementReaper
+from vendors.vendor_factory import VendorFactory
 
 psycopg2 = pytest.importorskip("psycopg2")
 
@@ -116,3 +120,44 @@ def test_an_undo_that_failed_is_due_whatever_its_expiry_was(sql, app, owner):
     app.mark_revert_failed(action, reason="x", tenant_id=1)
     sql("UPDATE enforcement_actions SET next_retry_at = NOW()")
     assert [c["action_id"] for c in owner.claim_expired_actions()] == [action]
+
+
+@pytest.mark.parametrize("ending", ["expiry", "release", "kept and released"])
+def test_a_partial_freeze_ends_like_any_other(sql, app, owner, ending):
+    """Partial is how it is shown. A state of its own could be forgotten by one
+    of these queries, and the processes would stay frozen for good."""
+    frozen = {"freeze_id": "f", "processes": [[42, 7]], "boot_id": "b",
+              "not_stopped": [43], "incomplete": "growing"}  # fmt: skip
+    rules = [{"kind": "process", "pid": 42, "seen_at": 1.0, "name": "x"}]
+    calls = []
+
+    def respond(operation, **arguments):
+        calls.append((operation, arguments))
+        return frozen if operation == "freeze" else {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(responder_wire, "call", respond)
+        containment = Containment(app, VendorFactory(), lambda *a, **k: None)
+        action = containment.apply(
+            rules=rules, vendor_name="host", reference="r", ttl_seconds=60,
+            approver="mir", tenant_id=1, detail={},
+        )  # fmt: skip
+        assert action["rollback_state"] == "partial"
+        assert _state(sql) == [("active",)]
+        (row,) = app.list_actions(tenant_id=1)
+        assert state_of(row) == "partial"
+
+        if ending == "expiry":
+            sql("UPDATE enforcement_actions SET expires_at = NOW() - INTERVAL '1 s'")
+            reaper = EnforcementReaper(
+                store=owner, vendor_factory=VendorFactory(), audit_log=lambda *a, **k: 0
+            )
+            assert reaper.run_once()["reverted"] == 1
+        else:
+            if ending == "kept and released":
+                assert app.confirm_permanent(action["action_id"], tenant_id=1)
+                assert state_of(app.list_actions(tenant_id=1)[0]) == "partial"
+            containment.release(action["action_id"], approver="mir", tenant_id=1)
+    undo = {"processes": [[42, 7]], "boot_id": "b", "freeze_id": "f"}
+    assert calls[1:] == [("thaw", undo)]
+    assert _state(sql) == [("reverted",)]

@@ -10,7 +10,9 @@ import {
   containmentApi,
   failureReason,
   untilText,
+  type EnforcementAction,
 } from "../services/containment";
+import { PartialFreezeWarning } from "../components/PartialFreezeWarning";
 import { ProposalCard } from "../components/ProposalCard";
 
 const SEVERITY_STYLES: Record<string, string> = {
@@ -27,7 +29,9 @@ const SEVERITY_STYLES: Record<string, string> = {
  * this page or by opening a proposal. Advisory-only invariant preserved.
  */
 export function Approvals() {
-  const [confirmedIds, setConfirmedIds] = useState<Record<string, string>>({});
+  const [confirmedIds, setConfirmedIds] = useState<
+    Record<string, EnforcementAction>
+  >({});
 
   const query = useQuery({
     queryKey: ["copilot", "proposals"],
@@ -40,7 +44,7 @@ export function Approvals() {
     onSuccess: (action, proposal) => {
       setConfirmedIds((m) => ({
         ...m,
-        [proposal.proposal_id]: `In force ${untilText(action.expires_at)}.`,
+        [proposal.proposal_id]: action,
       }));
     },
   });
@@ -147,10 +151,15 @@ export function Approvals() {
               )}
 
             {confirmedIds[item.proposal.proposal_id] && (
-              <p className="flex items-center gap-2 text-sm text-emerald-400">
-                <CheckCircle2 className="h-4 w-4" />
-                {confirmedIds[item.proposal.proposal_id]}
-              </p>
+              <>
+                <p className="flex items-center gap-2 text-sm text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4" />
+                  {`In force ${untilText(confirmedIds[item.proposal.proposal_id].expires_at)}.`}
+                </p>
+                <PartialFreezeWarning
+                  action={confirmedIds[item.proposal.proposal_id]}
+                />
+              </>
             )}
           </div>
         ))}

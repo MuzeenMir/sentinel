@@ -34,6 +34,7 @@ from containment import (  # noqa: E402
     EvidenceStore,
     clamp_ttl,
     describe,
+    state_of,
 )
 from enforcement_actions import EnforcementActionStore, _connect_pg  # noqa: E402
 from proposal_approval import verify_approved_proposal  # noqa: E402
@@ -765,7 +766,7 @@ def list_containment():
             "actions": [
                 {
                     "action_id": row["action_id"],
-                    "state": row["rollback_state"],
+                    "state": state_of(row),
                     "permanent": row["confirmed_permanent"],
                     "created_at": row["created_at"].isoformat(),
                     "expires_at": row["expires_at"].isoformat()

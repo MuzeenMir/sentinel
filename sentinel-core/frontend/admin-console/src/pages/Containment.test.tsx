@@ -100,6 +100,24 @@ describe("Containment", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    [{ not_stopped: [43, 44] }, "Partly frozen: 2 processes still running."],
+    [{ not_stopped: [43] }, "Partly frozen: 1 process still running."],
+    [{ incomplete: "growing" }, /was still starting new processes/],
+    [{ incomplete: "exited" }, /ended while it was being frozen/],
+  ])("warns when a freeze missed something: %o", async (missed, warning) => {
+    list.mockResolvedValue(
+      overview([{ ...FROZEN, state: "partial", ...missed }]),
+    );
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent(warning);
+    expect(screen.getByText("python partly frozen")).toBeInTheDocument();
+    // It is in force, and can be ended like any other.
+    expect(
+      screen.getByRole("button", { name: "Release now" }),
+    ).toBeInTheDocument();
+  });
+
   it("does not present an outage as nothing contained", async () => {
     list.mockRejectedValue(new Error("down"));
     show();

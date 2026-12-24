@@ -24,6 +24,7 @@ _CLOCK_SLACK_SMALL_PID_SPACE = 2.0
 _LARGE_PID_SPACE = 4_194_304
 _MAX_PROCESSES = 5000
 _THREAD_TRIES = 20
+_MAX_MOUNTINFO = 1_000_000
 # For a whole freeze. Well inside the time a caller waits for an answer.
 _STOP_TIMEOUT = 5.0
 SOCKET_DIRECTORY = "/run/sentinel"
@@ -71,11 +72,11 @@ class ProcessTable:
     def late(self) -> bool:
         return time.monotonic() > self.deadline
 
-    def _read(self, *parts: str) -> str:
+    def _read(self, *parts: str, limit: int = -1) -> str:
         with open(
             os.path.join(self.root, *parts), encoding="utf-8", errors="replace"
         ) as f:
-            return f.read()
+            return f.read(limit)
 
     def _stat(self, directory: str) -> list[str] | None:
         """The fields after the name, or None if it has gone."""
@@ -179,14 +180,19 @@ class ProcessTable:
             self._link(1, "ns", "pid"),
         )
 
-    def is_sentinel(self, pid: int) -> bool | None:
-        """Whether this process belongs to a service that undoing depends on.
-        None if that cannot be told."""
-        theirs = self._ask(pid, lambda d: self._read(d, "mountinfo"))
-        if theirs is None:
-            return None
-        ours = _shared_mounts(self._read("self", "mountinfo"))
-        return bool(ours & _shared_mounts(theirs))
+    def is_sentinel(self, pid: int, own_mounts: set[tuple[str, str]]) -> bool:
+        """Whether this process certainly belongs to a service that undoing
+        depends on. Those have few mounts. Anyone can create very many."""
+        mounts = self._ask(pid, self._mounts)
+        return bool(mounts and own_mounts & _shared_mounts(mounts))
+
+    def own_mounts(self) -> set[tuple[str, str]]:
+        return _shared_mounts(self._mounts("self"))
+
+    def _mounts(self, directory: str) -> str:
+        """The mounts, or nothing if there are more than we care to read."""
+        text = self._read(directory, "mountinfo", limit=_MAX_MOUNTINFO + 1)
+        return "" if len(text) > _MAX_MOUNTINFO else text
 
     def tracers(self, pid: int) -> set[int]:
         """The processes that trace a thread of ``pid``."""
@@ -236,16 +242,19 @@ def _identities(held: dict[str, list[list[int]]]) -> set[tuple[int, int]]:
     return {(pid, ticks) for frozen in held.values() for pid, ticks in frozen}
 
 
-def tree(table: dict[int, Proc], root: int) -> list[Proc]:
+def tree(table: dict[int, Proc], *roots: int) -> list[Proc]:
+    """The ``roots`` that exist and everything under them, each once."""
     children: dict[int, list[Proc]] = {}
     for proc in table.values():
         children.setdefault(proc.ppid, []).append(proc)
-    out, queue = [], [table[root]] if root in table else []
+    out: dict[int, Proc] = {}
+    queue = [table[root] for root in reversed(roots) if root in table]
     while queue:
         proc = queue.pop()
-        out.append(proc)
-        queue += children.get(proc.pid, [])
-    return out
+        if proc.pid not in out:
+            out[proc.pid] = proc
+            queue += children.get(proc.pid, [])
+    return list(out.values())
 
 
 class ProcessControl:
@@ -262,8 +271,8 @@ class ProcessControl:
 
         ``freeze_id`` is enough to undo this, even if nobody hears the answer.
 
-        What does not stop in time is listed as ``not_stopped``. The rest stays
-        frozen all the same, or one stubborn process could free the others.
+        What is not seen to stop in time is listed as ``not_stopped``. Running
+        out of time never resumes anything, or stalling would be a way out.
         """
         self.table.deadline = time.monotonic() + _STOP_TIMEOUT
         try:
@@ -281,11 +290,17 @@ class ProcessControl:
         if not freeze_id or freeze_id in held:
             raise Refused("a freeze needs an id that is not in use")
         elsewhere = _identities(held)
+        own_mounts = self.table.own_mounts()
 
-        known: set[tuple[int, int]] = set()
-        unclear: list[Proc] = []
+        known: dict[tuple[int, int], Proc] = {}
         ours: dict[tuple[int, int], bool] = {}  # and whether we saw it running
-        still: set[tuple[int, int]] = set()  # stopped or ended when last seen
+        seen: dict[tuple[int, int], str] = {}  # stopped or ended when last seen
+        root = (target.pid, target.ticks)
+        exited = growing = False
+        deadline = self.table.deadline
+        # Looking first must leave time for stopping. Everything is looked at
+        # again, more closely, once it holds still.
+        check_until = deadline - _STOP_TIMEOUT / 2
 
         def stop(procs: list[Proc], running: bool = True) -> None:
             new = [p for p in procs if (p.pid, p.ticks) not in ours]
@@ -296,25 +311,36 @@ class ProcessControl:
                 self._hold(held)
                 ours.update({(p.pid, p.ticks): running for p in new})
             if running:
-                still.difference_update((p.pid, p.ticks) for p in procs)
                 for proc in procs:
+                    seen.pop((proc.pid, proc.ticks), None)
                     self._signal(proc, signal.SIGSTOP)
+
+        def listing() -> list[Proc]:
+            # What we stopped is followed by itself too. It leaves the tree if
+            # the process it was started by ends.
+            table = self.table.all()
+            roots = [
+                pid
+                for pid, ticks in (root, *ours)
+                if pid in table and table[pid].ticks == ticks
+            ]
+            found = tree(table, *roots)
+            return [p for p in found if not growing or (p.pid, p.ticks) in known]
 
         try:
             # A stopped process cannot start another. So once a whole pass finds
             # everything still, and the tree unchanged after it, that is all.
             while True:
-                members = tree(self.table.all(), pid)
-                if not members or members[0].ticks != target.ticks:
-                    raise Refused("the process has exited")
+                members = listing()
                 new = [p for p in members if (p.pid, p.ticks) not in known]
-                if ours and len(known) + len(new) > _MAX_PROCESSES:
-                    break  # it is forking to get away; keep what there is
-                unidentified = self._check(new, len(known))
-                if self.table.late():
-                    break
-                known |= {(p.pid, p.ticks) for p in new}
-                unclear += unidentified
+                if sum(p.state not in "ZX" for p in members) > _MAX_PROCESSES:
+                    if not ours:
+                        raise Refused("the process tree is too large")
+                    growing = True  # stop these, and look for no more
+                self.table.deadline = check_until
+                self._check(new)
+                self.table.deadline = deadline
+                known |= {(p.pid, p.ticks): p for p in new}
 
                 # Whatever is plainly running is stopped before the closer look
                 # at the others, which may take a while.
@@ -326,51 +352,68 @@ class ProcessControl:
                         continue
                     key = (proc.pid, proc.ticks)
                     state = self.table.state(proc.pid)
-                    if state == "Z" and proc is members[0]:
-                        raise Refused("the process has exited")
                     if state in "TZ" or (state == "t" and self._held_still(proc, ours)):
-                        still.add(key)
+                        seen[key] = state
                         # What another freeze stopped is ours as well, so that
                         # it stays frozen when that one ends. What someone else
                         # paused is not: thawing must not resume it.
                         if state == "T" and key in elsewhere:
                             stop([proc], running=False)
-                    elif state != "?":
+                    elif state != "?" or (proc.state != "T" and key not in seen):
                         awake.append(proc)
                 stop(awake)
+
+                exited = exited or seen.get(root) == "Z" or self._gone(root)
+                if exited and not ours:
+                    raise Refused("the process has exited")
+                if self.table.late():
+                    # New ones after the first pass were started meanwhile.
+                    growing = growing or 0 < len(new) < len(known)
+                    break
+                if running or awake:
+                    time.sleep(0.002)
+                elif growing or listing() == members:
+                    break
+
+            # Only a positive match lets anything go again. What cannot be told,
+            # or was not reached in time, stays as it is.
+            self.table.deadline = time.monotonic() + _STOP_TIMEOUT / 2
+            for proc in known.values():
                 if self.table.late():
                     break
-                if not running and not awake:
-                    if tree(self.table.all(), pid) == members:
-                        break
-                    continue
-                time.sleep(0.002)
+                self._refuse_protected(proc)
+                if self.table.is_sentinel(proc.pid, own_mounts):
+                    raise Refused("this would freeze Sentinel itself")
 
-            self.table.deadline = math.inf
-            for proc in unclear:
-                # It holds still now, so there is no excuse left.
-                if (
-                    (proc.pid, proc.ticks) in still
-                    and not self._identify(proc)
-                    and self._alive(proc)
-                ):
-                    raise Refused(f"pid {proc.pid} cannot be identified")
+            def ended(key: tuple[int, int]) -> bool:
+                return seen.get(key) == "Z" or self._gone(key)
+
             if not any(ours.values()):
                 raise Refused("nothing was running to freeze")
-            if not any(running and key in still for key, running in ours.items()):
-                raise Refused(f"pid {pid} did not stop")
+            if exited and all(ended(key) for key in ours):
+                raise Refused("the process has exited")
+            not_stopped = sorted(
+                key[0]
+                for key in ((p.pid, p.ticks) for p in members)
+                if key not in seen and not ended(key)
+            )
         except BaseException:
             self.table.deadline = math.inf
             self.thaw(freeze_id=freeze_id)
             raise
+        # The journal has every process. The answer has to fit in a message.
         return {
             "boot_id": self.table.boot_id(),
-            "processes": [list(key) for key in ours],
+            "processes": [list(key) for key in ours][: 2 * _MAX_PROCESSES],
             "freeze_id": freeze_id,
-            "not_stopped": sorted(
-                p.pid for p in members if (p.pid, p.ticks) not in still
-            )[:_MAX_PROCESSES],
+            "not_stopped": not_stopped[:_MAX_PROCESSES],
+            # Why something may be running that is not in either list.
+            "incomplete": "growing" if growing else "exited" if exited else "",
         }
+
+    def _gone(self, key: tuple[int, int]) -> bool:
+        proc = self.table.look(key[0])
+        return proc is None or proc.ticks != key[1]
 
     def _held_still(self, proc: Proc, ours: Container[tuple[int, int]]) -> bool:
         """Whether a traced process is stopped by a tracer that is frozen too.
@@ -434,35 +477,22 @@ class ProcessControl:
             os.fsync(f.fileno())
         os.replace(partial, self.journal)
 
-    def _check(self, members: list[Proc], already: int) -> list[Proc]:
-        """Refuse what must not be frozen. Returns what could not be told yet."""
-        if len(members) + already > _MAX_PROCESSES:
-            raise Refused("the process tree is too large")
+    def _check(self, members: list[Proc]) -> None:
+        """Refuse what can quickly be told must not be frozen."""
         ours = self._own_ancestry()
         for proc in members:
             if proc.pid <= 2 or proc.ppid == 2:
                 raise Refused("the kernel and init cannot be frozen")
             if proc.pid in ours:
                 raise Refused("this would freeze Sentinel itself")
-        return [proc for proc in members if not self._identify(proc)]
+        for proc in members:
+            if not self.table.late():
+                self._refuse_protected(proc)
 
-    def _identify(self, proc: Proc) -> bool:
-        """False if it cannot be told what this is."""
+    def _refuse_protected(self, proc: Proc) -> None:
         executable = self.table.executable(proc.pid)
         if executable in _PROTECTED and self.table.runs_as_host_root(proc.pid):
             raise Refused(f"this would freeze {executable}, which the host depends on")
-        sentinel = self.table.is_sentinel(proc.pid)
-        if sentinel:
-            raise Refused("this would freeze Sentinel itself")
-        return bool(executable) and sentinel is not None
-
-    def _alive(self, proc: Proc) -> bool:
-        current = self.table.get(proc.pid)
-        return (
-            current is not None
-            and current.ticks == proc.ticks
-            and current.state not in "ZX"
-        )
 
     def _own_ancestry(self) -> set[int]:
         out: set[int] = set()

@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 MIN_TTL = 60
 MAX_TTL = 86_400
+# What a freeze says about the processes it did not reach.
+_MISSED = ("not_stopped", "incomplete")
 _ALERT_REF = re.compile(r"alert-(\d{1,18})")
 
 
@@ -139,7 +141,9 @@ class Containment:
             raise ContainmentError("Failed to record enforcement", 500)
 
         # Only present when a freeze did not reach everything.
-        partial = {k: result[k] for k in ("not_stopped",) if result.get(k)}
+        missed = {k: result[k] for k in _MISSED if result.get(k)}
+        # The record stays "active": it expires and is undone like any other.
+        state = "partial" if missed else "active"
         self._audit_outcome(
             "enforcement_applied",
             tenant_id=tenant_id,
@@ -149,16 +153,16 @@ class Containment:
                 "action_id": action_id,
                 "vendor": vendor_name,
                 "expires_at": expires_at.isoformat(),
-                "rollback_state": "active",
-                **partial,
+                "rollback_state": state,
+                **missed,
             },
         )
         return {
             "action_id": action_id,
             "expires_at": expires_at.isoformat(),
-            "rollback_state": "active",
+            "rollback_state": state,
             "approver": approver,
-            **partial,
+            **missed,
         }
 
     def _audit_outcome(self, event: str, **fields: Any) -> None:
@@ -320,6 +324,22 @@ class EvidenceStore:
         )
 
 
+def state_of(row: dict[str, Any]) -> str:
+    """The state of a stored action as people should see it.
+
+    Whether a freeze reached everything is read from its result. It is not a
+    state in the database, where every query that undoes things must know them.
+    """
+    state = row["rollback_state"]
+    if state in ("active", "confirmed") and any(
+        (rule.get("frozen") or {}).get(key)
+        for rule in row["rules"] or []
+        for key in _MISSED
+    ):
+        return "partial"
+    return state
+
+
 def describe(rules: list[dict[str, Any]]) -> dict[str, Any]:
     """A short account of an action for display."""
     rule = (rules or [{}])[0]
@@ -333,6 +353,7 @@ def describe(rules: list[dict[str, Any]]) -> dict[str, Any]:
             "pid": rule.get("pid"),
             "process_count": len(reached),
             "not_stopped": missed,
+            "incomplete": frozen.get("incomplete") or "",
             "chain_id": rule.get("chain_id"),
             "alert_id": rule.get("alert_id"),
         }

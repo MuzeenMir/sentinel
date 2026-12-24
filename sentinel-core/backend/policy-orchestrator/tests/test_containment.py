@@ -15,6 +15,7 @@ from containment import (
     EvidenceStore,
     clamp_ttl,
     describe,
+    state_of,
 )
 from policies.rule_generator import RuleGenerator
 from validation.policy_validator import PolicyValidator
@@ -376,6 +377,20 @@ def test_only_address_blocks_are_restored(responder):
         ]
     )
     assert responder.calls == [("block", {"address": "203.0.113.5/32"})]
+
+
+@pytest.mark.parametrize("missed", [{"not_stopped": [43]}, {"incomplete": "growing"}])
+def test_a_partial_freeze_is_shown_as_one_only_while_in_force(missed):
+    rules = [{"kind": "process", "name": "sh", "frozen": {**FROZEN, **missed}}]
+    shown = {
+        state: state_of({"rollback_state": state, "rules": rules})
+        for state in ("pending", "active", "confirmed", "reverted", "revert_failed")
+    }
+    assert shown == {
+        "pending": "pending", "active": "partial", "confirmed": "partial",
+        "reverted": "reverted", "revert_failed": "revert_failed",
+    }  # fmt: skip
+    assert state_of({"rollback_state": "active", "rules": []}) == "active"
 
 
 # --- evidence ----------------------------------------------------------------------
