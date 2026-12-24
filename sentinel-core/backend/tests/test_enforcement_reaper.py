@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
+import pytest
+
 
 POLICY_ORCH_DIR = Path(__file__).resolve().parents[1] / "policy-orchestrator"
 if str(POLICY_ORCH_DIR) not in sys.path:
@@ -199,10 +201,8 @@ def test_the_reaper_outlives_a_database_restart(monkeypatch):
     monkeypatch.setattr(enforcement_reaper.time, "sleep", sleep)
     monkeypatch.setattr(sys, "argv", ["enforcement_reaper.py"])
     monkeypatch.delenv("NODE_RESPONDER_KEY", raising=False)
-    try:
+    with pytest.raises(Stop):
         enforcement_reaper.main()
-    except Stop:
-        pass
     # The failed cycle does not count as a sign of life.
     assert (len(cycles), len(beats)) == (3, 2)
 

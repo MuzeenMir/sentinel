@@ -105,6 +105,11 @@ describe("Containment", () => {
     [{ not_stopped: [43] }, "Partly frozen: 1 process still running."],
     [{ incomplete: "growing" }, /was still starting new processes/],
     [{ incomplete: "exited" }, /ended while it was being frozen/],
+    [{ incomplete: "timeout" }, /not enough time to check everything/],
+    [
+      { not_stopped: [43], incomplete: "timeout" },
+      "Partly frozen: 1 process still running. There was not enough time to check everything.",
+    ],
   ])("warns when a freeze missed something: %o", async (missed, warning) => {
     list.mockResolvedValue(
       overview([{ ...FROZEN, state: "partial", ...missed }]),

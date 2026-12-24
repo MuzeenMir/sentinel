@@ -110,8 +110,7 @@ ctypes.CDLL(None).pthread_exit(None)
 def test_a_process_whose_first_thread_ended_can_be_frozen(spawn, control, tmp_path):
     ticks = tmp_path / "ticks"
     proc = spawn(f"exec {sys.executable} -c '{_LEADERLESS}' {ticks}")
-    stat = f"/proc/{proc.pid}/stat"
-    _wait(lambda: ") Z " in open(stat).read() and ticks.exists())
+    _wait(lambda: control.table.look(proc.pid).state == "Z" and ticks.exists())
     assert control.table.executable(proc.pid) == os.path.realpath(sys.executable)
 
     frozen = control.freeze(proc.pid, time.time(), "a1")
@@ -191,7 +190,7 @@ def test_a_member_that_will_not_stop_does_not_release_the_others(
         lambda proc, number: proc.pid == child or real_signal(proc, number),
     )
     frozen = control.freeze(parent, time.time(), "a1")
-    assert frozen["not_stopped"] == [child]
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([child], "timeout")
     assert {pid for pid, _ in frozen["processes"]} == {parent, child}
     assert (_state(control, parent), _state(control, child)) == ("T", "S")
 
@@ -293,6 +292,53 @@ def test_what_a_target_started_stays_frozen_when_it_ends(family, control, monkey
     control.thaw(freeze_id="a1")
     assert _state(control, child) == "S"
     os.kill(child, signal.SIGKILL)
+
+
+def test_a_member_that_ended_unseen_may_have_left_something_running(
+    family, control, monkeypatch
+):
+    """What it had started by then is no longer in the tree."""
+    parent, child = family
+    real = control._signal
+
+    def end_instead_of_stopping(proc, number):
+        if proc.pid == child and number == signal.SIGSTOP:
+            os.kill(child, signal.SIGKILL)
+            _wait(lambda: control.table.look(child).state == "Z")
+        return real(proc, number)
+
+    monkeypatch.setattr(control, "_signal", end_instead_of_stopping)
+    frozen = control.freeze(parent, time.time(), "a1")
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([], "exited")
+    assert _state(control, parent) == "T"
+
+
+def test_what_had_ended_before_the_freeze_does_not_make_it_partial(spawn, control):
+    proc = spawn("true & exec sleep 60")  # which never collects its child
+    _wait(
+        lambda: [p.state for p in processes.tree(control.table.all(), proc.pid)][1:]
+        == ["Z"]
+    )
+    frozen = control.freeze(proc.pid, time.time(), "a1")
+    assert (frozen["not_stopped"], frozen["incomplete"]) == ([], "")
+
+
+def test_a_last_look_that_finds_nothing_new_counts_even_if_late(
+    spawn, control, monkeypatch
+):
+    proc = spawn("exec sleep 60")
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.3)
+    real, states = control.table.all, []
+
+    def listing():
+        if "T" in states:
+            time.sleep(0.4)
+        table = real()
+        states.append(table[proc.pid].state)
+        return table
+
+    monkeypatch.setattr(control.table, "all", listing)
+    assert control.freeze(proc.pid, time.time(), "a1")["incomplete"] == ""
 
 
 def test_a_target_that_ends_alone_is_reported_as_ended(spawn, control, monkeypatch):
@@ -812,7 +858,8 @@ def test_lifting_is_not_limited_to_what_may_be_blocked():
         scripts.append(script)
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
-    assert firewall.Firewall(nft).remove("10.0.0.0/8", "blocked")["removed"]
+    lifted = firewall.Firewall(nft).remove("10.0.0.0/8", "blocked")
+    assert lifted["removed"]
     assert "delete element inet sentinel blocked4 { 10.0.0.0/8 }" in scripts[-1]
 
 

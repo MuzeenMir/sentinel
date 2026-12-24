@@ -5,7 +5,7 @@ import type { CopilotProposal } from "./copilot";
 /** What a freeze could not confirm as stopped. Absent if there was nothing. */
 export interface MissedByFreeze {
   not_stopped?: number[];
-  incomplete?: "" | "growing" | "exited";
+  incomplete?: "" | "growing" | "exited" | "timeout";
 }
 
 export interface EnforcementAction extends MissedByFreeze {

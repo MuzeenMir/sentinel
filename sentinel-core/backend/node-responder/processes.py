@@ -296,7 +296,8 @@ class ProcessControl:
         ours: dict[tuple[int, int], bool] = {}  # and whether we saw it running
         seen: dict[tuple[int, int], str] = {}  # stopped or ended when last seen
         root = (target.pid, target.ticks)
-        exited = growing = False
+        stopped: set[tuple[int, int]] = set()  # at any time
+        exited = growing = complete = False
         deadline = self.table.deadline
         # Looking first must leave time for stopping. Everything is looked at
         # again, more closely, once it holds still.
@@ -347,6 +348,7 @@ class ProcessControl:
                 running = [p for p in members if p.state not in "TtZX"]
                 stop(running)
                 awake = []
+                unsure = False
                 for proc in members:
                     if proc.state not in "TtZX":
                         continue
@@ -354,6 +356,8 @@ class ProcessControl:
                     state = self.table.state(proc.pid)
                     if state in "TZ" or (state == "t" and self._held_still(proc, ours)):
                         seen[key] = state
+                        if state != "Z":
+                            stopped.add(key)
                         # What another freeze stopped is ours as well, so that
                         # it stays frozen when that one ends. What someone else
                         # paused is not: thawing must not resume it.
@@ -361,19 +365,22 @@ class ProcessControl:
                             stop([proc], running=False)
                     elif state != "?" or (proc.state != "T" and key not in seen):
                         awake.append(proc)
+                    else:
+                        unsure = True
                 stop(awake)
 
                 exited = exited or seen.get(root) == "Z" or self._gone(root)
                 if exited and not ours:
                     raise Refused("the process has exited")
+                if not (running or awake or unsure):
+                    if growing or listing() == members:
+                        complete = True
+                        break
                 if self.table.late():
                     # New ones after the first pass were started meanwhile.
                     growing = growing or 0 < len(new) < len(known)
                     break
-                if running or awake:
-                    time.sleep(0.002)
-                elif growing or listing() == members:
-                    break
+                time.sleep(0.002)
 
             # Only a positive match lets anything go again. What cannot be told,
             # or was not reached in time, stays as it is.
@@ -392,6 +399,12 @@ class ProcessControl:
                 raise Refused("nothing was running to freeze")
             if exited and all(ended(key) for key in ours):
                 raise Refused("the process has exited")
+            # Whatever ended while we worked may have started something first,
+            # and that has left the tree.
+            exited = exited or any(
+                proc.state not in "ZX" and key not in stopped and ended(key)
+                for key, proc in known.items()
+            )
             not_stopped = sorted(
                 key[0]
                 for key in ((p.pid, p.ticks) for p in members)
@@ -401,14 +414,19 @@ class ProcessControl:
             self.table.deadline = math.inf
             self.thaw(freeze_id=freeze_id)
             raise
+        # Why something may be running that is in neither list.
+        reasons = (
+            (growing, "growing"),
+            (exited, "exited"),
+            (not complete, "timeout"),
+        )
         # The journal has every process. The answer has to fit in a message.
         return {
             "boot_id": self.table.boot_id(),
             "processes": [list(key) for key in ours][: 2 * _MAX_PROCESSES],
             "freeze_id": freeze_id,
             "not_stopped": not_stopped[:_MAX_PROCESSES],
-            # Why something may be running that is not in either list.
-            "incomplete": "growing" if growing else "exited" if exited else "",
+            "incomplete": next((why for applies, why in reasons if applies), ""),
         }
 
     def _gone(self, key: tuple[int, int]) -> bool:

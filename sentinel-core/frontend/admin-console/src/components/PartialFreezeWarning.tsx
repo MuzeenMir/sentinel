@@ -1,13 +1,16 @@
 import type { MissedByFreeze } from "../services/containment";
 
+const WHY = {
+  "": "",
+  growing: "It was still starting new processes.",
+  exited:
+    "Something ended while it was being frozen, and what it started may still be running.",
+  timeout: "There was not enough time to check everything.",
+};
+
 function warning({ not_stopped, incomplete }: MissedByFreeze): string | null {
   const count = not_stopped?.length ?? 0;
-  const more =
-    incomplete === "growing"
-      ? "It was still starting new processes."
-      : incomplete === "exited"
-        ? "It ended while it was being frozen, so something it started may still be running."
-        : "";
+  const more = WHY[incomplete ?? ""];
   if (!count) return more && `Partly frozen. ${more}`;
   const processes = `${count} process${count === 1 ? "" : "es"}`;
   return `Partly frozen: ${processes} still running. ${more}`.trim();

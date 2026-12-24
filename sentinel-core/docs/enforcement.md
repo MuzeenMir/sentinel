@@ -55,7 +55,7 @@ was lost, and a process covered by two freezes resumes when the last one ends.
 A freeze has five seconds to see everything stop. Running out of time never
 resumes anything: the freeze stays in force and is shown as partly frozen, with
 the number of processes still running. The same goes for a tree that was still
-growing, or whose first process ended meanwhile. A partial freeze expires and is
+growing, or in which something ended before it was seen to stop. A partial freeze expires and is
 released like any other. Everything is resumed at once if the tree turns out to
 hold something that must not be frozen.
 
@@ -78,6 +78,8 @@ puts address blocks back if a reboot or another tool removed them.
   chain shows its parents, which usually have not.
 - Pid reuse is detected by start time, allowing 30 seconds for clock
   corrections on hosts with a large pid space, 2 seconds otherwise.
+- A freeze follows parents and children. Descendants whose parent exited before
+  the freeze are not found.
 - Freezing does not survive a reboot, because the process does not.
 
 ## Settings
