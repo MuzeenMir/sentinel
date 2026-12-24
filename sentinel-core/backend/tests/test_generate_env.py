@@ -57,3 +57,32 @@ def test_an_existing_file_with_example_secrets_stops_the_install(fresh):
 
 def test_installer_uses_it():
     assert "generate_env.sh" in (_CORE / "install.sh").read_text()
+
+
+def _without(path, *names):
+    lines = path.read_text().splitlines(keepends=True)
+    path.write_text("".join(x for x in lines if x.split("=")[0] not in names))
+
+
+def test_secrets_a_newer_version_needs_are_added(fresh):
+    """An .env from an older release lacks them, and compose then refuses to start."""
+    _run(fresh)
+    env = fresh / ".env"
+    _without(env, "NODE_RESPONDER_KEY", "COPILOT_PROPOSAL_SIGNING_KEY", "POSTGRES_DB")
+    text = env.read_text().replace("GRAFANA_PASSWORD=", "GRAFANA_PASSWORD=\n#")
+    env.write_text(text.rstrip("\n"))  # as an editor may leave it
+    before = _values(env)
+
+    result = _run(fresh)
+
+    assert result.returncode == 0
+    after = _values(env)
+    for name in ("NODE_RESPONDER_KEY", "COPILOT_PROPOSAL_SIGNING_KEY"):
+        assert re.fullmatch(r"[0-9a-f]{64}", after[name])
+        assert name in result.stdout and after[name] not in result.stdout
+    assert after["GRAFANA_PASSWORD"]
+    kept = {k: v for k, v in before.items() if v}
+    assert {k: after[k] for k in kept} == kept
+    # The example names another database than the default this one has used.
+    assert "POSTGRES_DB" not in after
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
