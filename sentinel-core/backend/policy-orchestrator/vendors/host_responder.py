@@ -28,6 +28,16 @@ def _address(rule: Dict[str, Any]) -> str:
     return source if "/" in source else source + str(rule.get("source_cidr") or "")
 
 
+def _recorded(rule: Dict[str, Any]) -> Dict[str, Any]:
+    """``rule`` as it was meant when it was stored.
+
+    Single addresses used to be given /32 whatever their family.
+    """
+    if ":" in str(rule.get("source_ip") or "") and rule.get("source_cidr") == "/32":
+        return {**rule, "source_cidr": "/128"}
+    return rule
+
+
 class HostResponderAdapter(BaseVendorAdapter):
     """Two kinds of rule: freeze a process tree, or block an address."""
 
@@ -107,7 +117,9 @@ class HostResponderAdapter(BaseVendorAdapter):
                         # The answer was lost, but the responder knows.
                         responder_wire.call("thaw", freeze_id=rule["freeze_id"])
                 elif rule.get("action") in _REMOVE:
-                    responder_wire.call(_REMOVE[rule["action"]], address=_address(rule))
+                    responder_wire.call(
+                        _REMOVE[rule["action"]], address=_address(_recorded(rule))
+                    )
             except responder_wire.ResponderError as exc:
                 errors.append(str(exc))
         return {
@@ -122,7 +134,7 @@ class HostResponderAdapter(BaseVendorAdapter):
         Frozen processes are not restored: they do not outlive a reboot.
         """
         for step in self.translate_rules(
-            [r for r in rules if r.get("kind") != "process"]
+            [_recorded(r) for r in rules if r.get("kind") != "process"]
         ):
             responder_wire.call(step["op"], **step["args"])
 

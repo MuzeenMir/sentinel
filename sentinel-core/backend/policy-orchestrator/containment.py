@@ -108,10 +108,10 @@ class Containment:
             raise
         if not result.get("success"):
             logger.error("containment failed: %s", _line(result))
-            if result.get("uncertain"):
-                self._take_back(vendor, action_id, rules, tenant_id)
-            else:
+            if result.get("uncertain") is False:
                 self._discard(action_id, tenant_id)
+            else:
+                self._take_back(vendor, action_id, rules, tenant_id)
             raise ContainmentError(
                 str(result.get("message") or "the enforcement adapter failed"), 502
             )

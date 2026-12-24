@@ -78,6 +78,7 @@ class AWSSecurityGroupAdapter(BaseVendorAdapter):
             return {
                 "success": False,
                 "message": "AWS_SECURITY_GROUP_ID not configured",
+                "uncertain": False,
             }
 
         translated = self.translate_rules(rules)
@@ -172,11 +173,12 @@ class AWSSecurityGroupAdapter(BaseVendorAdapter):
     def _apply_permissions(self, translated: List[Dict[str, Any]]) -> Dict[str, Any]:
         errors: List[str] = []
         applied = 0
+        answered = True
 
         try:
             client = self._get_client()
         except RuntimeError as exc:
-            return {"success": False, "message": str(exc)}
+            return {"success": False, "message": str(exc), "uncertain": False}
 
         for t in translated:
             perm = t["ip_permission"]
@@ -221,6 +223,7 @@ class AWSSecurityGroupAdapter(BaseVendorAdapter):
                     errors.append(f"rule {t.get('rule_id')}: {msg}")
                     logger.error("AWS SG apply error: %s", msg)
             except Exception as exc:
+                answered = False  # such as a timeout, after which it may apply
                 errors.append(f"rule {t.get('rule_id')}: {exc}")
                 logger.error("AWS SG apply error: %s", exc)
 
@@ -232,6 +235,7 @@ class AWSSecurityGroupAdapter(BaseVendorAdapter):
                 ),
                 "errors": errors,
                 "enforce_mode": True,
+                "uncertain": applied > 0 or not answered,
             }
         return {
             "success": True,

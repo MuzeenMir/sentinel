@@ -79,12 +79,9 @@ class Firewall:
         return {"address": str(network), "mode": mode}
 
     def remove(self, address: str, mode: str) -> dict:
-        """Lift a block. Safe to repeat, and after a reboot."""
-        try:
-            network = parse(address)
-        except Refused:
-            # add() refuses it as well, so it was never blocked.
-            return {"address": address, "removed": False}
+        """Lift a block, even one too wide to be made. Safe to repeat, and
+        after a reboot."""
+        network = read(address)
         if not self.ready():
             return {"address": str(network), "removed": False}
         # Deleting a missing element is an error, so put it there first. Both
@@ -105,7 +102,8 @@ def _element(verb: str, mode: str, network: Network) -> str:
     return f"{verb} element inet {TABLE} {mode}{network.version} {{ {network} }}\n"
 
 
-def parse(address: str) -> Network:
+def read(address: str) -> Network:
+    """The network meant by ``address``, whether or not it may be blocked."""
     if "%" in address:
         # The library keeps whatever follows as text, and this ends up in a script.
         raise Refused("an address with a scope cannot be blocked")
@@ -113,17 +111,22 @@ def parse(address: str) -> Network:
         network = ipaddress.ip_network(address, strict=False)
     except ValueError as exc:
         raise Refused("not an IP address or network") from exc
-    if network.version == 6 and network.overlaps(_IPV4_MAPPED):
+    # Made from numbers alone, so no text from the request can reach the script.
+    first, prefix = network.network_address, network.prefixlen
+    if first.version == 6 and first.ipv4_mapped and prefix >= _IPV4_MAPPED.prefixlen:
         # Another way to write an IPv4 address. Blocked as IPv6 it would match
         # nothing, because the packets themselves are IPv4.
-        if network.prefixlen < _IPV4_MAPPED.prefixlen:
-            raise Refused("covers every IPv4 address, too broad for one approval")
-        network = ipaddress.IPv4Network(
-            (
-                network.network_address.ipv4_mapped,
-                network.prefixlen - _IPV4_MAPPED.prefixlen,
-            )
+        return ipaddress.IPv4Network(
+            (int(first.ipv4_mapped), prefix - _IPV4_MAPPED.prefixlen)
         )
+    return type(network)((int(first), prefix))
+
+
+def parse(address: str) -> Network:
+    """The network meant by ``address``, if one approval may block it."""
+    network = read(address)
+    if network.version == 6 and network.overlaps(_IPV4_MAPPED):
+        raise Refused("covers every IPv4 address, too broad for one approval")
     if network.prefixlen < _MIN_PREFIX[network.version]:
         raise Refused(
             f"wider than /{_MIN_PREFIX[network.version]}, too broad for one approval"
@@ -136,8 +139,7 @@ def parse(address: str) -> Network:
         or first.is_link_local
     ):
         raise Refused("loopback, link-local and multicast addresses cannot be blocked")
-    # Made from numbers alone, so no text from the request can reach the script.
-    return type(network)((int(first), network.prefixlen))
+    return network
 
 
 def refuse_self_harm(network: Network, own: dict[str, set[str]]) -> None:

@@ -1,5 +1,6 @@
 """Approved containment: what is allowed, in what order, and what is undone."""
 
+import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -17,7 +18,10 @@ from containment import (
 )
 from policies.rule_generator import RuleGenerator
 from validation.policy_validator import PolicyValidator
+from vendors import aws_security_group, iptables
 from vendors.host_responder import HostResponderAdapter
+from vendors.iptables import IptablesAdapter
+from vendors.nftables import NftablesAdapter
 from vendors.vendor_factory import VendorFactory
 
 NODE = {"id": "p1", "pid": 42, "name": "python", "ghost": False,
@@ -174,6 +178,76 @@ def test_an_action_whose_answer_was_lost_is_undone(responder, audits):
     freeze, thaw = responder.calls
     assert thaw == ("thaw", {"freeze_id": freeze[1]["freeze_id"]})
     assert store.steps == ["pending", "discard"]
+
+
+@pytest.mark.parametrize(
+    "stated, removed", [({}, 1), ({"uncertain": True}, 1), ({"uncertain": False}, 0)]
+)
+def test_only_an_adapter_that_says_so_has_changed_nothing(audits, stated, removed):
+    undone = []
+    vendor = SimpleNamespace(
+        apply_rules=lambda rules: {"success": False, "message": "x", **stated},
+        remove_rules=lambda rules: undone.append(rules) or {"success": True},
+    )
+    store = Store()
+    factory = SimpleNamespace(get_vendor=lambda name: vendor)
+    with pytest.raises(ContainmentError):
+        Containment(store, factory, lambda *a, **k: None).apply(
+            rules=[{"action": "DENY"}], vendor_name="v", reference="r",
+            ttl_seconds=60, approver="mir", tenant_id=1, detail={},
+        )  # fmt: skip
+    assert len(undone) == removed and store.steps[-1] == "discard"
+
+
+def _fail(*_args, **_kwargs):
+    raise subprocess.CalledProcessError(1, "x", stderr="no")
+
+
+def _missing(*_args, **_kwargs):
+    raise FileNotFoundError
+
+
+def test_adapters_say_whether_a_failure_changed_anything(monkeypatch):
+    """Only what is certain is claimed: a transaction that was rejected, or a
+    first step that was."""
+    monkeypatch.setattr(iptables.subprocess, "run", _fail)
+    assert NftablesAdapter._execute_script("x")["uncertain"] is False
+    assert IptablesAdapter._execute(["iptables -A a"] * 2)["uncertain"] is False
+    monkeypatch.setattr(iptables.subprocess, "run", _missing)
+    assert NftablesAdapter._execute_script("x")["uncertain"] is False
+    assert IptablesAdapter._execute(["iptables -A a"])["uncertain"] is False
+
+    replies = [None, _fail]
+    monkeypatch.setattr(
+        iptables.subprocess, "run", lambda *a, **k: (replies.pop(0) or bool)()
+    )
+    assert IptablesAdapter._execute(["iptables -A a"] * 2)["uncertain"] is True
+
+
+def test_the_aws_adapter_is_certain_only_of_a_rejection(monkeypatch):
+    class Rejected(Exception):
+        response = {"Error": {"Code": "UnauthorizedOperation"}}
+
+    monkeypatch.setattr(aws_security_group, "ClientError", Rejected)
+    monkeypatch.setenv("AWS_SECURITY_GROUP_ID", "sg-1")
+    adapter = aws_security_group.AWSSecurityGroupAdapter()
+
+    def outcome(*replies):
+        waiting = list(replies)
+
+        def step(**_kwargs):
+            reply = waiting.pop(0)
+            if reply:
+                raise reply
+
+        client = SimpleNamespace(authorize_security_group_ingress=step)
+        monkeypatch.setattr(adapter, "_get_client", lambda: client)
+        rules = [{"ip_permission": {}, "action": "ALLOW"} for _ in replies]
+        return adapter._apply_permissions(rules)["uncertain"]
+
+    assert outcome(Rejected(), Rejected()) is False
+    assert outcome(None, Rejected()) is True
+    assert outcome(TimeoutError()) is True
 
 
 def test_the_reaper_is_left_to_undo_what_could_not_be_taken_back(monkeypatch, audits):

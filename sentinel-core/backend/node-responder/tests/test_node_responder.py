@@ -583,10 +583,22 @@ def test_a_caller_can_tell_whether_anything_may_have_changed(
         wire.call("echo", value=1)
 
 
-def test_a_block_that_was_refused_can_still_be_lifted():
-    """An undo of it must succeed, or it would be retried for ever."""
-    fw = firewall.Firewall(run=None)
-    assert fw.remove("10.0.0.0/8", "blocked")["removed"] is False
+def test_lifting_is_not_limited_to_what_may_be_blocked():
+    """The limits may have been wider when the block was made."""
+    scripts = []
+
+    def nft(script, *arguments):
+        scripts.append(script)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    assert firewall.Firewall(nft).remove("10.0.0.0/8", "blocked")["removed"]
+    assert "delete element inet sentinel blocked4 { 10.0.0.0/8 }" in scripts[-1]
+
+
+def test_what_cannot_be_understood_is_not_reported_as_lifted():
+    for address in ("2001:db8::1%eth0", "example.com"):
+        with pytest.raises(firewall.Refused):
+            firewall.Firewall(run=None).remove(address, "blocked")
 
 
 def test_work_is_undone_when_the_caller_has_gone(tmp_path):

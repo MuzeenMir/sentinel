@@ -139,6 +139,26 @@ def test_an_address_rule_and_its_undo(node, action, set_, address, prefix, famil
     assert node.scripts[1:] == [f"add {element}\ndelete {element}"]
 
 
+def test_a_recorded_ipv6_rule_with_an_ipv4_prefix_still_means_one_address(node):
+    """Rules used to get /32 whatever the family."""
+    adapter = HostResponderAdapter()
+    rules = [{"action": "DENY", "source_ip": "2001:db8::1", "source_cidr": "/32"}]
+    element = "element inet sentinel blocked6 { 2001:db8::1/128 }"
+
+    adapter.restore(rules)
+    assert node.scripts == [f"add {element}"]
+    assert adapter.remove_rules(rules)["success"]
+    assert node.scripts[1:] == [f"add {element}\ndelete {element}"]
+    # A new rule means what it says, and that is too wide.
+    assert adapter.apply_rules(rules)["success"] is False
+
+
+def test_an_undo_the_responder_refuses_is_a_failure(node):
+    """Otherwise the record would be closed with the block still in place."""
+    rules = [{"action": "DENY", "source_ip": "2001:db8::1%x", "source_cidr": "/128"}]
+    assert HostResponderAdapter().remove_rules(rules)["success"] is False
+
+
 def test_the_adapter_uses_every_operation_there_is(node):
     used = {"status", "freeze", "thaw", "block", "unblock", "limit", "unlimit"}
     assert set(node.service.operations) == used
