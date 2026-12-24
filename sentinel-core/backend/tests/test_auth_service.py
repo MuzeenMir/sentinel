@@ -417,3 +417,24 @@ class TestTokenBlacklist:
         _mock_redis.get.return_value = b"revoked"
         resp = client.get("/api/v1/auth/profile", headers=_auth_header(token))
         assert resp.status_code == 401
+
+
+class TestRateLimits:
+    """The gateway verifies every request here, from one address."""
+
+    def test_verifying_tokens_is_not_rationed(self):
+        limits = auth_mod.limiter.limit_manager
+        assert not limits.default_limits
+        assert not limits.decorated_limits(app.view_functions["verify_token"])
+
+    def test_guessing_one_account_does_not_lock_out_another(self):
+        keys = set()
+        for name in ("alice", "ALICE", "bob"):
+            with app.test_request_context(json={"username": name}):
+                keys.add(auth_mod._login_key())
+        assert len(keys) == 2
+
+    def test_malformed_login_bodies_still_have_a_key(self):
+        for body in ("[]", "null", "{", '{"username": {}}'):
+            with app.test_request_context(data=body, content_type="application/json"):
+                assert auth_mod._login_key()

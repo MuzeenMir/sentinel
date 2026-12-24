@@ -98,14 +98,26 @@ redis_pool = redis.ConnectionPool.from_url(
 redis_client = redis.Redis(connection_pool=redis_pool)
 
 # Rate limiting
+# No default limit. Every request to the platform is verified here on behalf of
+# the gateway, from one address, so a per-address default is shared by all users:
+# it answered 429 after 50 requests an hour, which the gateway reports as an
+# invalid token. The endpoints worth guessing against are limited one by one.
 limiter = Limiter(
     key_func=get_remote_address,
     app=app,
-    default_limits=["200 per day", "50 per hour"],
     storage_uri=app.config["REDIS_URL"],
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _login_key() -> str:
+    """Per account as well as address, so that one account under attack does
+    not lock out everyone else arriving through the gateway."""
+    data = request.get_json(silent=True)
+    name = data.get("username") if isinstance(data, dict) else ""
+    return f"{get_remote_address()}:{str(name)[:80].lower()}"
+
 
 DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"dummy-password-for-timing-only", bcrypt.gensalt())
 
@@ -431,7 +443,7 @@ def register():
 
 
 @app.route("/api/v1/auth/login", methods=["POST"])
-@limiter.limit("5 per minute")
+@limiter.limit("5 per minute", key_func=_login_key)
 def login():
     try:
         data = request.get_json()

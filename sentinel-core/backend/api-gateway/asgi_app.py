@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import time
 
 import requests
@@ -34,9 +36,20 @@ asgi.add_middleware(
     allow_headers=["*"],
 )
 
+
+def _client_key(request: Request) -> str:
+    """One allowance per signed-in session. Everyone using the console arrives
+    from the same proxy address, so the address alone would be shared."""
+    token = request.headers.get("authorization")
+    if token:
+        return "session:" + hashlib.sha256(token.encode()).hexdigest()[:32]
+    return get_remote_address(request)
+
+
+# Per route and session. An open console polls several routes every few seconds.
 limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["200 per hour"],
+    key_func=_client_key,
+    default_limits=[os.environ.get("GATEWAY_RATE_LIMIT", "300/minute")],
     storage_uri=core.CONFIG["REDIS_URL"],
 )
 asgi.state.limiter = limiter
