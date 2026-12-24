@@ -8,7 +8,9 @@ node is one tenant, and the authenticated gateway is the access boundary.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from _lib.db import connect
@@ -48,6 +50,19 @@ _ALERTS_SQL = (
     "CASE WHEN t.grounded THEN t.triage_text END "
     "FROM node_alerts a LEFT JOIN node_alert_triage t ON t.alert_id = a.id "
     "WHERE a.source_event_id = ANY(%s) ORDER BY a.id LIMIT 200"
+)
+
+
+_CHAINS_24H_SQL = (
+    "SELECT severity, count(*) FROM node_chains WHERE status = 'open' "
+    "AND last_seen > now() - interval '24 hours' GROUP BY severity"
+)
+_ALERTS_24H_SQL = (
+    "SELECT h, count(a.id) FROM generate_series("
+    "date_trunc('hour', now()) - interval '23 hours', date_trunc('hour', now()), "
+    "interval '1 hour') AS h LEFT JOIN node_alerts a "
+    "ON a.created_at >= h AND a.created_at < h + interval '1 hour' "
+    "GROUP BY h ORDER BY h"
 )
 
 
@@ -103,4 +118,36 @@ def get_chain(chain_id: str) -> Optional[dict[str, Any]]:
         **_summary(tuple(summary)),
         "graph": graph,
         "alerts": [dict(zip(_ALERT_COLS, row)) for row in alerts],
+    }
+
+
+def last_event_at(redis_client: Any, stream: str) -> Optional[str]:
+    """When the newest host event arrived, or None if none ever did.
+
+    Stream ids start with the arrival time in milliseconds.
+    """
+    newest = redis_client.xrevrange(stream, count=1)
+    if not newest:
+        return None
+    millis = int(str(newest[0][0]).split("-", 1)[0])
+    return datetime.fromtimestamp(millis / 1000, tz=timezone.utc).isoformat()
+
+
+def overview(redis_client: Any, stream: str) -> dict[str, Any]:
+    """What an operator needs first: is it watching, and has it found anything."""
+    try:
+        seen = last_event_at(redis_client, stream)
+    except Exception as exc:
+        raise ChainStoreError("failed to read the event stream") from exc
+    silent = None
+    if seen is not None:
+        silent = max(0.0, time.time() - datetime.fromisoformat(seen).timestamp())
+    return {
+        "last_event_at": seen,
+        "seconds_since_event": silent,
+        "chains_by_severity": dict(_query(_CHAINS_24H_SQL, ())),
+        "alerts_by_hour": [
+            {"hour": hour.isoformat(), "alerts": count}
+            for hour, count in _query(_ALERTS_24H_SQL, ())
+        ],
     }

@@ -987,6 +987,21 @@ def get_chains(request: Request) -> JSONResponse:
     return JSONResponse({"chains": chains}, status_code=200)
 
 
+@asgi.get("/api/v1/node/overview")
+def node_overview(request: Request) -> JSONResponse:
+    """Counts only, no command lines, so any signed-in user may see it."""
+    current_user = require_current_user(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    try:
+        data = chain_store.overview(
+            core.redis_client, os.environ.get("NODE_EVENT_STREAM", "node:events")
+        )
+    except chain_store.ChainStoreError:
+        return JSONResponse({"error": "Node status unavailable"}, status_code=503)
+    return JSONResponse(data, status_code=200)
+
+
 @asgi.get("/api/v1/chains/{chain_id}")
 @limiter.limit("120/minute")
 def get_chain(chain_id: str, request: Request) -> JSONResponse:
@@ -1001,6 +1016,43 @@ def get_chain(chain_id: str, request: Request) -> JSONResponse:
     if chain is None:
         return JSONResponse({"error": "Chain not found"}, status_code=404)
     return JSONResponse(chain, status_code=200)
+
+
+# --- containment. The policy orchestrator authenticates the user again, checks
+# the role, records and acts. Nothing is decided here.
+
+
+@asgi.post("/api/v1/enforcement")
+async def enforce_proposal(request: Request) -> Response:
+    """Carry out a signed proposal that an admin has approved."""
+    return await _role_proxy(request, core.CONFIG["POLICY_SERVICE_URL"], "enforcement")
+
+
+@asgi.get("/api/v1/containment")
+@limiter.limit("120/minute")
+async def list_containment(request: Request) -> Response:
+    return await _auth_proxy(
+        request, core.CONFIG["POLICY_SERVICE_URL"], "api/v1/containment"
+    )
+
+
+@asgi.post("/api/v1/containment/process")
+async def freeze_process(request: Request) -> Response:
+    return await _role_proxy(
+        request, core.CONFIG["POLICY_SERVICE_URL"], "api/v1/containment/process"
+    )
+
+
+@asgi.post("/api/v1/containment/{action_id}/{verb}")
+async def change_containment(action_id: str, verb: str, request: Request) -> Response:
+    """Release an action now, or keep it past its expiry."""
+    paths = {
+        "release": f"api/v1/containment/{action_id}/release",
+        "keep": f"api/v1/enforcement-actions/{action_id}/confirm",
+    }
+    if verb not in paths:
+        return JSONResponse({"error": "Endpoint not found"}, status_code=404)
+    return await _role_proxy(request, core.CONFIG["POLICY_SERVICE_URL"], paths[verb])
 
 
 @asgi.get("/api/v1/audit/events")
