@@ -95,7 +95,9 @@ _UPSERT_SQL = """
         triage_text = EXCLUDED.triage_text,
         citations = EXCLUDED.citations,
         citation_provenance = EXCLUDED.citation_provenance,
-        proposal = EXCLUDED.proposal,
+        -- The first one stands: a retry must not offer again what was approved.
+        proposal = COALESCE(NULLIF(node_alert_triage.proposal, 'null'::jsonb),
+                            EXCLUDED.proposal),
         provider = EXCLUDED.provider,
         model = EXCLUDED.model,
         error = EXCLUDED.error,
@@ -263,13 +265,8 @@ class TriageWorker:
                 "text": result.text,
                 "citations": result.record_ids,
                 "provenance": {},
-                "proposal": None,
                 "error": f"ungrounded triage: {result.reason}",
             }
-
-        proposal, error = None, None
-        if alert.get("severity") in self.proposal_severities:
-            proposal, error = self._draft_proposal(ctx, alert, result.text)
 
         return {
             "status": "triaged",
@@ -277,33 +274,36 @@ class TriageWorker:
             "text": result.text,
             "citations": result.record_ids,
             "provenance": result.citation_provenance,
-            "proposal": proposal,
-            "error": error,
+            "error": None,
         }
 
-    def unexplained(self, ctx, alert: dict) -> dict:
-        """Triage without a model: the detector's own summary and a proposal.
-
-        The model only ever explains. What to contain comes from the alert, so
-        having no model must not leave an admin with nothing to approve.
-        """
-        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
-        proposal, error = None, None
-        if alert.get("severity") in self.proposal_severities:
-            proposal, error = self._draft_proposal(ctx, alert, summary)
+    @staticmethod
+    def unexplained(_ctx, alert: dict) -> dict:
+        """Triage without a model: the detector's own summary has to do."""
         return {
             "status": "triaged",
             "grounded": False,
             "text": None,
             "citations": [f"node_alert:{alert['id']}"],
             "provenance": {},
-            "proposal": proposal,
-            "error": error or "no model configured",
+            "error": None,
         }
 
-    def _draft_proposal(self, ctx, alert: dict, triage_text: str):
+    def propose(self, ctx, alert: dict) -> tuple[dict | None, str | None]:
+        """(proposal, problem) for an alert that warrants containment.
+
+        Built from the alert alone, before any model is asked and whatever it
+        answers. An attacker influences what the model reads, so if a failed
+        answer meant no proposal, they could keep themselves out of Approvals.
+        """
+        if alert.get("severity") not in self.proposal_severities:
+            return None, None
+        summary = f"{alert.get('comm') or 'process'}: {alert.get('summary') or ''}"
+        return self._draft_proposal(ctx, alert, summary)
+
+    def _draft_proposal(self, ctx, alert: dict, summary: str):
         """Draft (never execute) a signed reversible action for human review."""
-        rationale = triage_text[:_RATIONALE_MAX]
+        rationale = summary[:_RATIONALE_MAX]
         try:
             draft = ctx.registry.execute(
                 "propose_reversible_action",
@@ -369,9 +369,10 @@ class TriageWorker:
                     "text": None,
                     "citations": [],
                     "provenance": {},
-                    "proposal": None,
                     "error": str(exc),
                 }
+            outcome["proposal"], problem = self.propose(ctx, alert)
+            outcome["error"] = outcome["error"] or problem
             self.record(conn, alert, outcome)
             # Beat inside the batch: one slow local-inference call must not
             # push the heartbeat past the healthcheck's stale threshold.

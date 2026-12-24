@@ -42,10 +42,10 @@ _PENDING_MAX = 200
 # arithmetic makes the predicate non-true).
 _SELECT_SQL = (
     "SELECT t.alert_id, a.severity, a.comm, a.exe, a.hostname, a.summary, "
-    "t.triage_text, t.citations, t.proposal, t.created_at "
+    "CASE WHEN t.grounded THEN t.triage_text END, t.citations, t.proposal, t.created_at "
     "FROM node_alert_triage t "
     "JOIN node_alerts a ON a.id = t.alert_id "
-    "WHERE t.proposal IS NOT NULL AND t.status = 'triaged' "
+    "WHERE t.proposal IS NOT NULL "
     "AND COALESCE((t.proposal->>'approve_by')::numeric, "
     "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
     " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) "

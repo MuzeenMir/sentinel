@@ -224,9 +224,8 @@ def test_ungrounded_triage_is_marked_failed_for_retry():
     assert row["status"] == "failed"
     assert row["grounded"] is False
     assert "no citation" in (row["error"] or "")
-    # A failed triage must never carry a proposal.
-    assert json.loads(row["proposal"]) is None
-    assert registry.executed == []
+    # What to contain never depended on the answer, so it is still offered.
+    assert json.loads(row["proposal"])["entity_id"] == "alert-5"
 
 
 def test_copilot_exception_marks_transient_error_and_continues_batch():

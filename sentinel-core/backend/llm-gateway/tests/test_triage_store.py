@@ -95,14 +95,17 @@ def test_created_at_is_serialized_to_iso_string():
     assert out[0]["created_at"] == "2026-07-07T12:00:00+00:00"
 
 
-def test_query_filters_to_triaged_rows_with_a_proposal():
+def test_query_lists_every_proposal_but_only_grounded_text():
     conn = FakeConn([])
     list_pending_proposals(conn, limit=10)
     sql, params = conn.cur.executed
     flat = " ".join(sql.split())
     assert "FROM node_alert_triage" in flat
     assert "proposal IS NOT NULL" in flat
-    assert "status = 'triaged'" in flat
+    # Not only explained ones: making the model fail must not hide a proposal,
+    # but text it failed to ground must not be shown either.
+    assert "status = 'triaged'" not in flat
+    assert "CASE WHEN t.grounded THEN t.triage_text END" in flat
     # newest first, bounded
     assert "ORDER BY t.alert_id DESC" in flat
     assert params == (10,)

@@ -23,6 +23,9 @@ undone.
   proposal to freeze the process that raised the alert. The model writes the
   explanation. It never chooses the target.
 
+No language model is needed. Without one, a proposal carries the detector's own
+summary. A proposal can be approved for a day (`TRIAGE_APPROVAL_SECONDS`).
+
 Both are in force for 15 minutes by default. Under **Containment** an admin can
 release an action early or keep it.
 

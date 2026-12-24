@@ -3,6 +3,8 @@
 #
 #   sudo ./sentinel-node install      set everything up and check that it works
 #   sudo ./sentinel-node doctor       check each part, end to end
+#   sudo ./sentinel-node add-model    explain alerts with a language model that
+#                                     runs here and cannot reach the network
 #   sudo ./sentinel-node uninstall    stop and remove it; add --purge for its data
 #
 # Supports Ubuntu and Debian with systemd. Where auditd cannot run, as under
@@ -18,6 +20,10 @@ ENV_FILE="$CORE/.env"
 UNIT=/etc/systemd/system/sentinel.service
 RULES=/etc/audit/rules.d/sentinel.rules
 TAP_DIR=/var/lib/sentinel/audit
+MODEL_DIR=/var/lib/sentinel/models
+# Qwen2.5-3B-Instruct, 4-bit: about 2 GB, and usable without a GPU.
+MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
+MODEL_SHA256=626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -29,7 +35,8 @@ has_systemd() { [[ -d /run/systemd/system ]]; }
 
 compose() {
   local profile=()
-  [[ "$(setting NODE_SENSOR)" == exec-tap ]] && profile=(--profile exec-tap)
+  if [[ "$(setting NODE_SENSOR)" == exec-tap ]]; then profile+=(--profile exec-tap); fi
+  if [[ "$(setting NODE_MODEL)" == local ]]; then profile+=(--profile local-llm); fi
   docker compose --project-directory "$CORE" -f "$CORE/docker-compose.yml" \
     "${profile[@]}" "$@"
 }
@@ -135,7 +142,21 @@ install_files() {
   ln -sfn "$HOME_DIR/deploy/node/sentinel-node" "$LINK"
 }
 
+# Another copy's containers hold the names and ports this one needs. They may
+# hold data too, so say what they are and leave them alone.
+refuse_other_copy() {
+  command -v docker >/dev/null && docker info >/dev/null 2>&1 || return 0
+  local other
+  other="$(docker ps -a --filter name=^sentinel- --format \
+    '{{.Label "com.docker.compose.project.working_dir"}}' | grep -vxF "$HOME_DIR" |
+    sort -u | head -1 || true)"
+  [[ -z "$other" ]] || fail "Sentinel containers from $other already exist.
+Remove them first. This keeps their data:
+  sudo docker compose --project-directory $other down"
+}
+
 cmd_install() {
+  refuse_other_copy
   if [[ "$CORE" != "$HOME_DIR" ]]; then
     say "Copying to $HOME_DIR"
     install_files
@@ -157,6 +178,39 @@ cmd_install() {
   say "Check it: sudo sentinel-node doctor"
   say "Sign in:  $(setting ADMIN_USERNAME), password is ADMIN_PASSWORD in $ENV_FILE"
 }
+
+# --- model -------------------------------------------------------------------
+
+# With no argument, the model above. With a .gguf file, that file, so a host
+# without internet access can be given one.
+cmd_add_model() {
+  mkdir -p "$MODEL_DIR"
+  local target="$MODEL_DIR/model.gguf"
+  if [[ -n "${1:-}" ]]; then
+    [[ "$(head -c 4 "$1")" == GGUF ]] || fail "$1 is not a GGUF model file"
+    install -m 0644 "$1" "$target.part"
+  else
+    say "Downloading a 2 GB model"
+    curl -fL --retry 5 -C - -o "$target.part" "$MODEL_URL"
+    if ! echo "$MODEL_SHA256  $target.part" | sha256sum -c --quiet; then
+      rm -f "$target.part"
+      fail "the download does not match its checksum and was deleted"
+    fi
+  fi
+  mv "$target.part" "$target"
+  set_env NODE_MODEL local
+  set_env LOCAL_LLM_DIR "$MODEL_DIR"
+  set_env INFERENCE_PROVIDER local
+  set_env LOCAL_LLM_BASE_URL http://local-llm:8080
+  set_env LOCAL_LLM_MODEL "$(basename "${1:-$MODEL_URL}")"
+  set_env LOCAL_LLM_TIMEOUT 600
+  compose up -d
+  WAIT=300 check "the model is loaded" model_answers
+  ((problems == 0)) || return 1
+  say "Alerts are now explained on this host. Without a GPU, allow a minute or more for each."
+}
+
+model_answers() { compose exec -T local-llm curl -fsS -m 5 http://localhost:8080/health; }
 
 # --- doctor ------------------------------------------------------------------
 
@@ -235,7 +289,7 @@ cmd_uninstall() {
   compose exec -T node-responder nft delete table inet sentinel >/dev/null 2>&1 || true
   if [[ "${1:-}" == --purge ]]; then
     compose down --volumes --remove-orphans
-    rm -rf "$TAP_DIR"
+    rm -rf "$TAP_DIR" "$MODEL_DIR"
     say "Removed Sentinel and its data. $ENV_FILE is kept."
     rm -f "$LINK"
   else
@@ -248,12 +302,12 @@ cmd_uninstall() {
   fi
 }
 
-usage() { sed -n '2,9s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,11s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
 command="${1:-help}"
 # From a checkout, act on what is installed rather than on the checkout.
 case "$command" in
-  doctor | uninstall | start | stop)
+  doctor | uninstall | add-model | start | stop)
     if [[ "$CORE" != "$HOME_DIR" && $EUID -eq 0 ]]; then
       [[ -x "$HOME_DIR/deploy/node/sentinel-node" ]] || fail "not installed"
       exec "$HOME_DIR/deploy/node/sentinel-node" "$@"
@@ -261,11 +315,12 @@ case "$command" in
     ;;
 esac
 case "$command" in
-  install | doctor | uninstall | start | stop)
+  install | doctor | uninstall | add-model | start | stop)
     [[ $EUID -eq 0 ]] || fail "run this with sudo"
     ;;&
   install) cmd_install ;;
   doctor) cmd_doctor ;;
+  add-model) cmd_add_model "${2:+$(readlink -f "$2")}" ;;
   uninstall) cmd_uninstall "${2:-}" ;;
   start) compose up -d ;;
   stop) compose stop ;;
