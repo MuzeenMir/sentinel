@@ -190,20 +190,23 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     for word in (str(a) for a in (event.get("args") or [])[1:]):
         if comm == "chmod" and word.startswith("--ref"):
             uid = True  # copies a mode we cannot see
-        if len(word) > _LONGEST_MODE:
-            # No real mode is this long, but chmod accepts a padded one. Made only
-            # of what modes are made of, it is no file name either.
-            bare = word.removeprefix("--mode=")
-            uid = uid or bool(re.fullmatch(r"[-+=,ugoarwxXstmDbCpv0-7]*", bare))
-            continue
-        candidates = [word, word.partition("=")[2] if word.startswith("--") else ""]
-        if comm == "install":
-            # "-Dm4755": what follows any "m" in a bundle of options.
-            candidates += [word[i + 1 :] for i, c in enumerate(word) if c == "m"]
+        candidates = [word]
+        if word.startswith("--"):
+            candidates = [word.partition("=")[2]]
+        elif comm == "install":
+            # "-Dm4755": what follows an "m" in a bundle of options.
+            head = word[:_LONGEST_MODE]
+            candidates += [word[k + 1 :] for k, c in enumerate(head) if c == "m"]
         for candidate in candidates:
-            if candidate and "/" not in candidate:
-                sets_uid, sets_gid = _special_bits(candidate)
-                uid, gid = uid or sets_uid, gid or sets_gid
+            if not candidate or "/" in candidate:
+                continue
+            if len(candidate) > _LONGEST_MODE:
+                # No real mode is this long, but chmod accepts a padded one. Made
+                # only of what modes are made of, it is no file name either.
+                uid = uid or bool(re.fullmatch(r"[-+=,ugoarwxXst0-7]*", candidate))
+                continue
+            sets_uid, sets_gid = _special_bits(candidate)
+            uid, gid = uid or sets_uid, gid or sets_gid
     return uid, gid
 
 

@@ -358,6 +358,10 @@ def test_file_names_are_not_mistaken_for_modes():
         ("install", "-m", "0" * 70 + "4755", "a", "/srv/tool"),
         ("install", "-Dm" + "0" * 70 + "4755", "a", "/srv/tool"),
         ("install", "--mode=" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mod=" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "--mod=u+" + "s" * 90, "a", "/srv/tool"),
+        ("install", "-Tm" + "0" * 70 + "4755", "a", "/srv/tool"),
+        ("install", "-Zm" + "0" * 70 + "4755", "a", "/srv/tool"),
     ],
 )
 def test_option_tricks_do_not_hide_a_mode(argv):
