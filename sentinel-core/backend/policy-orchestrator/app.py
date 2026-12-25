@@ -387,6 +387,10 @@ def create_policy():
         return jsonify({"error": "Failed to create policy"}), 500
 
 
+# Everything the rule generator reads.
+_RULE_FIELDS = ("action", "source", "destination", "protocol", "priority", "direction")
+
+
 def _audit_policy_change(event, policy_id, policy):
     """Recorded before the change, so none can happen without a record."""
     audit_log(
@@ -432,18 +436,20 @@ def update_policy(policy_id):
 
         # Only the stored policy changes here. What a firewall was given stays
         # there, and could no longer be found to remove it.
-        in_force = existing.get("vendors") and any(
-            updated_data.get(field) != existing.get(field)
-            for field in ("action", "source", "destination", "protocol")
-        )
-        if in_force:
-            return jsonify(
-                {
-                    "error": "This policy is applied to "
-                    + ", ".join(existing["vendors"])
-                    + ". Delete it and create a new one to change what it does."
-                }
-            ), 409
+        applied_to = existing.get("vendors")
+        if applied_to:
+            if any(
+                field in data and data[field] != existing.get(field)
+                for field in _RULE_FIELDS
+            ):
+                return jsonify(
+                    {
+                        "error": "This policy is applied to "
+                        + ", ".join(applied_to)
+                        + ". Delete it and create a new one to change what it does."
+                    }
+                ), 409
+            rules = existing["rules"]  # by whose ids they are removed again
 
         _audit_policy_change("policy_updated", policy_id, updated_data)
         policy = policy_engine.update_policy(policy_id, updated_data, rules)

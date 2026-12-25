@@ -560,8 +560,24 @@ class TestDeletePolicy:
     def test_what_a_firewall_enforces_cannot_be_edited_away(self, client):
         pid = self._vendored(client)
         url = f"/api/v1/policies/{pid}"
-        assert client.put(url, json={"action": "ALLOW"}).status_code == 409
+        for change in ({"action": "ALLOW"}, {"priority": 7}, {"direction": "outbound"}):
+            assert client.put(url, json=change).status_code == 409
+
+    def test_renaming_a_policy_does_not_lose_track_of_its_rules(
+        self, client, monkeypatch
+    ):
+        pid = self._vendored(client)
+        url = f"/api/v1/policies/{pid}"
+        applied = client.get(url).get_json()["rules"]
+        new = [{**applied[0], "id": "rule_regenerated"}]
+        monkeypatch.setattr(
+            _mock_rule_generator, "generate", MagicMock(return_value=new)
+        )
         assert client.put(url, json={"name": "Renamed"}).status_code == 200
+        remove = MagicMock(return_value={"success": True})
+        monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
+        assert client.delete(url).status_code == 200
+        remove.assert_called_once_with(applied)
 
     @pytest.mark.parametrize("method", ["put", "delete"])
     def test_no_change_without_a_record(self, client, monkeypatch, method):
