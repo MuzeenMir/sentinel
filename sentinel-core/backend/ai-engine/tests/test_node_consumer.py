@@ -311,7 +311,13 @@ class StrictCursor(FakeCursor):
         if "INSERT" not in sql:
             self.found = params[0] in self.conn.stored
             return
-        event_type, _sev, _score, pid, uid, comm, exe, host, source, *_ = params
+        width = 13
+        for start in range(0, len(params), width):
+            self._row(params[start : start + width])
+        self.conn.stored += [p for p in params[8::width]]
+
+    def _row(self, params):
+        event_type, _sev, _score, pid, uid, comm, exe, host, _source, *_ = params
         limits = ((event_type, 50), (comm, 64), (exe, 512), (host, 255))
         too_long = any(len(text) > limit for text, limit in limits if text)
         too_big = any(n is not None and n >= 2**31 for n in (pid, uid))
@@ -321,7 +327,6 @@ class StrictCursor(FakeCursor):
         if too_long or too_big or nul or "refuse-me" in params[10]:
             self.conn.failed = True
             raise Rejected("refused")
-        self.conn.stored.append(source)
 
     def fetchone(self):
         return (1,) if self.found else None
@@ -378,3 +383,27 @@ def test_redelivery_after_a_crash_does_not_repeat_the_alert():
     assert c.reclaim_once(conn, min_idle_ms=0) == 0
     assert len(conn.stored) == 1
     assert r.xpending("node:events", "node-detector")["pending"] == 0
+
+
+def test_a_batch_is_stored_and_acknowledged_as_one():
+    r, c = _consumer()
+    for _ in range(7):
+        r.xadd("node:events", {"event": json.dumps(_THREAT_PAYLOAD)})
+    conn = StrictConn()
+    assert c.process_once(conn, block_ms=1) == 7
+    assert (conn.commits, len(set(conn.stored))) == (1, 7)
+    assert r.xpending("node:events", "node-detector")["pending"] == 0
+
+
+def test_batches_grow_only_while_events_are_small():
+    r, c = _consumer()
+    conn, sizes = StrictConn(), []
+    for _ in range(9):
+        r.xadd("node:events", {"event": json.dumps({"comm": "ls"})})
+        c.process_once(conn, block_ms=1)
+        sizes.append(c.batch)
+    assert sizes[:3] == [20, 40, 80] and sizes[-1] == 500
+    huge = {"comm": "ls", "args": ["x" * 2**20]}
+    r.xadd("node:events", {"event": json.dumps(huge)})
+    c.process_once(conn, block_ms=1)
+    assert c.batch == 10
