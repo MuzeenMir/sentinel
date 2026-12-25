@@ -2,7 +2,8 @@
 
 The settings are a list, as they always were. Next to it, one hash holds the id
 of the last alert each integration was sent, another the attack chains it was
-told about, and another how delivery is going.
+told about, another the problems of the node itself, and another how delivery is
+going.
 
 Each entry of the list is encrypted as a whole, since even an address can be a
 secret. Entries from before that are encrypted when they are first read.
@@ -26,6 +27,7 @@ CONFIG_KEY = "sentinel:integrations"
 CURSOR_KEY = "sentinel:integrations:cursor"
 STATUS_KEY = "sentinel:integrations:status"
 CHAINS_KEY = "sentinel:integrations:chains"
+HEALTH_KEY = "sentinel:integrations:health"
 MAX_INTEGRATIONS = 32
 
 
@@ -35,6 +37,8 @@ class Snapshot(NamedTuple):
     statuses: dict[str, dict[str, Any]]
     # integration -> chain -> the severity it had when it was sent
     chains: dict[str, dict[str, str]]
+    # integration -> problem -> since when it was told of it
+    health: dict[str, dict[str, str]]
     unreadable: int = 0  # entries, for example because the key was changed
 
 
@@ -112,7 +116,8 @@ def snapshot(redis_client) -> Snapshot:
     pipe.hgetall(CURSOR_KEY)
     pipe.hgetall(STATUS_KEY)
     pipe.hgetall(CHAINS_KEY)
-    raw, cursors, statuses, chains = pipe.execute()
+    pipe.hgetall(HEALTH_KEY)
+    raw, cursors, statuses, chains, health = pipe.execute()
     configs = []
     for config in map(_open, raw):
         if config is None or not _has_id(config):
@@ -131,6 +136,7 @@ def snapshot(redis_client) -> Snapshot:
         {_str(key): int(value) for key, value in cursors.items()},
         {_str(key): _parse(value) or {} for key, value in statuses.items()},
         {_str(key): _parse(value) or {} for key, value in chains.items()},
+        {_str(key): _parse(value) or {} for key, value in health.items()},
         len(raw) - len(configs),
     )
 
@@ -152,6 +158,7 @@ def remove(redis_client, integration_id: str) -> None:
         pipe.hdel(CURSOR_KEY, integration_id)
         pipe.hdel(STATUS_KEY, integration_id)
         pipe.hdel(CHAINS_KEY, integration_id)
+        pipe.hdel(HEALTH_KEY, integration_id)
 
     redis_client.transaction(drop, CONFIG_KEY)
 
@@ -165,6 +172,7 @@ def forget_removed(redis_client, seen: Snapshot) -> None:
         (CURSOR_KEY, seen.cursors),
         (STATUS_KEY, seen.statuses),
         (CHAINS_KEY, seen.chains),
+        (HEALTH_KEY, seen.health),
     ):
         if gone := set(held) - known:
             redis_client.hdel(key, *gone)
@@ -180,3 +188,7 @@ def set_status(redis_client, integration_id: str, status: dict[str, Any]) -> Non
 
 def set_chains(redis_client, integration_id: str, told: dict[str, str]) -> None:
     redis_client.hset(CHAINS_KEY, integration_id, json.dumps(told))
+
+
+def set_health(redis_client, integration_id: str, told: dict[str, str]) -> None:
+    redis_client.hset(HEALTH_KEY, integration_id, json.dumps(told))

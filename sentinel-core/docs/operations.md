@@ -30,31 +30,34 @@ sudo sentinel-node doctor
 and the data volumes. It generates any secret the new version needs that `.env`
 lacks, and replaces the running containers with the newly built ones.
 
-## Back up and restore the database
-
-The dump holds the database only, not `.env`. Keep a copy of `.env` somewhere
-safe: it holds `SENTINEL_SECRET_KEK`, without which stored MFA secrets cannot
-be read. Use your `POSTGRES_USER` and `POSTGRES_DB` if you changed them.
+## Back up and restore
 
 ```bash
-sudo docker exec sentinel-postgres pg_dump -U sentinel -Fc sentinel_db > sentinel.dump
+sudo sentinel-node backup              # to /var/backups/sentinel
+sudo sentinel-node backup /mnt/x.tar   # or where you say
 ```
 
-Restore into an installed node. This replaces the current database:
+The file holds the database, the integrations and the few secrets without which
+they are of no use, so only root can read it. Keep a copy on another machine. The
+language model and events not yet read by the detector are not in it.
+
+To save every night, add a line to root's crontab (`sudo crontab -e`):
+
+```
+17 3 * * * /usr/local/sbin/sentinel-node backup >/dev/null
+```
+
+Old files are not deleted for you.
 
 ```bash
-sudo systemctl stop sentinel
-sudo docker start sentinel-postgres
-sleep 10
-sudo docker exec sentinel-postgres dropdb -U sentinel --force sentinel_db
-sudo docker exec sentinel-postgres createdb -U sentinel sentinel_db
-sudo docker exec -i sentinel-postgres pg_restore -U sentinel -d sentinel_db --exit-on-error < sentinel.dump
-sudo systemctl start sentinel
-sudo sentinel-node doctor
+sudo sentinel-node restore /mnt/x.tar
 ```
 
-On a new machine, run `install` first: it creates the `sentinel_app` database
-role that the dump grants rights to.
+This lifts all containment and replaces the database and the integrations, after
+saving what is there now. On a new machine, run `install` first. You then sign in
+with the password from the backup, which is also put in `/opt/sentinel/.env`. A
+backup from an older version is brought up to date; one from a newer version is
+not supported.
 
 ## Many alerts of the same kind
 
@@ -128,8 +131,15 @@ If alerts wait without an error, check
 
 ## A sensor goes silent
 
-Do not rely on being told: run `doctor` on a schedule. The check "commands run
-on this host are seen" is the one that fails.
+Every integration is told within about five minutes when the sensor has gone
+silent, the detector stands still or the database is away, whatever severity it
+asked for, and again when that is over. The dashboard shows it too. A quiet host
+is not mistaken for this: Sentinel's own health checks run a command every 30
+seconds. `NODE_SILENT_AFTER_SECONDS` changes the five minutes.
+
+Nobody is told if the whole host, Docker or the notifier itself is down. So also
+watch the host from outside, or run `doctor` on a schedule. There the check
+"commands run on this host are seen" is the one that fails.
 
 1. Find the sensor: `grep NODE_SENSOR /opt/sentinel/.env`.
 2. `auditd`: check `systemctl status auditd`, that `sudo auditctl -l` lists

@@ -94,8 +94,9 @@ def _message(event: Dict[str, Any]) -> str:
     for example in event.get("examples") or []:
         lines.append(f"- {_title(example)} (alert {clean(example.get('id'), 80)})")
     if event.get("id"):
-        kind = "Chain" if event.get("type") == "attack_chain" else "Alert"
-        lines.append(f"{kind}: {clean(event['id'], 80)}")
+        kind = {"attack_chain": "Chain", "node_health": "Problem"}
+        label = kind.get(str(event.get("type")), "Alert")
+        lines.append(f"{label}: {clean(event['id'], 80)}")
     return "\n".join(lines)
 
 

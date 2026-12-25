@@ -8,6 +8,7 @@
 # With OFFLINE=yes in the environment, a language model is added, and from the
 # reboot on the machine has no network. Alerts have to be explained there, and
 # no container may have tried to reach anything.
+# With BACKUP=yes, everything is saved, removed, installed anew and restored.
 # Needs KVM, qemu-system-x86, qemu-utils and cloud-image-utils.
 set -euo pipefail
 
@@ -78,8 +79,8 @@ alert() {
   echo "alert raised"
 }
 
-block() {
-  sudo python3 - <<'PY'
+as_admin() { # a Python program, in which call() asks the API as the admin
+  { cat <<'PY'; cat; } | sudo python3 -
 import runpy
 check = runpy.run_path("/opt/sentinel/deploy/node/containment_check.py")
 call, setting = check["call"], check["setting"]
@@ -87,6 +88,30 @@ status, body = call("POST", "/api/v1/auth/login", {
     "username": setting("ADMIN_USERNAME"), "password": setting("ADMIN_PASSWORD")})
 assert status == 200, body
 check["session"]["Authorization"] = f"Bearer {body['access_token']}"
+PY
+}
+
+# Nothing is sent to it: it only wants what is critical.
+add_integration() {
+  as_admin <<'PY'
+status, body = call("POST", "/api/v1/integrations", {
+    "type": "webhook", "name": "kept", "url": "https://192.0.2.7/hook",
+    "secret": "for the test", "min_severity": "critical"})
+assert status == 201, body
+PY
+  echo "integration added"
+}
+integration_kept() {
+  as_admin <<'PY'
+status, body = call("GET", "/api/v1/integrations")
+assert (status, body["unreadable"]) == (200, 0), body
+assert [i["name"] for i in body["integrations"]] == ["kept"], body
+PY
+  echo "integration still there, and it can be decrypted"
+}
+
+block() {
+  as_admin <<'PY'
 status, body = call("POST", "/api/v1/containment/address", {
     "address": "203.0.113.77", "reason": "must survive a reboot", "ttl_seconds": 7200})
 assert status == 201, body
@@ -108,6 +133,13 @@ nothing_lost() {
   [[ $(query 'select count(*) from audit_log') -ge $(cat ~/audit) ]]
   sudo grep -E '^(JWT_SECRET_KEY|POSTGRES_PASSWORD|ADMIN_PASSWORD)=' /opt/sentinel/.env |
     sha256sum | diff - ~/secrets
+}
+
+# After a restore the passwords of the new installation stay.
+nothing_kept_but_data() {
+  [[ $(query 'select count(*) from node_alerts') -ge $(cat ~/alerts) ]]
+  [[ $(query 'select count(*) from audit_log') -ge $(cat ~/audit) ]]
+  echo "alerts and audit entries are back"
 }
 
 # The reaper looks every 30 seconds.
@@ -241,6 +273,18 @@ if [[ "${OFFLINE:-}" == yes ]]; then
   unplugged
   guest 'sudo python3 -' <.github/scripts/offline_check.py
   nothing_sent
+fi
+
+if [[ "${BACKUP:-}" == yes ]]; then
+  step "Save everything, start over with nothing, and restore"
+  tool 'add_integration; remember'
+  guest 'sudo sentinel-node backup saved.tar'
+  guest 'test "$(sudo stat -c "%U %a" saved.tar)" = "root 600"'
+  guest 'sudo sentinel-node uninstall --purge && sudo rm -r /opt/sentinel'
+  guest 'sudo current/sentinel-core/deploy/node/sentinel-node install'
+  guest 'sudo sentinel-node restore saved.tar'
+  tool 'nothing_kept_but_data; integration_kept; alert'
+  guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'
 fi
 
 step "Uninstall"

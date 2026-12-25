@@ -91,6 +91,8 @@ export interface NodeOverview {
   last_event_at: string | null;
   /** Measured by the server, so a wrong browser clock does not matter. */
   seconds_since_event: number | null;
+  /** How far the detector is behind the sensor; null if that is unknown. */
+  detector_seconds_behind: number | null;
   chains_by_severity: Record<string, number>;
   alerts_by_hour: { hour: string; alerts: number }[];
 }
