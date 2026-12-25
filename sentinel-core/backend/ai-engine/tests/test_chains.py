@@ -515,3 +515,49 @@ def test_secrets_are_masked(args, secret):
 )
 def test_ordinary_arguments_are_left_alone(args):
     assert redact_args(args) == args
+
+
+def _ids(chain):
+    return {node["pid"]: node["id"] for node in chain.graph["nodes"]}
+
+
+def test_a_flood_cannot_hide_what_raised_an_alert():
+    """The process must be on the page, or nobody can freeze it from there."""
+    engine, host = new_host()
+    host.run(100, 50, "bash")
+    for i in range(400):
+        host.run(1000 + i, 100, "whoami", after=0.01)
+    host.run(90, 100, "bash")
+    host.run(91, 90, "nc -l 1")
+    (chain,) = engine.chains()
+    assert chain.graph["truncated"] and len(chain.graph["nodes"]) == 300
+    ids = _ids(chain)
+    assert {91, 90, 100} <= ids.keys()  # and how it came about
+    alert = next(n for n in chain.graph["nodes"] if n["pid"] == 91)
+    assert alert["parent"] == ids[90]
+
+
+def test_nesting_one_alert_deeply_does_not_crowd_out_another():
+    engine, host = new_host()
+    host.run(100, 50, "bash")
+    host.run(101, 100, "bash")
+    host.run(102, 101, "nc -l 1")
+    for i in range(400):
+        host.run(1000 + i, 999 + i if i else 100, "bash", after=0.01)
+    host.run(2000, 1399, "nc -l 2")
+    (chain,) = engine.chains()
+    assert {102, 101, 2000, 1399} <= _ids(chain).keys()
+
+
+def test_an_id_always_means_the_same_process():
+    engine, host = new_host()
+    host.run(100, 50, "bash")
+    host.run(101, 100, "nc -l 1")
+    before = _ids(engine.chains()[0])
+    for i in range(400):
+        host.run(1000 + i, 100, "whoami", after=0.01)
+    after = _ids(engine.chains()[0])
+    kept = before.keys() & after.keys()
+    assert 101 in kept
+    assert all(before[pid] == after[pid] for pid in kept)
+    assert len(set(after.values())) == len(after)
