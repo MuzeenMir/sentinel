@@ -664,3 +664,31 @@ def test_an_unreadable_event_does_not_stop_the_watch(host):
     host.live(7, sensor=False, detector=False)
     assert len(host.health()) == 2  # the detector did not read it either
     assert "hostname" not in host.health()[0]
+
+
+def test_lost_events_are_told_but_not_again_and_again(host):
+    def lose(at):
+        why = "the detector did not keep up"
+        host.redis.hset("node:events:lost", mapping={"at": at, "why": why})
+
+    lose("2026-12-26T08:00:00+00:00")
+    host.add()
+    host.live(2)
+    assert host.health() == []  # before it was added
+    for at in ("09:10", "09:20", "09:40"):
+        lose(f"2026-12-26T{at}:00+00:00")
+        host.live(1)
+    (told,) = host.health()
+    assert "NOT checked, because the detector did not keep up" in told["description"]
+    assert told["severity"] == "critical"
+    lose("2026-12-26T10:10:00+00:00")
+    host.live(2)
+    assert len(host.health()) == 2
+
+
+def test_the_first_loss_after_adding_is_told(host):
+    host.add()
+    host.live(1)
+    host.redis.hset("node:events:lost", mapping={"at": "2026-12-26T09:00:00+00:00"})
+    host.live(1)
+    assert len(host.health()) == 1

@@ -92,6 +92,11 @@ def test_events_written_around_a_rotation_are_not_lost(tmp_path):
 class _Stream:
     """Just enough of Redis to observe trimming decisions."""
 
+    lost = None
+
+    def hset(self, key, mapping):
+        type(self).lost = (key, mapping["why"])
+
     def __init__(self, length, groups, event_bytes=1):
         self.length, self.groups, self.trimmed_to = length, groups, None
         self.event_bytes = event_bytes
@@ -129,6 +134,7 @@ def test_flooding_cannot_evict_unread_events():
 
 def test_hard_limit_drops_loudly(caplog):
     assert _trimmed(400, [{"lag": 400, "pending": 0}]) == 300
+    assert _Stream.lost == ("node:events:lost", "the detector did not keep up")
     assert "EVENTS DROPPED" in caplog.text
 
 
@@ -275,6 +281,7 @@ def test_a_position_that_no_longer_exists_is_reported(tmp_path, client, caplog):
     _append(log, _record(6, "six"))
     assert _run(log, client) == ["five", "six"]
     assert "EVENTS MISSED" in caplog.text
+    assert "overwritten" in client.hget("node:events:lost", "why")
 
 
 def test_an_event_cut_off_by_the_restart_is_read_whole(tmp_path, client):

@@ -123,3 +123,34 @@ def event(what: str, since: str, over: bool, hostname: Optional[str]) -> dict[st
         "timestamp": datetime.now(timezone.utc).isoformat() if over else since,
         **({"hostname": hostname} if hostname else {}),
     }
+
+
+LOST_KEY = "node:events:lost"
+_NOT_AGAIN_FOR = timedelta(hours=1)
+
+
+def lost_events(redis_client: Any) -> Optional[tuple[str, str]]:
+    """(when, why) the collector last had to give up on events, or None."""
+    found = {_text(k): _text(v) for k, v in redis_client.hgetall(LOST_KEY).items()}
+    return (found["at"], found.get("why", "unknown")) if "at" in found else None
+
+
+def is_news(at: str, told: str) -> bool:
+    """Losing goes on for a while, and once an hour is enough to hear of it."""
+    if not told:
+        return True
+    return datetime.fromisoformat(at) - datetime.fromisoformat(told) >= _NOT_AGAIN_FOR
+
+
+def lost_event(at: str, why: str, hostname: Optional[str]) -> dict[str, Any]:
+    return {
+        "type": "node_health",
+        "id": f"lost-{at}",
+        "alert_id": f"lost-{at}",
+        "severity": "critical",
+        "description": "Some commands run on this host were NOT checked, because "
+        f"{why}. Someone may have caused that to hide another. Look at what ran "
+        f"around {datetime.fromisoformat(at):%Y-%m-%d %H:%M} UTC.",
+        "timestamp": at,
+        **({"hostname": hostname} if hostname else {}),
+    }

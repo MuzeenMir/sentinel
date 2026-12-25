@@ -33,6 +33,8 @@ DEFAULT_STREAM_MAX_BYTES = int(
 )
 _POSITION_KEY = "node:collector:position"
 HEARTBEAT = "/tmp/collector-heartbeat"
+# When and why events were last lost. alert-service/node_watch.py passes it on.
+_LOST_KEY = "node:events:lost"
 
 logger = logging.getLogger("node_collector")
 
@@ -91,6 +93,13 @@ class NodeCollector:
         self._bytes_since_trim = 0
         self._started = False
         self._next_beat = 0.0
+
+    def _lost(self, why: str) -> None:
+        now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        try:
+            self.redis.hset(_LOST_KEY, mapping={"at": now, "why": why})
+        except redis.exceptions.RedisError as exc:
+            logger.warning("could not note that events were lost: %r", exc)
 
     def beat(self) -> None:
         """For the health check. Not while Redis is away: then nothing is seen."""
@@ -154,6 +163,7 @@ class NodeCollector:
                     length,
                 )
                 self.redis.xtrim(self.stream, maxlen=keep, approximate=False)
+                self._lost("the detector did not keep up")
             return
         if length <= self.maxlen:
             return
@@ -168,6 +178,7 @@ class NodeCollector:
                 self.hard_maxlen,
             )
             self.redis.xtrim(self.stream, maxlen=self.hard_maxlen, approximate=True)
+            self._lost("the detector did not keep up")
 
     def _bytes(self) -> int:
         return self.redis.memory_usage(self.stream, samples=0) or 0
@@ -259,6 +270,7 @@ class NodeCollector:
                     "the collector stopped at %s; reading all there is",
                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(position["at"])),
                 )
+                self._lost("the audit log was overwritten before it was read")
         for fh in files:
             if fh not in wanted:
                 fh.close()
