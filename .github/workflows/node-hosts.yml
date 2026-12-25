@@ -43,8 +43,9 @@ jobs:
           - host: ubuntu-24.04, offline with a language model
             image: https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
             offline: 'yes'
-          - host: ubuntu-26.04
+          - host: ubuntu-26.04, saved and restored
             image: https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
+            backup: 'yes'
           - host: debian-13
             image: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
     steps:
@@ -62,6 +63,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
           UPGRADE: ${{ matrix.upgrade }}
           OFFLINE: ${{ matrix.offline }}
+          BACKUP: ${{ matrix.backup }}
         run: |
           if [ "$UPGRADE" = last ]; then
             # On a release commit itself, the tag before it.
