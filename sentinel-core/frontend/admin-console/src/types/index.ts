@@ -36,18 +36,6 @@ export interface ModelVerdict {
   explanation?: string;
 }
 
-export interface Alert {
-  id: string;
-  type: string;
-  severity: "critical" | "high" | "medium" | "low";
-  status: "new" | "acknowledged" | "resolved" | "ignored";
-  timestamp: string;
-  description: string;
-  details: Record<string, unknown>;
-  source: string;
-  tags: string[];
-}
-
 export interface Policy {
   id: string;
   name: string;

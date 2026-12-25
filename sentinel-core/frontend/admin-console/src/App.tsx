@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Routes, Route, Navigate, Link } from "react-router-dom";
 import { Layout } from "./components/Layout";
+import { RequiresService } from "./components/RequiresService";
 import { Login } from "./pages/Login";
 import { useAuthStore } from "./store/authStore";
 import { appConfig } from "./config/runtime";
@@ -119,8 +120,22 @@ function App() {
       >
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/threats" element={<Threats />} />
-          <Route path="/threats/:id" element={<ThreatDetail />} />
+          <Route
+            path="/threats"
+            element={
+              <RequiresService service="data-collector" page="Threats">
+                <Threats />
+              </RequiresService>
+            }
+          />
+          <Route
+            path="/threats/:id"
+            element={
+              <RequiresService service="data-collector" page="Threats">
+                <ThreatDetail />
+              </RequiresService>
+            }
+          />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/chains" element={<Chains />} />
           <Route path="/chains/:id" element={<ChainDetail />} />
@@ -128,9 +143,30 @@ function App() {
           <Route path="/copilot" element={<Copilot />} />
           <Route path="/approvals" element={<Approvals />} />
           <Route path="/policies" element={<Policies />} />
-          <Route path="/compliance" element={<Compliance />} />
-          <Route path="/hardening" element={<Hardening />} />
-          <Route path="/hids" element={<HidsEvents />} />
+          <Route
+            path="/compliance"
+            element={
+              <RequiresService service="compliance-engine" page="Compliance">
+                <Compliance />
+              </RequiresService>
+            }
+          />
+          <Route
+            path="/hardening"
+            element={
+              <RequiresService service="hardening-service" page="Hardening">
+                <Hardening />
+              </RequiresService>
+            }
+          />
+          <Route
+            path="/hids"
+            element={
+              <RequiresService service="hids-agent" page="HIDS">
+                <HidsEvents />
+              </RequiresService>
+            }
+          />
           <Route path="/users" element={<Users />} />
           <Route path="/audit" element={<AuditLog />} />
           <Route path="/audit-verify" element={<AuditorVerify />} />

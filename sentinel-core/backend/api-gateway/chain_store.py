@@ -70,7 +70,7 @@ class ChainStoreError(RuntimeError):
     """The chain tables could not be read."""
 
 
-def _query(sql: str, params: tuple) -> list[tuple]:
+def _query(sql: str, params: tuple | dict[str, Any]) -> list[tuple]:
     try:
         conn = connect()
         try:

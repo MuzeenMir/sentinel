@@ -5,6 +5,7 @@ import {
   mockAuthRoutes,
   mockDashboardRoutes,
   mockFallback,
+  mockServices,
 } from './helpers'
 
 test.describe('Navigation — sidebar & auth guards', () => {
@@ -52,6 +53,22 @@ test.describe('Navigation — sidebar & auth guards', () => {
       const header = page.locator('header')
       await expect(header.getByText('Policies')).toBeVisible()
     })
+  })
+
+  test('pages without a service on this node are left out and explained', async ({ page }) => {
+    await mockFallback(page)
+    await mockAllApiRoutes(page)
+    await mockServices(page, 'not_installed')
+    await seedAuthState(page)
+    await page.goto('/compliance')
+
+    await expect(page.getByText('not part of this installation')).toBeVisible()
+    const sidebar = page.locator('aside')
+    for (const name of ['Threats', 'Compliance', 'Hardening', 'HIDS']) {
+      await expect(sidebar.getByRole('link', { name })).toHaveCount(0)
+    }
+    await expect(sidebar.getByRole('link', { name: 'Alerts' })).toBeVisible()
+    await expect(sidebar.getByRole('link', { name: 'Policies' })).toBeVisible()
   })
 
   test.describe('unauthenticated access', () => {

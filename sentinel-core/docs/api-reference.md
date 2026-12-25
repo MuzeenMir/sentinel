@@ -12,6 +12,8 @@ http://localhost:8080/docs. Send `Authorization: Bearer <token>` from
 | `/api/v1/auth/*` | Login, refresh, logout, profile, accounts |
 | `/api/v1/admin/users`, `/api/v1/tenants` | Administration |
 | `/api/v1/node/overview` | Node status |
+| `/api/v1/node/alerts` | Alerts raised on this node; `POST /{id}/acknowledge` and `/{id}/resolve` |
+| `/api/v1/node/services` | Which optional services are installed |
 | `/api/v1/alerts`, `/api/v1/threats` | Alerts and threats |
 | `/api/v1/chains` | [Attack chains](attack-chains.md) |
 | `/api/v1/copilot/*` | Analyst copilot, proposals and triage |

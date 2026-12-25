@@ -159,6 +159,9 @@ services:
       - REDIS_URL=redis://redis:6379
       # Audit log and attack chain reads, as the runtime app role (RLS applies).
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
+      # Audit records need a tenant and say which service wrote them.
+      - DEFAULT_TENANT_ID=${DEFAULT_TENANT_ID:-1}
+      - SENTINEL_SERVICE_NAME=api-gateway
       - INTERNAL_SERVICE_TOKEN=${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
       # Its nginx reports each browser's address, so limits apply per client.
