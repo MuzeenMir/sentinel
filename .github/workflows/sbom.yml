@@ -73,6 +73,10 @@ jobs:
           - drl-engine
           - hardening-service
           - hids-agent
+          - llm-gateway
+          - node-detector
+          - node-exec-tap
+          - node-responder
           - policy-orchestrator
           - xai-service
           - xdp-collector
@@ -132,7 +136,7 @@ jobs:
         # hijacked URL/server cannot stream arbitrary code into CI. install.sh
         # still checksum-verifies the syft binary it downloads.
         run: |
-          curl -sSfL \
+          curl -sSfL --retry 5 --retry-all-errors \
             https://raw.githubusercontent.com/anchore/syft/v1.14.0/install.sh \
             -o "${RUNNER_TEMP}/syft-install.sh"
           sh "${RUNNER_TEMP}/syft-install.sh" -b /usr/local/bin v1.14.0

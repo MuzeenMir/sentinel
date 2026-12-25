@@ -67,6 +67,12 @@ jobs:
           - service: llm-gateway
             context: sentinel-core/backend
             dockerfile: sentinel-core/backend/llm-gateway/Dockerfile
+          - service: node-exec-tap
+            context: sentinel-core/backend
+            dockerfile: sentinel-core/backend/data-collector/Dockerfile.exec-tap
+          - service: node-responder
+            context: sentinel-core/backend
+            dockerfile: sentinel-core/backend/node-responder/Dockerfile
           - service: policy-orchestrator
             context: sentinel-core/backend
             dockerfile: sentinel-core/backend/policy-orchestrator/Dockerfile
