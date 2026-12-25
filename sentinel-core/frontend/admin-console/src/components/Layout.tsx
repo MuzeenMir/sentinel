@@ -4,7 +4,6 @@ import {
   LayoutDashboard,
   Shield,
   Bell,
-  FileText,
   CheckCircle,
   Lock,
   Eye,
@@ -47,7 +46,6 @@ const navigation: NavItem[] = [
   { name: "Containment", to: "/containment", icon: Snowflake },
   { name: "Copilot", to: "/copilot", icon: Sparkles },
   { name: "Approvals", to: "/approvals", icon: BadgeCheck },
-  { name: "Policies", to: "/policies", icon: FileText },
   {
     name: "Compliance",
     to: "/compliance",
@@ -166,7 +164,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
-                placeholder="Search threats, alerts, policies…"
+                placeholder="Search threats, alerts…"
                 className="w-full rounded-lg border border-slate-700 bg-slate-800/50 py-2 pl-10 pr-4 text-sm text-slate-300 placeholder-slate-500 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
               />
             </div>

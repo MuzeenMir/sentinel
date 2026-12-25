@@ -488,8 +488,105 @@ def test_freeze_route_end_to_end(as_role, responder, audits, monkeypatch):
 
 @pytest.mark.parametrize("role", ["security_analyst", "operator", "viewer"])
 @pytest.mark.parametrize(
-    "path", ["/api/v1/containment/process", "/api/v1/containment/enf_1/release"]
+    "path",
+    [
+        "/api/v1/containment/process",
+        "/api/v1/containment/address",
+        "/api/v1/containment/enf_1/release",
+        "/api/v1/enforcement-actions/enf_1/confirm",
+    ],
 )
 def test_only_an_admin_can_act(as_role, responder, role, path):
     assert as_role(role).post(path, json={}, headers=AUTH).status_code == 403
     assert responder.calls == []
+
+
+@pytest.fixture
+def admin(as_role, responder, monkeypatch):
+    """An admin's client, with every database call and audit recorded in order."""
+    steps = []
+    store = Store(steps=steps)
+    store.confirm_permanent = lambda *a, **k: steps.append("confirm") or {"id": 1}
+    monkeypatch.setitem(app_module.app.config, "ENFORCEMENT_DEFAULT_VENDOR", "host")
+    monkeypatch.setattr(app_module, "enforcement_store", store)
+    monkeypatch.setattr(
+        app_module, "audit_log", lambda _c, event, **kw: steps.append((event, kw))
+    )
+    client = as_role("admin")
+
+    def post(path, **body):
+        return client.post(path, json=body, headers=AUTH)
+
+    return SimpleNamespace(post=post, store=store, steps=steps, client=client)
+
+
+@pytest.mark.parametrize(
+    "address,blocked",
+    [
+        ("203.0.113.9", "203.0.113.9/32"),
+        (" 203.0.113.0/24 ", "203.0.113.0/24"),
+        ("2001:db8::9", "2001:db8::9/128"),
+    ],
+)
+def test_an_admin_can_block_an_address(admin, responder, address, blocked):
+    rv = admin.post(
+        "/api/v1/containment/address",
+        address=address,
+        reason="scanning us",
+        ttl_seconds=600,
+    )
+    assert rv.status_code == 201, rv.get_json()
+    assert responder.calls == [("block", {"address": blocked})]
+    event, fields = admin.steps[0]
+    assert event == "enforcement_authorized"
+    assert fields["detail"]["reason"] == "scanning us"
+    assert fields["detail"]["approver"] == "mir"
+    shown = describe(admin.store.created[0]["rules"])
+    assert shown["kind"] == "address"
+    assert shown["target"] == blocked.removesuffix("/32").removesuffix("/128")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"address": "example.com", "reason": "why not"},
+        {"address": "203.0.113.9/24", "reason": "which one is meant?"},
+        {"address": "fe80::1%eth0", "reason": "scoped"},
+        {"reason": "nothing named"},
+        {"address": "203.0.113.9"},
+        {"address": "203.0.113.9", "reason": " x "},
+        {"address": "203.0.113.9", "reason": ["list"]},
+    ],
+)
+def test_an_unclear_block_is_refused(admin, responder, body):
+    assert admin.post("/api/v1/containment/address", **body).status_code == 400
+    assert responder.calls == [] and admin.steps == []
+
+
+def test_what_the_host_refuses_is_reported(admin, responder):
+    responder.fail = "block"
+    rv = admin.post(
+        "/api/v1/containment/address", address="203.0.113.9", reason="testing"
+    )
+    assert rv.status_code >= 400
+    assert "refused by test" in rv.get_json()["error"]
+
+
+def test_keeping_an_action_is_authorised_on_record_first(admin):
+    rv = admin.post("/api/v1/enforcement-actions/enf_1/confirm")
+    assert rv.status_code == 200
+    names = [s if isinstance(s, str) else s[0] for s in admin.steps]
+    assert names == [
+        "enforcement_confirm_authorized",
+        "confirm",
+        "enforcement_confirmed",
+    ]
+
+
+def test_a_lost_audit_entry_does_not_hide_that_an_action_was_kept(admin, monkeypatch):
+    def audit(_category, event, **_kwargs):
+        if event == "enforcement_confirmed":
+            raise RuntimeError("audit log gone")
+
+    monkeypatch.setattr(app_module, "audit_log", audit)
+    assert admin.post("/api/v1/enforcement-actions/enf_1/confirm").status_code == 200

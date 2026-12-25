@@ -20,7 +20,6 @@ test.describe('Navigation — sidebar & auth guards', () => {
       { name: 'Dashboard', path: '/', heading: 'Overview' },
       { name: 'Threats', path: '/threats', heading: 'Threats' },
       { name: 'Alerts', path: '/alerts', heading: 'Alerts' },
-      { name: 'Policies', path: '/policies', heading: 'Active Policies' },
       { name: 'Compliance', path: '/compliance', heading: 'Compliance' },
       { name: 'Users', path: '/users', heading: 'Users' },
       { name: 'Audit Log', path: '/audit', heading: 'Audit Log' },
@@ -48,10 +47,10 @@ test.describe('Navigation — sidebar & auth guards', () => {
     })
 
     test('header shows the active workspace name', async ({ page }) => {
-      await page.goto('/policies')
+      await page.goto('/alerts')
 
       const header = page.locator('header')
-      await expect(header.getByText('Policies')).toBeVisible()
+      await expect(header.getByText('Alerts')).toBeVisible()
     })
   })
 
@@ -68,7 +67,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
       await expect(sidebar.getByRole('link', { name })).toHaveCount(0)
     }
     await expect(sidebar.getByRole('link', { name: 'Alerts' })).toBeVisible()
-    await expect(sidebar.getByRole('link', { name: 'Policies' })).toBeVisible()
+    await expect(sidebar.getByRole('link', { name: 'Policies' })).toHaveCount(0)
   })
 
   test.describe('unauthenticated access', () => {
@@ -92,7 +91,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
     })
 
     test('sign-in link navigates to login page', async ({ page }) => {
-      await page.goto('/policies')
+      await page.goto('/alerts')
 
       await page.getByRole('link', { name: 'Sign in' }).click()
       await expect(page).toHaveURL('/login')

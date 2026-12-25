@@ -139,7 +139,12 @@ jobs:
           curl -sSfL --retry 5 --retry-all-errors \
             https://raw.githubusercontent.com/anchore/syft/v1.14.0/install.sh \
             -o "${RUNNER_TEMP}/syft-install.sh"
-          sh "${RUNNER_TEMP}/syft-install.sh" -b /usr/local/bin v1.14.0
+          # It downloads more itself, without retrying.
+          for wait in 10 30 60 0; do
+            sh "${RUNNER_TEMP}/syft-install.sh" -b /usr/local/bin v1.14.0 && break
+            sleep "$wait"
+          done
+          syft version
       - name: Syft SBOM (SPDX JSON)
         # Invoke syft directly. The anchore/sbom-action@v0 does not reliably
         # pick up the docker/login-action credentials for ghcr.io pulls of

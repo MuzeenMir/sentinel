@@ -18,7 +18,7 @@ http://localhost:8080/docs. Send `Authorization: Bearer <token>` from
 | `/api/v1/chains` | [Attack chains](attack-chains.md) |
 | `/api/v1/copilot/*` | Analyst copilot, proposals and triage |
 | `/api/v1/enforcement`, `/api/v1/containment` | [Containment](enforcement.md) |
-| `/api/v1/policies` | Policies |
+| `/api/v1/policies` | Rules for a firewall named in `vendors`. Without one, a policy is only stored |
 | `/api/v1/audit/*` | Audit log |
 
 ## Routed to legacy services

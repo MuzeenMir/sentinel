@@ -9,12 +9,14 @@ import { useAuthStore } from "../store/authStore";
 const list = vi.fn();
 const release = vi.fn();
 const keep = vi.fn();
+const block = vi.fn();
 vi.mock("../services/containment", async (original) => ({
   ...(await original<typeof import("../services/containment")>()),
   containmentApi: {
     list: () => list(),
     release: (id: string) => release(id),
     keep: (id: string) => keep(id),
+    block: (...args: unknown[]) => block(...args),
   },
 }));
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   list.mockResolvedValue(overview([FROZEN]));
   release.mockResolvedValue({ data: {} });
   keep.mockResolvedValue({ data: {} });
+  block.mockResolvedValue({ data: {} });
 });
 
 describe("Containment", () => {
@@ -72,6 +75,54 @@ describe("Containment", () => {
     expect(keep).toHaveBeenCalledWith("enf_1");
     await userEvent.click(screen.getByRole("button", { name: "Release now" }));
     expect(release).toHaveBeenCalledWith("enf_1");
+  });
+
+  async function fillBlock(address: string) {
+    await userEvent.type(
+      await screen.findByLabelText("Address or network"),
+      address,
+    );
+    await userEvent.type(
+      screen.getByLabelText("Reason, for the audit log"),
+      "scanning us",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Block" }));
+  }
+  const confirmBlock = () =>
+    userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Block" }),
+    );
+
+  it("blocks an address only after confirming what that means", async () => {
+    show();
+    await fillBlock(" 203.0.113.9 ");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /for 1 hour.*you will be cut off/,
+    );
+    expect(block).not.toHaveBeenCalled();
+    await confirmBlock();
+    expect(block).toHaveBeenCalledWith("203.0.113.9", "scanning us", 3600);
+    expect(screen.getByLabelText("Address or network")).toHaveValue("");
+  });
+
+  it("keeps what was typed when the host refuses", async () => {
+    block.mockRejectedValue(new Error("refused"));
+    show();
+    await fillBlock("10.0.0.1");
+    await confirmBlock();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not blocked");
+    expect(screen.getByLabelText("Address or network")).toHaveValue("10.0.0.1");
+  });
+
+  it.each([
+    ["to people who cannot act", "operator", {}],
+    ["when the host cannot be reached", "admin", { available: false }],
+    ["in a dry run", "admin", { dry_run: true }],
+  ])("offers no block %s", async (_when, role, target) => {
+    list.mockResolvedValue(overview([FROZEN], target));
+    show(role);
+    await screen.findByText("python frozen");
+    expect(screen.queryByLabelText("Address or network")).toBeNull();
   });
 
   it("shows state but no controls to people who cannot act", async () => {

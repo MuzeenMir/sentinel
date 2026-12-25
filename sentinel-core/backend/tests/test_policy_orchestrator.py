@@ -543,6 +543,59 @@ class TestDeletePolicy:
         client.delete(f"/api/v1/policies/{pid}")
         _mock_vendor.remove_rules.assert_called()
 
+    def _vendored(self, client):
+        data = {"name": "Vendored", "action": "DENY", "vendors": ["iptables"]}
+        return _create_policy_via_api(client, data=data).get_json()["policy"]["id"]
+
+    @pytest.mark.parametrize("failure", ["raises", "says so"])
+    def test_a_policy_still_in_force_is_kept(self, client, monkeypatch, failure):
+        pid = self._vendored(client)
+        remove = MagicMock(return_value={"success": False, "message": "busy"})
+        if failure == "raises":
+            remove.side_effect = RuntimeError("unreachable")
+        monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
+        resp = client.delete(f"/api/v1/policies/{pid}")
+        assert resp.status_code == 502
+        assert client.get(f"/api/v1/policies/{pid}").status_code == 200
+
+    def test_what_a_firewall_enforces_cannot_be_edited_away(self, client):
+        pid = self._vendored(client)
+        url = f"/api/v1/policies/{pid}"
+        for change in ({"action": "ALLOW"}, {"priority": 7}, {"direction": "outbound"}):
+            resp = client.put(url, json=change)
+            assert resp.status_code == 409
+
+    def test_renaming_a_policy_does_not_lose_track_of_its_rules(
+        self, client, monkeypatch
+    ):
+        pid = self._vendored(client)
+        url = f"/api/v1/policies/{pid}"
+        applied = client.get(url).get_json()["rules"]
+        new = [{**applied[0], "id": "rule_regenerated"}]
+        monkeypatch.setattr(
+            _mock_rule_generator, "generate", MagicMock(return_value=new)
+        )
+        resp = client.put(url, json={"name": "Renamed"})
+        assert resp.status_code == 200
+        remove = MagicMock(return_value={"success": True})
+        monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
+        resp = client.delete(url)
+        assert resp.status_code == 200
+        remove.assert_called_once_with(applied)
+
+    @pytest.mark.parametrize("method", ["put", "delete"])
+    def test_no_change_without_a_record(self, client, monkeypatch, method):
+        pid = _create_policy_via_api(client).get_json()["policy"]["id"]
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("audit log unavailable")
+
+        monkeypatch.setattr(orch_app, "audit_log", fail)
+        url = f"/api/v1/policies/{pid}"
+        resp = getattr(client, method)(url, json={"name": "x"})
+        assert resp.status_code == 500
+        assert client.get(url).get_json()["name"] != "x"
+
 
 # -------------------------------------------------------------------
 # DRL decision apply (/policies/apply)

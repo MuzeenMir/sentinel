@@ -357,7 +357,9 @@ def describe(rules: list[dict[str, Any]]) -> dict[str, Any]:
             "chain_id": rule.get("chain_id"),
             "alert_id": rule.get("alert_id"),
         }
+    prefix = str(rule.get("source_cidr") or "")
+    single = prefix in ("/32", "/128") or not prefix.startswith("/")
     return {
         "kind": "rate_limit" if rule.get("action") == "RATE_LIMIT" else "address",
-        "target": rule.get("source_ip"),
+        "target": rule.get("source_ip") if single else rule["source_ip"] + prefix,
     }
