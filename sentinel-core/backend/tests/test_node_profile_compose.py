@@ -143,3 +143,10 @@ def test_node_detection_does_not_carry_the_model_libraries():
     with open(lock) as fh:
         pinned = {line.split("==")[0] for line in fh if "==" in line}
     assert pinned == {"redis", "psycopg2-binary"}
+
+
+def test_nothing_can_fill_the_disk_with_logs_or_take_all_memory():
+    for name, service in _services().items():
+        assert service["logging"]["options"].keys() >= {"max-size", "max-file"}, name
+        if name in NODE_DEFAULT | {"triage-worker", "exec-tap"}:
+            assert service.get("mem_limit"), name

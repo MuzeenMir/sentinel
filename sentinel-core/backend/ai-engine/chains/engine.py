@@ -16,11 +16,12 @@ private key, build an archive and upload it.
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from chains.cuts import compute_cuts
 from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
@@ -35,6 +36,10 @@ from chains.signals import (
 _CHAIN_NAMESPACE = uuid.UUID("5a5b0f1e-4c1d-5e0b-9f0a-7d1c2e3f4a5b")
 _CONTEXT_CHILDREN = 25  # plain children shown under an alert-level process
 _MAX_NODES = 300
+# A stretch of steps is evaluated again for this long after its last change, in
+# which a parent identified late can still alter the picture. Then its result
+# stands. Otherwise everything since the start would be redone for every event.
+_SETTLES_AFTER = 300.0
 
 
 @dataclass
@@ -93,11 +98,15 @@ class ChainEngine:
         min_score: float = 0.6,
         min_tactics: int = 3,
         max_processes: int = 50_000,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.window = window
         self.min_score = min_score
         self.min_tactics = min_tactics
         self.graph = ProcessGraph(max_processes=max_processes)
+        self._clock = clock
+        # What identifies a stretch -> (when it became like that, its result)
+        self._results: dict[tuple, tuple[float, Optional[Chain]]] = {}
 
     def ingest(self, event_id: str, event: dict) -> list[Signal]:
         # A failed exec left the process unchanged. Shells probing PATH produce
@@ -130,12 +139,22 @@ class ChainEngine:
 
     def chains(self) -> list[Chain]:
         """Every chain currently open, oldest first."""
-        out = []
+        now = self._clock()
+        results = {}
         for steps, artifacts in self._causal_groups():
             for segment in self._segments(steps):
-                chain = self._evaluate(segment, artifacts)
-                if chain is not None:
-                    out.append(chain)
+                key = (
+                    segment[0].event_id,
+                    segment[-1].event_id,
+                    len(segment),
+                    len(artifacts),
+                )
+                since, chain = self._results.get(key, (now, None))
+                if now - since < _SETTLES_AFTER:
+                    chain = self._evaluate(segment, artifacts)
+                results[key] = (since, chain)
+        self._results = results
+        out = [chain for _since, chain in results.values() if chain is not None]
         return sorted(out, key=lambda c: (c.first_seen, c.chain_id))
 
     def _causal_groups(self) -> list[tuple[list[Step], list[ArtifactEdge]]]:
