@@ -1370,3 +1370,110 @@ def test_invented_tokens_are_counted_by_address(asgi_client, monkeypatch):
     request = type("R", (), {"client": type("C", (), {"host": "203.0.113.9"})()})()
     assert not any(asgi_app._too_many_bad_tokens(request) for _ in range(120))
     assert asgi_app._too_many_bad_tokens(request)
+
+
+@patch("requests.post")
+def test_logout_without_a_body_reaches_the_auth_service(mock_post, asgi_client):
+    """The console sends none. Failing here left the token usable."""
+    mock_post.return_value = _response(200, {"message": "Successfully logged out"})
+
+    response = asgi_client.post(
+        "/api/v1/auth/logout", headers={"Authorization": "Bearer valid-token"}
+    )
+
+    assert response.status_code == 200
+    assert mock_post.call_args.args[0].endswith("/api/v1/auth/logout")
+    assert mock_post.call_args.kwargs["timeout"]
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_auth_proxy_bounds_its_wait(method, asgi_client):
+    with patch(f"requests.{method.lower()}") as upstream:
+        upstream.return_value = _response(200, {})
+        asgi_client.request(method, "/api/v1/auth/profile")
+    assert upstream.call_args.kwargs["timeout"]
+
+
+@patch("requests.delete")
+def test_auth_proxy_passes_on_an_empty_reply(mock_delete, asgi_client):
+    reply = _requests_lib.Response()
+    reply.status_code = 204
+    mock_delete.return_value = reply
+
+    response = asgi_client.delete("/api/v1/auth/scim/v2/Users/3")
+
+    assert response.status_code == 204
+    assert response.content == b""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/integrations",
+        "/api/v1/integrations/test",
+    ],
+)
+@pytest.mark.parametrize("role", ["viewer", "security_analyst"])
+@patch("requests.post")
+def test_sending_alerts_elsewhere_needs_admin(mock_post, role, path, asgi_client):
+    mock_post.return_value = _response(200, {"user": {"id": 3, "role": role}})
+
+    response = asgi_client.post(
+        path, headers={"Authorization": "Bearer valid-token"}, json={}
+    )
+
+    assert response.status_code == 403
+    assert mock_post.call_count == 1  # only the token check
+
+
+@patch("requests.post")
+def test_identity_headers_from_the_client_are_not_passed_on(mock_post, asgi_client):
+    def upstream(url, **_kwargs):
+        if url.endswith("/auth/verify"):
+            user = {"id": 3, "role": "admin", "tenant_id": 7}
+            return _response(200, {"user": user})
+        return _response(200, {})
+
+    mock_post.side_effect = upstream
+    forged = {
+        "Authorization": "Bearer valid-token",
+        "X-Internal-Service-Token": "forged",
+        "X-Tenant-Id": "99",
+        "X-Actor": "user:1",
+    }
+    with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": "real"}):
+        for path in ("/api/v1/assess", "/api/v1/copilot/ask", "/api/v1/auth/login"):
+            asgi_client.post(path, headers=forged, json={})
+            sent = mock_post.call_args.kwargs["headers"]
+            assert not {"forged", "99", "user:1"} & set(sent.values())
+
+
+@pytest.mark.parametrize(
+    "method, path, allowed",
+    [
+        ("POST", "ask", {"operator", "security_analyst", "admin"}),
+        ("POST", "propose", {"operator", "security_analyst", "admin"}),
+        ("POST", "summarize", {"operator", "security_analyst", "admin"}),
+        ("GET", "proposals", {"operator", "security_analyst", "admin"}),
+        ("POST", "confirm", {"admin"}),
+    ],
+)
+def test_copilot_routes_admit_only_these_roles(method, path, allowed, asgi_client):
+    admitted = set()
+    for role in ("viewer", "auditor", "operator", "security_analyst", "admin"):
+        user = _response(200, {"user": {"id": 1, "role": role}})
+        with (
+            patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": "token"}),
+            patch("requests.post", return_value=user),
+            patch("requests.get", return_value=_response(200, {})),
+        ):
+            status = asgi_client.request(
+                method,
+                f"/api/v1/copilot/{path}",
+                headers={"Authorization": "Bearer valid-token"},
+                json={},
+            ).status_code
+        assert status in (200, 403)
+        if status == 200:
+            admitted.add(role)
+    assert admitted == allowed

@@ -42,7 +42,8 @@ compose() {
 }
 
 set_env() { # name value
-  sed -i "/^$1=/d" "$ENV_FILE"
+  # The $ line restores a missing final newline, which an editor may leave off.
+  sed -i -e "/^$1=/d" -e "\$a\\" "$ENV_FILE"
   printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"
 }
 
@@ -125,6 +126,11 @@ install_files() {
   # it being copied and being made safe, then swapped in.
   local staging
   umask 022
+  # Interrupted between the two moves below, an earlier run left the only copy
+  # of the secrets here.
+  if [[ ! -e "$HOME_DIR" && -d "$HOME_DIR.previous" ]]; then
+    mv "$HOME_DIR.previous" "$HOME_DIR"
+  fi
   staging="$(mktemp -d /opt/.sentinel.XXXXXX)"
   tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
     --exclude=__pycache__ --owner=root --group=root --mode=go-w -cf - . |
@@ -170,7 +176,10 @@ cmd_install() {
   say "Building. The first time takes several minutes."
   compose build --quiet
   write_unit
-  if has_systemd; then systemctl start sentinel; else compose up -d; fi
+  if has_systemd; then systemctl start sentinel; fi
+  # Starting a unit that is already active does nothing, so replace here the
+  # containers whose image or settings changed.
+  compose up -d
   say ""
   cmd_doctor
   say ""

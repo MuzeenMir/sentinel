@@ -101,3 +101,51 @@ def test_malicious_execve_becomes_node_alert(redis_client, pg_conn):
             )
         pg_conn.commit()
         redis_client.delete(stream)
+
+
+def test_hostile_values_neither_block_nor_repeat_alerts(redis_client, pg_conn):
+    """What the columns cannot hold, sent ahead of an ordinary threat."""
+    import json
+
+    from node_consumer import NodeConsumer
+    from node_scoring import RuleScorer
+
+    marker = uuid.uuid4().hex
+    stream = f"node:events:test:{marker}"
+    base = {"comm": "nc", "exe": "/usr/bin/nc", "args": ["nc"], "raw": marker}
+    events = [
+        {"exe": "/tmp/" + "x" * 4000, "hostname": "h" * 300},
+        {"comm": "nc", "args": ["nc", "a\x00b", "\ud800"]},
+        {"uid": 4294967294, "pid": 2**40},
+        {"cpu": float("nan")},  # not JSON to PostgreSQL: dropped with an error
+        {},
+    ]
+    for extra in events:
+        redis_client.xadd(stream, {"event": json.dumps({**base, **extra})})
+    consumer = NodeConsumer(
+        redis_client, RuleScorer(), stream=stream, group=marker, consumer="test"
+    )
+    consumer.ensure_group()
+
+    def stored():
+        with pg_conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM node_alerts WHERE detail->>'raw' = %s", (marker,)
+            )
+            return cur.fetchone()[0]
+
+    try:
+        # The first pass dies before it can acknowledge anything.
+        real_ack, redis_client.xack = redis_client.xack, lambda *a: 0
+        try:
+            assert consumer.process_once(pg_conn, block_ms=1000) == 4
+        finally:
+            redis_client.xack = real_ack
+        assert consumer.reclaim_once(pg_conn, min_idle_ms=0) == 0
+        assert stored() == 4
+        assert redis_client.xpending(stream, marker)["pending"] == 0
+    finally:
+        with pg_conn.cursor() as cur:
+            cur.execute("DELETE FROM node_alerts WHERE detail->>'raw' = %s", (marker,))
+        pg_conn.commit()
+        redis_client.delete(stream)

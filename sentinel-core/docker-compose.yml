@@ -80,6 +80,8 @@ services:
       - BOOTSTRAP_TENANT_ID=${BOOTSTRAP_TENANT_ID:-1}
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?set JWT_SECRET_KEY}
+      # Encrypts authenticator secrets. Without it nobody can turn on MFA.
+      - SENTINEL_SECRET_KEK=${SENTINEL_SECRET_KEK:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@yourdomain.com}
@@ -159,6 +161,8 @@ services:
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
       - INTERNAL_SERVICE_TOKEN=${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      # Its nginx reports each browser's address, so limits apply per client.
+      - GATEWAY_TRUSTED_PROXIES=admin-console
       # Compose bridge peers need the HTTP listener on the container interface.
       - SENTINEL_BIND_HOST=0.0.0.0
       # Phase 0 slice 5 — OTel pilot. Empty = telemetry disabled (no-op).

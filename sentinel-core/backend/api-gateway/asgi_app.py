@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import ipaddress
 import os
+import socket
+import struct
 import time
+from functools import lru_cache
 
 import requests
 from fastapi import FastAPI, Request
@@ -38,13 +43,77 @@ asgi.add_middleware(
 )
 
 
+_proxy_cache: dict[str, tuple[float, set[str]]] = {}
+
+
+def _trusted_proxies() -> set[str]:
+    """Addresses whose X-Forwarded-For is believed. None unless configured.
+
+    GATEWAY_TRUSTED_PROXIES lists names or addresses. Names are looked up again
+    every few seconds, since a container's address changes when it is replaced.
+    """
+    names = os.environ.get("GATEWAY_TRUSTED_PROXIES", "")
+    cached = _proxy_cache.get(names)
+    if cached and time.monotonic() < cached[0]:
+        return cached[1]
+    found: set[str] = set()
+    for position, name in enumerate((n.strip() for n in names.split(",")), 1):
+        if not name:
+            continue
+        try:
+            found.update(str(i[4][0]) for i in socket.getaddrinfo(name, None))
+        except OSError:
+            core.logger.warning(
+                "entry %d of GATEWAY_TRUSTED_PROXIES cannot be resolved", position
+            )
+    _proxy_cache[names] = (time.monotonic() + 10, found)
+    return found
+
+
+@lru_cache(maxsize=1)
+def _bridge_address() -> str | None:
+    """This container's default gateway. Docker shows it as the source of every
+    connection made through a port published on the host's loopback."""
+    try:
+        with open("/proc/net/route", encoding="ascii") as routes:
+            for line in routes:
+                fields = line.split()
+                if len(fields) > 2 and fields[1] == "00000000":
+                    return socket.inet_ntoa(struct.pack("<L", int(fields[2], 16)))
+    except (OSError, ValueError) as exc:
+        # Not Linux, or no route. Then no address is known to be the bridge.
+        core.logger.debug("no default gateway found: %r", exc)
+    return None
+
+
+def _client(request: Request) -> tuple[str, bool]:
+    """The client's address, and whether others may be behind it too.
+
+    A forwarded address counts only when a trusted proxy sent it, and then only
+    the last one, which that proxy added itself. The rest is the client's word.
+    """
+    address = get_remote_address(request)
+    proxies = _trusted_proxies()
+    if address in proxies:
+        chain = ",".join(request.headers.getlist("x-forwarded-for")).split(",")
+        try:
+            address = str(ipaddress.ip_address(chain[-1].strip()))
+        except ValueError:
+            return address, True
+    return address, address in proxies or address == _bridge_address()
+
+
+def _client_address(request: Request) -> str:
+    return _client(request)[0]
+
+
 def _client_key(request: Request) -> str:
-    """One allowance per signed-in session. Everyone using the console arrives
-    from the same proxy address, so the address alone would be shared."""
+    """One allowance per signed-in session. Many can share one address, so the
+    address alone would be shared."""
     token = request.headers.get("authorization")
     if token:
         return "session:" + hashlib.sha256(token.encode()).hexdigest()[:32]
-    return get_remote_address(request)
+    return _client_address(request)
 
 
 # Per route and session. An open console polls several routes every few seconds.
@@ -102,10 +171,42 @@ async def not_found(request: Request, _exc: object) -> JSONResponse:
 def _too_many_bad_tokens(request: Request) -> bool:
     """Sessions are limited by token, so invented tokens are counted by address.
     Otherwise a new one per request would never reach any limit."""
-    key = f"gateway:bad_tokens:{get_remote_address(request)}:{int(time.time() // 60)}"
+    return _count("bad_tokens", _client_address(request)) > 120
+
+
+def _count(what: str, client: str) -> int:
+    """Add one to this minute's count for a client and return it."""
+    key = f"gateway:{what}:{client}:{int(time.time() // 60)}"
     count = core.redis_client.incr(key)
     core.redis_client.expire(key, 120)
-    return int(count) > 120
+    return int(count)
+
+
+_AUTH_REQUESTS_PER_MINUTE = 300
+_FAILED_SIGN_INS_PER_MINUTE = 60
+
+
+async def _refuse_or_slow(request: Request) -> bool:
+    """Whether to refuse this client's request to the auth service.
+
+    Only the gateway knows who is asking: auth-service sees everyone at the
+    gateway's address, and there limits each account instead. An address that
+    many share is never refused, or one of them could keep the others out.
+    """
+    client, shared = _client(request)
+    if not shared and _count("auth", client) > _AUTH_REQUESTS_PER_MINUTE:
+        return True
+    key = f"gateway:auth_failed:{client}:{int(time.time() // 60)}"
+    if int(core.redis_client.get(key) or 0) < _FAILED_SIGN_INS_PER_MINUTE:
+        return False
+    core.logger.warning(
+        "over %d failed sign-ins this minute from %s",
+        _FAILED_SIGN_INS_PER_MINUTE,
+        client,
+    )
+    if shared:
+        await asyncio.sleep(2)
+    return not shared
 
 
 def require_current_user(
@@ -294,11 +395,15 @@ def auth_verify(request: Request) -> JSONResponse:
     "/api/v1/auth/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE"],
 )
-@limiter.limit("300/minute", key_func=get_remote_address)
-async def auth_proxy(path: str, request: Request) -> JSONResponse:
+@limiter.exempt  # limited by _refuse_or_slow
+async def auth_proxy(path: str, request: Request) -> Response:
     """Proxy authentication requests to auth service."""
     if path.startswith("/") or not core._AUTH_PATH_RE.fullmatch(path):
         return JSONResponse({"error": "Invalid path"}, status_code=400)
+    if await _refuse_or_slow(request):
+        return JSONResponse(
+            {"error": "Too many attempts. Please try again later."}, status_code=429
+        )
 
     auth_url = f"{core.CONFIG['AUTH_SERVICE_URL']}/api/v1/auth/{path}"
     headers = {}
@@ -310,17 +415,24 @@ async def auth_proxy(path: str, request: Request) -> JSONResponse:
         if request.method == "GET":
             params = dict(request.query_params)
             params.pop("token", None)
-            response = requests.get(auth_url, params=params, headers=headers)
+            response = requests.get(
+                auth_url, params=params, headers=headers, timeout=30
+            )
         elif request.method == "POST":
+            # The body is optional: logging out has none.
             response = requests.post(
-                auth_url, json=await request.json(), headers=headers
+                auth_url, json=await _json_body(request), headers=headers, timeout=30
             )
         elif request.method == "PUT":
             response = requests.put(
-                auth_url, json=await request.json(), headers=headers
+                auth_url, json=await _json_body(request), headers=headers, timeout=30
             )
         else:
-            response = requests.delete(auth_url, headers=headers)
+            response = requests.delete(auth_url, headers=headers, timeout=30)
+        if response.status_code in (401, 403):
+            _count("auth_failed", _client_address(request))
+        if not response.content:
+            return Response(status_code=response.status_code)
         return JSONResponse(response.json(), status_code=response.status_code)
     except requests.exceptions.RequestException:
         return JSONResponse({"error": "Auth service unavailable"}, status_code=503)
@@ -934,14 +1046,16 @@ async def tenant_delete(tenant_pk: int, request: Request) -> Response:
 
 @asgi.api_route("/api/v1/integrations", methods=["GET", "POST"])
 async def integrations(request: Request) -> Response:
-    return await _auth_proxy(
+    # Adding one sends every later alert to the address it names.
+    proxy = _auth_proxy if request.method == "GET" else _role_proxy
+    return await proxy(
         request, core.CONFIG["ALERT_SERVICE_URL"], "/api/v1/integrations"
     )
 
 
 @asgi.post("/api/v1/integrations/test")
 async def integrations_test(request: Request) -> Response:
-    return await _auth_proxy(
+    return await _role_proxy(
         request,
         core.CONFIG["ALERT_SERVICE_URL"],
         "/api/v1/integrations/test",

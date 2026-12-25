@@ -21,6 +21,7 @@ import redis
 
 from chains import Chain, ChainEngine
 from chains.engine import iso
+from node_consumer import storable
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ class ChainWorker:
 
     def _ingest(self, event_id: str, fields: dict) -> None:
         try:
-            self.engine.ingest(event_id, _storable(json.loads(fields["event"])))
+            self.engine.ingest(event_id, storable(json.loads(fields["event"])))
         except Exception as exc:  # noqa: BLE001 - one bad event must not stop the rest
             logger.warning("Skipping malformed event %s: %r", event_id, exc)
 
@@ -208,21 +209,6 @@ def _version(chain: Chain) -> tuple:
     # The graph can change without a new step, for example when a parent is
     # identified late or an unrelated command changes a cut's collateral.
     return (len(chain.steps), chain.last_seen, json.dumps(chain.graph))
-
-
-def _storable(value: Any) -> Any:
-    """Drop what PostgreSQL text and jsonb reject: NUL and lone surrogates.
-
-    argv is attacker-controlled bytes. Left in, one crafted command would fail
-    the insert, end the process, and fail again on every replay.
-    """
-    if isinstance(value, str):
-        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-    if isinstance(value, list):
-        return [_storable(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _storable(v) for k, v in value.items()}
-    return value
 
 
 def main() -> None:  # pragma: no cover - process wiring; pieces unit-tested

@@ -692,6 +692,19 @@ class TestModelReload:
     def test_reload_exception_returns_500(self, mock_init, client, auth_headers):
         resp = client.post("/api/v1/models/reload", headers=auth_headers)
         assert resp.status_code == 500
+        assert "disk error" not in resp.get_data(as_text=True)
+
+    @pytest.mark.parametrize("action", ["reload", "retrain"])
+    def test_changing_the_model_needs_admin(
+        self, client, auth_headers, _bypass_auth, action
+    ):
+        _bypass_auth.return_value = {"username": "v", "role": "viewer"}
+        with patch.object(ai_app, "initialize_models") as reload_models:
+            resp = client.post(
+                f"/api/v1/models/{action}", headers=auth_headers, json={}
+            )
+        assert resp.status_code == 403
+        reload_models.assert_not_called()
 
     def test_requires_auth(self, bare_client):
         resp = bare_client.post("/api/v1/models/reload")
