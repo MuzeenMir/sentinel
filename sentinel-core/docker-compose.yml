@@ -596,7 +596,7 @@ services:
   # persist threats as node_alerts rows.
   node-consumer:
     logging: *logging
-    mem_limit: 512m
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: ai-engine/Dockerfile.node
