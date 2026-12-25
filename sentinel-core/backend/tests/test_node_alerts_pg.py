@@ -404,3 +404,46 @@ def test_the_copilot_sees_what_was_decided(node):
     assert out["ok"], out
     status = {a["id"]: a["status"] for a in out["result"]["alerts"]}
     assert (status[waiting], status[done]) == ("new", "resolved")
+
+
+def test_only_what_is_old_is_deleted_and_the_audit_log_stays(node, monkeypatch):
+    import psycopg2
+
+    monkeypatch.syspath_prepend(os.path.join(_BACKEND, "ai-engine"))
+    from retention import Retention
+
+    cur, host = node
+    old, recent = _alert(cur, host), _alert(cur, host)
+    _propose(cur, old)
+    cur.execute(
+        "INSERT INTO node_alert_status (alert_id, status, changed_by) "
+        "VALUES (%s, 'resolved', 'ana')",
+        (old,),
+    )
+    chain = _chain(cur, host, ["1-0"], "open", "Old")
+    _chain(cur, host, ["2-0"], "open", "Recent")
+    # Far older than anything another test may have left here.
+    cur.execute(
+        "UPDATE node_alerts SET created_at = now() - interval '9000 days' "
+        "WHERE id = %s",
+        (old,),
+    )
+    cur.execute(
+        "UPDATE node_chains SET last_seen = now() - interval '9000 days' "
+        "WHERE chain_id = %s",
+        (chain,),
+    )
+    cur.execute("SELECT count(*) FROM audit_log")
+    audited = cur.fetchone()
+    conn = psycopg2.connect(OWNER_URL)
+    assert Retention(8000).step(conn) == 2
+    conn.close()
+    cur.execute("SELECT id FROM node_alerts WHERE hostname = %s", (host,))
+    assert cur.fetchall() == [(recent,)]
+    cur.execute("SELECT title FROM node_chains WHERE hostname = %s", (host,))
+    assert cur.fetchall() == [("Recent",)]
+    for table in ("node_alert_triage", "node_alert_status"):
+        cur.execute(f"SELECT count(*) FROM {table} WHERE alert_id = %s", (old,))
+        assert cur.fetchone() == (0,)
+    cur.execute("SELECT count(*) FROM audit_log")
+    assert cur.fetchone() == audited

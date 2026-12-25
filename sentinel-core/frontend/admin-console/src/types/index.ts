@@ -151,7 +151,6 @@ export interface MfaStatus {
 export interface AuditStats {
   total_events: number;
   by_category: Record<string, number>;
-  retention_days: number;
   timestamp: string;
 }
 
