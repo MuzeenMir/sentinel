@@ -12,7 +12,7 @@ Default `docker compose` services: `postgres`, `redis`, `db-migrate`,
 `auth-service`, `api-gateway`, `alert-service`, `ai-engine`,
 `policy-orchestrator`, `enforcement-reaper`, `node-responder`,
 `node-collector`, `node-consumer`, `chain-worker`, `llm-gateway`,
-`triage-worker`, `admin-console`, `prometheus`, `grafana`.
+`triage-worker`, `admin-console`.
 
 Only the console (3000) and API (8080) are published, on 127.0.0.1 by default.
 

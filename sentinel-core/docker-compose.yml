@@ -847,6 +847,9 @@ services:
   prometheus:
     image: prom/prometheus:v2.51.0@sha256:3305cd2e483c13364c94ae4905368eb425c9fa804f8e523ee47d8bf4de9d87a2
     container_name: sentinel-prometheus
+    # Watches the services of the full stack. A node runs few of them and is
+    # checked with "sentinel-node doctor".
+    profiles: ["full"]
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -861,6 +864,7 @@ services:
   grafana:
     image: grafana/grafana:10.4.0@sha256:c7ae30e06ee76656f4faf37df1f0d0dfb6941a706b66800a7b289a304d31d771
     container_name: sentinel-grafana
+    profiles: ["full"]
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD}
       - GF_USERS_ALLOW_SIGN_UP=false
