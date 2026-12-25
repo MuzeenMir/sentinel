@@ -9,7 +9,7 @@ console -> api-gateway -> policy-orchestrator -> node-responder -> host
 ```
 
 Default `docker compose` services: `postgres`, `redis`, `db-migrate`,
-`auth-service`, `api-gateway`, `alert-service`, `ai-engine`,
+`auth-service`, `api-gateway`, `alert-service`,
 `policy-orchestrator`, `enforcement-reaper`, `node-responder`,
 `node-collector`, `node-consumer`, `chain-worker`, `llm-gateway`,
 `triage-worker`, `admin-console`.
@@ -27,7 +27,7 @@ either.
 
 | Profile | Services |
 |---|---|
-| `full` | Kafka, Zookeeper, data-collector, Elasticsearch, Kibana, drl-engine, xai-service, compliance-engine, hids-agent, hardening-service, Flink jobs |
+| `full` | Kafka, Zookeeper, data-collector, Elasticsearch, Kibana, drl-engine, xai-service, compliance-engine, hids-agent, hardening-service, ai-engine, Flink jobs, Prometheus, Grafana |
 | `xdp` | xdp-collector (privileged), Kafka |
 
 Other profiles: `exec-tap` (sensor), `local-llm` (model), `observability` (Tempo).
