@@ -5,15 +5,19 @@ import { usersApi } from "../services/api";
 import { useAuthStore } from "../store/authStore";
 import type { User } from "../types";
 
-const ROLES = ["admin", "security_analyst", "analyst", "auditor", "viewer"];
+const ROLES = ["admin", "security_analyst", "operator", "auditor", "viewer"];
 const STATUSES = ["active", "inactive", "suspended"];
 
+const RESPONDER =
+  "Read alerts, attack chains, approvals and containment, and triage alerts. Cannot act on the host.";
+const TOTALS_ONLY = "See the dashboard totals, but no command lines.";
 const ROLE_PERMISSIONS: Record<string, string> = {
-  admin: "Full access — manage users, policies, settings, and all data.",
-  security_analyst: "Investigate threats, triage alerts, and manage policies.",
-  analyst: "Investigate threats and triage alerts.",
-  auditor: "Read-only access to audit logs, compliance, and reports.",
-  viewer: "Read-only access to dashboards and reports.",
+  admin:
+    "Everything: approve and undo containment, manage users, read the audit log.",
+  security_analyst: RESPONDER,
+  operator: RESPONDER,
+  auditor: TOTALS_ONLY,
+  viewer: TOTALS_ONLY,
 };
 
 export function Users() {

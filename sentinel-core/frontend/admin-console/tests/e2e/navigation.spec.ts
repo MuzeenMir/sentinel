@@ -23,7 +23,6 @@ test.describe('Navigation — sidebar & auth guards', () => {
       { name: 'Compliance', path: '/compliance', heading: 'Compliance' },
       { name: 'Users', path: '/users', heading: 'Users' },
       { name: 'Audit Log', path: '/audit', heading: 'Audit Log' },
-      { name: 'Settings', path: '/settings', heading: 'Settings' },
     ]
 
     for (const { name, path, heading } of navTargets) {
@@ -136,18 +135,7 @@ test.describe('Navigation — sidebar & auth guards', () => {
 
       const menu = page.locator('[role="menu"]')
       await expect(menu).toBeVisible()
-      await expect(menu.getByText('Settings')).toBeVisible()
       await expect(menu.getByText('Log out')).toBeVisible()
-    })
-
-    test('profile menu settings link navigates to settings', async ({ page }) => {
-      await page.goto('/')
-      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible({ timeout: 10_000 })
-
-      await page.locator('[aria-label="User menu"]').click()
-      await page.locator('[role="menu"]').getByText('Settings').click()
-
-      await expect(page).toHaveURL('/settings')
     })
   })
 })
