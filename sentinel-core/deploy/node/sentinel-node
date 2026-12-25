@@ -58,9 +58,15 @@ install_packages() {
   command -v auditctl >/dev/null || missing+=(auditd)
   ((${#missing[@]})) || return 0
   command -v apt-get >/dev/null || fail "please install: ${missing[*]}"
-  say "Installing ${missing[*]}"
   apt-get update -qq
+  # Debian's name for what Ubuntu calls docker-compose-v2.
+  if ! apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+    missing=("${missing[@]/#docker-compose-v2/docker-compose}")
+  fi
+  say "Installing ${missing[*]}"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
+  docker compose version >/dev/null 2>&1 ||
+    fail "this system only has Docker Compose 1. Install Docker from https://docs.docker.com/engine/install and try again"
 }
 
 # auditd is preferred: it is the kernel's own record and needs no privileged

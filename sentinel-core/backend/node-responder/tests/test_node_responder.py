@@ -834,8 +834,9 @@ def test_a_caller_can_tell_whether_anything_may_have_changed(
     served, monkeypatch, tmp_path
 ):
     """What was refused needs no undoing. What went quiet might."""
-    with pytest.raises(wire.NotDone):
+    with pytest.raises(wire.NotDone) as unknown:
         wire.call("kill", pid=1)
+    assert not isinstance(unknown.value, wire.Declined)
     with pytest.raises(wire.ResponderError, match="failed") as failed:
         wire.call("break")
     assert not isinstance(failed.value, wire.NotDone)

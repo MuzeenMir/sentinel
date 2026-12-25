@@ -43,8 +43,6 @@ import asgi_app as gw  # noqa: E402  (must come after env + redis patch)
 _redis_patcher.stop()
 
 gw._fetch_downstream_stats = gw.core._fetch_downstream_stats
-gw._load_config = gw.core._load_config
-gw._save_config = gw.core._save_config
 gw.get_request_stats = gw.core.get_request_stats
 gw._load_cors_origins = gw.core._load_cors_origins
 
@@ -997,80 +995,6 @@ class TestSSEStreams:
 
 
 # ===================================================================
-# Configuration endpoints
-# ===================================================================
-
-
-class TestConfigEndpoints:
-    @patch("requests.post", side_effect=_auth_verify_ok)
-    def test_get_config_returns_defaults(self, _post, client, _patch_redis):
-        _patch_redis.get.return_value = None
-        resp = client.get("/api/v1/config", headers=AUTH_HEADER)
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert "ai_engine" in data
-        assert "firewall" in data
-        assert "monitoring" in data
-
-    @patch("requests.post", side_effect=_auth_verify_ok)
-    def test_get_config_from_redis(self, _post, client, _patch_redis):
-        stored = json.dumps(
-            {"ai_engine": {"model_path": "/custom"}, "firewall": {}, "monitoring": {}}
-        )
-        _patch_redis.get.return_value = stored
-        resp = client.get("/api/v1/config", headers=AUTH_HEADER)
-        assert resp.status_code == 200
-        assert resp.get_json()["ai_engine"]["model_path"] == "/custom"
-
-    @patch("requests.post", side_effect=_auth_verify_ok)
-    def test_update_config_success(self, _post, client, _patch_redis):
-        new_cfg = {
-            "ai_engine": {
-                "model_path": "/v2",
-                "confidence_threshold": 0.9,
-                "batch_size": 500,
-            },
-            "firewall": {"max_rules": 5000, "sync_interval": 60},
-            "monitoring": {"alert_threshold": 0.99, "retention_days": 30},
-        }
-        resp = client.put(
-            "/api/v1/config",
-            headers=AUTH_HEADER,
-            json=new_cfg,
-            content_type="application/json",
-        )
-        assert resp.status_code == 200
-        assert "updated" in resp.get_json()["message"].lower()
-        _patch_redis.set.assert_called_once()
-
-    @patch("requests.post", side_effect=_auth_verify_ok)
-    def test_update_config_missing_section(self, _post, client):
-        resp = client.put(
-            "/api/v1/config",
-            headers=AUTH_HEADER,
-            json={"ai_engine": {}, "firewall": {}},  # missing 'monitoring'
-            content_type="application/json",
-        )
-        assert resp.status_code == 400
-        assert "monitoring" in resp.get_json()["error"].lower()
-
-    @patch("requests.post", side_effect=_auth_verify_ok_viewer)
-    def test_get_config_requires_admin(self, _post, client):
-        resp = client.get("/api/v1/config", headers=AUTH_HEADER)
-        assert resp.status_code == 403
-
-    @patch("requests.post", side_effect=_auth_verify_ok_viewer)
-    def test_update_config_requires_admin(self, _post, client):
-        resp = client.put(
-            "/api/v1/config",
-            headers=AUTH_HEADER,
-            json={"ai_engine": {}, "firewall": {}, "monitoring": {}},
-            content_type="application/json",
-        )
-        assert resp.status_code == 403
-
-
-# ===================================================================
 # Compliance proxy endpoints
 # ===================================================================
 
@@ -1516,45 +1440,6 @@ class TestFetchDownstreamStats:
             result = gw._fetch_downstream_stats()
         assert result["alerts_total"] == 5
         assert result["threats_detected"] is None
-
-
-# ===================================================================
-# _load_config / _save_config
-# ===================================================================
-
-
-class TestConfigPersistence:
-    def test_load_defaults_when_redis_empty(self, client, _patch_redis):
-        _patch_redis.get.return_value = None
-        with gw.app.app_context():
-            cfg = gw._load_config()
-        assert cfg["ai_engine"]["confidence_threshold"] == 0.85
-
-    def test_load_from_redis(self, client, _patch_redis):
-        stored = json.dumps(
-            {
-                "ai_engine": {"confidence_threshold": 0.5},
-                "firewall": {},
-                "monitoring": {},
-            }
-        )
-        _patch_redis.get.return_value = stored
-        with gw.app.app_context():
-            cfg = gw._load_config()
-        assert cfg["ai_engine"]["confidence_threshold"] == 0.5
-
-    def test_load_falls_back_on_redis_error(self, client, _patch_redis):
-        _patch_redis.get.side_effect = Exception("redis gone")
-        with gw.app.app_context():
-            cfg = gw._load_config()
-        assert "ai_engine" in cfg
-
-    def test_save_config(self, client, _patch_redis):
-        with gw.app.app_context():
-            gw._save_config({"ai_engine": {}, "firewall": {}, "monitoring": {}})
-        _patch_redis.set.assert_called_once()
-        saved = json.loads(_patch_redis.set.call_args[0][1])
-        assert "ai_engine" in saved
 
 
 # ===================================================================

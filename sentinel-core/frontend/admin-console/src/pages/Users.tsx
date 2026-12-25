@@ -11,12 +11,13 @@ const STATUSES = ["active", "inactive", "suspended"];
 const RESPONDER =
   "Read alerts, attack chains, approvals and containment, and triage alerts. Cannot act on the host.";
 const TOTALS_ONLY = "See the dashboard totals, but no command lines.";
+const AUDITOR = "Read the audit log and the dashboard totals. Cannot act.";
 const ROLE_PERMISSIONS: Record<string, string> = {
   admin:
     "Everything: approve and undo containment, manage users, read the audit log.",
   security_analyst: RESPONDER,
   operator: RESPONDER,
-  auditor: TOTALS_ONLY,
+  auditor: AUDITOR,
   viewer: TOTALS_ONLY,
 };
 

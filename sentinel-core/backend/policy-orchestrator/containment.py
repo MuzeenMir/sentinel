@@ -115,7 +115,8 @@ class Containment:
             else:
                 self._take_back(vendor, action_id, rules, tenant_id)
             raise ContainmentError(
-                str(result.get("message") or "the enforcement adapter failed"), 502
+                str(result.get("message") or "the enforcement adapter failed"),
+                422 if result.get("declined") else 502,
             )
         if result.get("enforce_mode") is False:
             self._discard(action_id, tenant_id)

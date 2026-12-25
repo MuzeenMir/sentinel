@@ -83,7 +83,8 @@ class HostResponderAdapter(BaseVendorAdapter):
 
         The result carries ``rules`` with what is needed to undo them, which for
         a frozen process is only known afterwards. A failure is ``uncertain`` if
-        the host may have been changed all the same.
+        the host may have been changed all the same, and ``declined`` if trying
+        again would not help.
         """
         applied: List[Dict[str, Any]] = []
         try:
@@ -104,6 +105,7 @@ class HostResponderAdapter(BaseVendorAdapter):
                 "message": str(exc),
                 "errors": [str(exc)],
                 "uncertain": uncertain,
+                "declined": isinstance(exc, responder_wire.Declined),
             }
         # A freeze that missed something is worth having but must not go unsaid.
         missed: Dict[str, Any] = {}
