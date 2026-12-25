@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.0](https://github.com/MuzeenMir/sentinel/compare/v2.1.0...v2.2.0) (2026-12-25)
+
+
+### Features
+
+* **alert-service:** encrypt stored integrations ([#155](https://github.com/MuzeenMir/sentinel/issues/155)) ([11580f4](https://github.com/MuzeenMir/sentinel/commit/11580f49a9c696a57af0c337fab6c23262bcd5e6))
+* **alert-service:** send node alerts to chat, mail, SIEM and tickets ([#153](https://github.com/MuzeenMir/sentinel/issues/153)) ([3dfd16e](https://github.com/MuzeenMir/sentinel/commit/3dfd16eb9e9ea1174b21e08f8477c4d5a77e8ea8))
+
+
+### Bug Fixes
+
+* **alert-service:** accept posted alerts without optional fields ([#154](https://github.com/MuzeenMir/sentinel/issues/154)) ([e824d0a](https://github.com/MuzeenMir/sentinel/commit/e824d0a5eead4e704e643ec9b752944c6be26377))
+* **console:** remove controls that do nothing and name the real host ([#151](https://github.com/MuzeenMir/sentinel/issues/151)) ([b293db0](https://github.com/MuzeenMir/sentinel/commit/b293db001e141e238148eab3f4bab539995e433c))
+
 ## [2.1.0](https://github.com/MuzeenMir/sentinel/compare/v2.0.0...v2.1.0) (2026-12-25)
 
 
