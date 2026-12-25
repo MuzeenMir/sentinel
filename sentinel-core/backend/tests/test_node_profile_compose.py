@@ -19,6 +19,8 @@ _COMPOSE = os.path.abspath(
 # The distributed pipeline + out-of-MVP v1 services (spec: "what dies /
 # collapses for the node").
 FULL_ONLY = {
+    "prometheus",
+    "grafana",
     "ai-engine",
     "zookeeper",
     "kafka",
