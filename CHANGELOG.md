@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.2](https://github.com/MuzeenMir/sentinel/compare/v2.5.1...v2.5.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* no false alarm about lost events, and restores that can be cut off ([#176](https://github.com/MuzeenMir/sentinel/issues/176)) ([badaff8](https://github.com/MuzeenMir/sentinel/commit/badaff817b0c3d2fc43765e655935f21a08b187a))
+
 ## [2.5.1](https://github.com/MuzeenMir/sentinel/compare/v2.5.0...v2.5.1) (2026-12-25)
 
 
