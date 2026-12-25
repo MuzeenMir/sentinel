@@ -35,9 +35,10 @@ jobs:
         include:
           - host: ubuntu-24.04, upgraded from the last release
             image: https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
-            upgrade: true
-          - host: ubuntu-22.04
+            upgrade: last
+          - host: ubuntu-22.04, upgraded from 2.0.0
             image: https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img
+            upgrade: v2.0.0
           - host: ubuntu-26.04
             image: https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
           - host: debian-13
@@ -57,9 +58,8 @@ jobs:
           IMAGE: ${{ matrix.image }}
           UPGRADE: ${{ matrix.upgrade }}
         run: |
-          previous=""
-          if [ "$UPGRADE" = true ]; then
+          if [ "$UPGRADE" = last ]; then
             # On a release commit itself, the tag before it.
-            previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
+            UPGRADE=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
           fi
-          .github/scripts/node_vm.sh "$IMAGE" "$previous"
+          .github/scripts/node_vm.sh "$IMAGE" "$UPGRADE"

@@ -10,6 +10,7 @@ set -euo pipefail
 
 image_url=$1
 previous=${2:-}
+had_block=
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/node-vm.XXXXXX")
 key="$work/key"
 ssh_options=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
@@ -137,13 +138,20 @@ if [[ -n "$previous" ]]; then
   step "Install $previous"
   copy_source "$previous" previous
   guest 'sudo previous/sentinel-core/deploy/node/sentinel-node install'
-  tool 'alert; block; remember'
+  tool alert
+  # Releases before 2.1 cannot block an address by hand.
+  if git grep -q containment/address "$previous" -- sentinel-core/backend/api-gateway; then
+    tool block
+    had_block=yes
+  fi
+  tool remember
 fi
 
 step "Install this version"
 copy_source HEAD current
 guest 'sudo current/sentinel-core/deploy/node/sentinel-node install'
-if [[ -n "$previous" ]]; then tool 'nothing_lost; still_blocked'; else tool block; fi
+if [[ -n "$previous" ]]; then tool nothing_lost; fi
+if [[ "$had_block" ]]; then tool still_blocked; else tool block; fi
 guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'
 tool 'alert; remember'
 
