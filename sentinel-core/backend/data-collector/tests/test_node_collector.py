@@ -140,11 +140,11 @@ class Restarting:
         self.failures = failures
         self.error = error
 
-    def xadd(self, *args):
+    def pipeline(self, **kwargs):
         if self.failures:
             self.failures -= 1
             raise self.error
-        return self.client.xadd(*args)
+        return self.client.pipeline(**kwargs)
 
 
 @pytest.mark.parametrize(
