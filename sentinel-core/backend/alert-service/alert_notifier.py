@@ -1,0 +1,226 @@
+"""Sends the alerts raised on this node to the configured integrations.
+
+Runs as its own compose service (alert-service image) and only reads the
+database. Each integration has a cursor in Redis, the id of the last alert it
+was sent, which moves only once a send succeeded. A receiver that was down gets
+what it missed, and may get an alert twice; the alert id tells.
+
+An alert the receiver refuses for good must not hold up the ones behind it, or a
+crafted file name could silence them all. It is sent again without any text that
+came from the host, and if that is refused too, skipped and reported.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import redis
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import node_alerts  # noqa: E402
+from _lib.db import connect  # noqa: E402
+from integrations import store  # noqa: E402
+from integrations.dispatcher import (  # noqa: E402
+    DeliveryError,
+    Rejected,
+    build_adapter,
+)
+from integrations.settings import levels  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+# These are built to take everything. Whatever people read, or work through as
+# tickets, gets a few single messages and then one summary per cycle.
+TAKES_EVERYTHING = {"syslog", "siem_splunk", "siem_elastic"}
+SINGLES = 10
+BATCH = 100
+BATCHES = 10  # per delivery, so that a removal takes effect soon
+RETRY_FIRST = 10
+RETRY_LONGEST = 600
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _bare(event: dict[str, Any]) -> dict[str, Any]:
+    """The same event with nothing in it that a process on the host chose."""
+    kept = ("type", "id", "alert_id", "severity", "timestamp", "by_severity")
+    # A digest's text is only counts, and ours.
+    digest = event["type"] == "digest"
+    text = event["description"] if digest else "Details are in the Sentinel console."
+    return {**{k: event[k] for k in kept if k in event}, "description": text}
+
+
+class Delivery:
+    """One pass for one integration."""
+
+    def __init__(self, config: dict[str, Any], status: dict[str, Any]):
+        self.name = config["id"]
+        self.adapter = build_adapter(config)
+        self.status = status
+
+    def _accepted(self, event: dict[str, Any]) -> bool:
+        try:
+            self.adapter.deliver(event)
+        except Rejected as exc:
+            reason = str(exc)
+        except DeliveryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - this content cannot be put in a message
+            reason = type(exc).__name__
+        else:
+            self.status["last_success"] = _now()
+            return True
+        logger.warning("Integration %s refused %s: %s", self.name, event["id"], reason)
+        return False
+
+    def send(self, event: dict[str, Any]) -> None:
+        if self._accepted(event):
+            return
+        if not self._accepted(_bare(event)):
+            logger.error("Integration %s: %s NOT SENT", self.name, event["id"])
+            self.status["refused"] = self.status.get("refused", 0) + 1
+            self.status["last_refused"] = str(event["id"])
+            self.status["last_refused_at"] = _now()
+        # Whichever example was the problem, the others still arrive.
+        for example in event.get("examples", ()):
+            self.send(example)
+
+
+class AlertNotifier:
+    def __init__(
+        self,
+        redis_client,
+        db_connect: Callable[[], Any] = connect,
+        clock: Callable[[], float] = time.monotonic,
+        heartbeat_path: str = "/tmp/notifier-heartbeat",
+    ):
+        self.redis = redis_client
+        self.db_connect = db_connect
+        self.clock = clock
+        self.heartbeat_path = heartbeat_path
+        # One thread each, so that a slow receiver holds up only itself.
+        self.pool = ThreadPoolExecutor(max_workers=store.MAX_INTEGRATIONS)
+        self.running: dict[str, Future] = {}
+        self.failures: dict[str, tuple[int, float]] = {}  # how many, retry when
+
+    def poll_once(self) -> None:
+        # Before reading the cursors: a delivery that ends in between would
+        # otherwise be repeated from its old one.
+        self.running = {i: f for i, f in self.running.items() if not f.done()}
+        seen = store.snapshot(self.redis)
+        store.forget_removed(self.redis, seen)
+        if not seen.configs:
+            return
+        with closing(self.db_connect()) as conn:
+            newest = node_alerts.newest_id(conn)
+        for config in seen.configs:
+            key = config["id"]
+            cursor = seen.cursors.get(key)
+            if key in self.running:
+                continue
+            if cursor is None or cursor > newest:
+                # Stored before there were cursors, or the database was restored
+                # from a backup. Never send history.
+                store.set_cursor(self.redis, key, newest)
+            elif cursor < newest and self._due(key):
+                self.running[key] = self.pool.submit(
+                    self._run, config, cursor, newest, seen.statuses.get(key, {})
+                )
+
+    def _due(self, key: str) -> bool:
+        return self.clock() >= self.failures.get(key, (0, float("-inf")))[1]
+
+    def _run(self, config: dict, cursor: int, newest: int, status: dict) -> None:
+        key = config["id"]
+        before = dict(status)
+        problem = None
+        try:
+            delivery = Delivery(config, status)
+            everything = config["type"] in TAKES_EVERYTHING
+            deliver = self._deliver_all if everything else self._deliver_few
+            deliver(delivery, config, cursor, newest)
+        except DeliveryError as exc:
+            problem = str(exc)
+        except Exception as exc:  # noqa: BLE001 - its text may hold an address
+            problem = "Sentinel could not read its alerts or save its progress"
+            logger.error("Integration %s: %s", key, type(exc).__name__)
+
+        if problem:
+            count = self.failures.get(key, (0, 0.0))[0] + 1
+            wait = min(RETRY_LONGEST, RETRY_FIRST * 2 ** min(count - 1, 10))
+            self.failures[key] = (count, self.clock() + wait)
+            logger.warning(
+                "Integration %s failed: %s. Trying again in %ds", key, problem, wait
+            )
+            status.update(last_error=problem, last_error_at=_now())
+        else:
+            self.failures.pop(key, None)
+            status.pop("last_error", None)
+            status.pop("last_error_at", None)
+        if status != before:
+            store.set_status(self.redis, key, status)
+
+    def _deliver_few(self, delivery, config, cursor, newest) -> None:
+        wanted = levels(config["min_severity"])
+        with closing(self.db_connect()) as conn:
+            alerts = node_alerts.fetch(conn, cursor, newest, wanted, SINGLES)
+            rest = None
+            if len(alerts) == SINGLES:
+                rest = node_alerts.digest(conn, alerts[-1]["id"], newest, wanted)
+        for alert in alerts:
+            delivery.send(alert)
+            store.set_cursor(self.redis, config["id"], alert["id"])
+        if rest:
+            delivery.send(rest)
+        # Past the ones it does not want, so that they are not read every time.
+        store.set_cursor(self.redis, config["id"], newest)
+
+    def _deliver_all(self, delivery, config, cursor, newest) -> None:
+        wanted = levels(config["min_severity"])
+        for _ in range(BATCHES):
+            with closing(self.db_connect()) as conn:
+                alerts = node_alerts.fetch(conn, cursor, newest, wanted, BATCH)
+            for alert in alerts:
+                delivery.send(alert)
+                store.set_cursor(self.redis, config["id"], alert["id"])
+            if len(alerts) < BATCH:
+                store.set_cursor(self.redis, config["id"], newest)
+                return
+            cursor = alerts[-1]["id"]
+
+    def cycle(self) -> None:
+        """One pass. Beats even when a store is away: the worker itself is fine."""
+        try:
+            self.poll_once()
+        except Exception as exc:  # noqa: BLE001 - redis or postgres is away
+            logger.warning("Could not check for alerts: %s", type(exc).__name__)
+        Path(self.heartbeat_path).touch()
+
+    def run(self, interval: float) -> None:  # pragma: no cover - endless loop
+        while True:
+            self.cycle()
+            time.sleep(interval)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    AlertNotifier(
+        redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379"),
+            socket_timeout=10,
+            socket_connect_timeout=5,
+        )
+    ).run(float(os.environ.get("NOTIFIER_POLL_SECONDS", "10")))

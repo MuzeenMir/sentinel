@@ -5,11 +5,12 @@
 ```
 auditd or exec-tap -> node-collector -> Redis stream -> node-consumer -> alerts
                                                     \-> chain-worker  -> attack chains
+alerts -> alert-notifier -> Slack, email, webhook, SIEM, tickets
 console -> api-gateway -> policy-orchestrator -> node-responder -> host
 ```
 
 Default `docker compose` services: `postgres`, `redis`, `db-migrate`,
-`auth-service`, `api-gateway`, `alert-service`,
+`auth-service`, `api-gateway`, `alert-service`, `alert-notifier`,
 `policy-orchestrator`, `enforcement-reaper`, `node-responder`,
 `node-collector`, `node-consumer`, `chain-worker`, `llm-gateway`,
 `triage-worker`, `admin-console`.

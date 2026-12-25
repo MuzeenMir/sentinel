@@ -75,6 +75,7 @@ INTERNAL_SERVICES = {
     "triage-worker",
     "xdp-collector",
     "alert-service",
+    "alert-notifier",
     "ai-engine",
     "elasticsearch",
     "kibana",

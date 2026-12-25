@@ -10,6 +10,8 @@ import os
 import json
 import sys
 import time
+import uuid
+from contextlib import closing
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from datetime import datetime
@@ -25,16 +27,25 @@ import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from auth_middleware import require_auth, require_role
-from tenant_middleware import require_tenant, get_tenant_id  # noqa: E402
+from tenant_middleware import (  # noqa: E402
+    get_tenant_id,
+    require_installation_tenant,
+    require_tenant,
+)
 from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, ALERTS_CREATED  # noqa: E402
-from integrations.dispatcher import (
-    IntegrationDispatcher,
+from audit_logger import AuditCategory, AuditLogError, audit_log  # noqa: E402
+from integrations import settings, store  # noqa: E402
+from integrations.dispatcher import (  # noqa: E402
+    DeliveryError,
+    build_adapter,
+    dispatch,
     format_cef,
     format_leef,
-    ADAPTER_REGISTRY,
-)  # noqa: E402
+)
+from _lib.db import connect  # noqa: E402
 from _lib.net import bind_host  # noqa: E402
+import node_alerts  # noqa: E402
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -71,26 +82,6 @@ redis_client = redis.Redis(connection_pool=redis_pool, decode_responses=True)
 notification_executor = ThreadPoolExecutor(max_workers=4)
 
 logger = logging.getLogger(__name__)
-
-# SIEM / SOAR integration dispatcher
-_dispatcher = IntegrationDispatcher()
-
-INTEGRATIONS_KEY = "sentinel:integrations"
-
-
-def _load_integrations():
-    """Load saved integration configs from Redis and register with dispatcher."""
-    try:
-        raw = redis_client.lrange(INTEGRATIONS_KEY, 0, -1)
-        for entry in raw:
-            config = json.loads(entry)
-            _dispatcher.register(config)
-        logger.info("Loaded %d integrations from Redis", len(raw))
-    except Exception as exc:
-        logger.warning("Could not load integrations: %s", exc)
-
-
-_load_integrations()
 
 
 def _tkey(key: str) -> str:
@@ -204,11 +195,7 @@ class AlertEngine:
             self.trigger_notifications(alert_record)
             ALERTS_CREATED.labels(severity=alert_record["severity"]).inc()
 
-            # Dispatch to SIEM/SOAR integrations
-            try:
-                _dispatcher.dispatch(alert_record)
-            except Exception as disp_err:
-                logger.warning(f"Integration dispatch failed: {disp_err}")
+            notification_executor.submit(self._send_to_integrations, alert_record)
 
             logger.info(f"Created alert: {alert_id}")
             return alert_id
@@ -338,6 +325,13 @@ class AlertEngine:
         except Exception as e:
             logger.error(f"Error triggering notifications: {e}")
 
+    def _send_to_integrations(self, alert_record: Dict[str, Any]) -> None:
+        try:
+            # Read each time: another process may have added or removed one.
+            dispatch(store.snapshot(redis_client).configs, alert_record)
+        except Exception as exc:
+            logger.warning("Integration dispatch failed: %s", type(exc).__name__)
+
     def _send_email_async(self, alert_record: Dict[str, Any]) -> None:
         """Send email notification asynchronously."""
         try:
@@ -466,10 +460,9 @@ Please investigate immediately.
             response.raise_for_status()
             logger.info(f"Slack notification sent for alert {alert_record['id']}")
 
-        except requests.RequestException as e:
-            logger.error(f"Error sending Slack notification: {e}")
         except Exception as e:
-            logger.error(f"Error sending Slack notification: {e}")
+            # Its text would quote the address, which is the credential.
+            logger.error("Error sending Slack notification: %s", type(e).__name__)
 
     def send_webhook_notification(
         self, alert_record: Dict[str, Any], webhook_url: str
@@ -486,7 +479,7 @@ Please investigate immediately.
             logger.info(f"Webhook notification sent for alert {alert_record['id']}")
             return True
         except Exception as e:
-            logger.error(f"Error sending webhook notification: {e}")
+            logger.error("Error sending webhook notification: %s", type(e).__name__)
             return False
 
     def log_notification(self, alert_record: Dict[str, Any]) -> None:
@@ -688,67 +681,131 @@ def get_alert_types():
     ), 200
 
 
-# ── SIEM/SOAR Integration Management ──────────────────────────────────────
+# ── Integrations ──────────────────────────────────────────────────────────
+
+
+def _find_integration(integration_id) -> Optional[Dict[str, Any]]:
+    configs = store.snapshot(redis_client).configs
+    return next((c for c in configs if c["id"] == str(integration_id)), None)
+
+
+def _audit_integration(action: str, config: Dict[str, Any]) -> None:
+    """Before it takes effect, so that no change goes unrecorded."""
+    try:
+        audit_log(
+            category=AuditCategory.CONFIG_CHANGE,
+            action=action,
+            resource=f"integration:{config['id']}",
+            detail=settings.public(config),
+        )
+    except Exception as exc:
+        logger.error("Could not audit %s: %s", action, type(exc).__name__)
+        raise AuditLogError(action) from exc
+
+
+@app.errorhandler(AuditLogError)
+def audit_unavailable(_error):
+    return jsonify(
+        {"error": "The audit log could not be written, so nothing was done"}
+    ), 503
+
+
+@app.errorhandler(redis.RedisError)
+def redis_unavailable(_error):
+    return jsonify({"error": "The integrations could not be read or saved"}), 503
 
 
 @app.route("/api/v1/integrations", methods=["GET"])
 @require_auth
+@require_installation_tenant
 def list_integrations():
-    """List all configured SIEM/SOAR integrations."""
-    return jsonify(
+    """Integrations and how delivery to each is going, without their secrets."""
+    configs, cursors, statuses = store.snapshot(redis_client)
+    listed = [
         {
-            "integrations": _dispatcher.get_adapters(),
-            "available_types": list(ADAPTER_REGISTRY.keys()),
+            **settings.public(config),
+            "last_success": None,
+            "last_error": None,
+            "last_error_at": None,
+            "refused": 0,
+            "last_refused": None,
+            "last_refused_at": None,
+            **statuses.get(config["id"], {}),
+            "pending": None,
         }
-    ), 200
+        for config in configs
+    ]
+    try:
+        with closing(connect()) as conn:
+            for shown in listed:
+                if shown["id"] in cursors:
+                    shown["pending"] = node_alerts.count(
+                        conn,
+                        cursors[shown["id"]],
+                        settings.levels(shown["min_severity"]),
+                    )
+    except Exception as exc:
+        logger.warning("Could not count waiting alerts: %s", type(exc).__name__)
+    return jsonify({"integrations": listed, "available_types": list(settings.TYPES)})
 
 
 @app.route("/api/v1/integrations", methods=["POST"])
 @require_role("admin")
-@require_tenant
+@require_installation_tenant
 def create_integration():
-    """Register a new SIEM/SOAR integration."""
+    """Add an integration. It is sent the alerts raised from now on."""
     try:
-        data = request.get_json()
-        if not data or "type" not in data or "name" not in data:
-            return jsonify({"error": "type and name required"}), 400
-
-        if data["type"] not in ADAPTER_REGISTRY:
-            return jsonify(
-                {"error": f"Unknown type. Available: {list(ADAPTER_REGISTRY.keys())}"}
-            ), 400
-
-        adapter = _dispatcher.register(data)
-        if not adapter:
-            return jsonify({"error": "Failed to register integration"}), 400
-
-        # Persist config to Redis
-        redis_client.rpush(INTEGRATIONS_KEY, json.dumps(data))
-
+        config = settings.validate(request.get_json(silent=True))
+    except settings.InvalidSettings as exc:
+        return jsonify({"error": str(exc)}), 400
+    if len(store.snapshot(redis_client).configs) >= store.MAX_INTEGRATIONS:
         return jsonify(
-            {
-                "message": f'Integration {data["name"]} registered',
-                "integration": {"name": adapter.name, "type": adapter.type},
-            }
-        ), 201
-    except Exception as e:
-        logger.error(f"Create integration error: {e}")
-        return jsonify({"error": "Internal server error"}), 500
+            {"error": f"There can be at most {store.MAX_INTEGRATIONS} integrations"}
+        ), 409
+    config["id"] = str(uuid.uuid4())
+    try:
+        with closing(connect()) as conn:
+            newest = node_alerts.newest_id(conn)
+    except Exception as exc:
+        logger.error("Could not read the newest alert: %s", type(exc).__name__)
+        return jsonify({"error": "The database is not available"}), 503
+    _audit_integration("integration_created", config)
+    store.add(redis_client, config, newest)
+    return jsonify({"integration": settings.public(config)}), 201
 
 
-@app.route("/api/v1/integrations/test", methods=["POST"])
+@app.route("/api/v1/integrations/<uuid:integration_id>", methods=["DELETE"])
 @require_role("admin")
-def test_integration():
-    """Send a test event to all registered integrations."""
-    test_event = {
+@require_installation_tenant
+def delete_integration(integration_id):
+    config = _find_integration(integration_id)
+    if config is None:
+        return jsonify({"error": "Integration not found"}), 404
+    _audit_integration("integration_deleted", config)
+    store.remove(redis_client, config["id"])
+    return "", 204
+
+
+@app.route("/api/v1/integrations/<uuid:integration_id>/test", methods=["POST"])
+@require_role("admin")
+@require_installation_tenant
+def test_integration(integration_id):
+    """Send one harmless message to one integration."""
+    config = _find_integration(integration_id)
+    if config is None:
+        return jsonify({"error": "Integration not found"}), 404
+    _audit_integration("integration_tested", config)
+    event = {
         "type": "test",
         "severity": "low",
-        "description": "SENTINEL integration connectivity test",
+        "description": "Test message from Sentinel. No alert was raised.",
         "timestamp": time.time(),
-        "source": "sentinel-test",
     }
-    results = _dispatcher.dispatch(test_event)
-    return jsonify({"results": results}), 200
+    try:
+        build_adapter(config).deliver(event)
+    except DeliveryError as exc:
+        return jsonify({"success": False, "message": str(exc)})
+    return jsonify({"success": True, "message": "The test message was sent"})
 
 
 @app.route("/api/v1/integrations/formats/cef", methods=["POST"])

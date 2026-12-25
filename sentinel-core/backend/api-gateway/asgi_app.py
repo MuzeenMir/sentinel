@@ -1057,12 +1057,21 @@ async def integrations(request: Request) -> Response:
     return await _role_proxy(request, url, "/api/v1/integrations")
 
 
-@asgi.post("/api/v1/integrations/test")
-async def integrations_test(request: Request) -> Response:
+@asgi.delete("/api/v1/integrations/{integration_id}")
+async def integration_delete(integration_id: str, request: Request) -> Response:
     return await _role_proxy(
         request,
         core.CONFIG["ALERT_SERVICE_URL"],
-        "/api/v1/integrations/test",
+        f"/api/v1/integrations/{integration_id}",
+    )
+
+
+@asgi.post("/api/v1/integrations/{integration_id}/test")
+async def integration_test(integration_id: str, request: Request) -> Response:
+    return await _role_proxy(
+        request,
+        core.CONFIG["ALERT_SERVICE_URL"],
+        f"/api/v1/integrations/{integration_id}/test",
     )
 
 
