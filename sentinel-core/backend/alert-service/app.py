@@ -138,7 +138,7 @@ class AlertEngine:
     def create_alert(self, alert_data: Dict) -> str:
         """Create a new alert"""
         try:
-            alert_id = f"alert_{int(time.time())}_{hash(str(alert_data)) % 10000}"
+            alert_id = f"alert_{int(time.time())}_{uuid.uuid4().hex[:12]}"
 
             alert_record = {
                 "id": alert_id,
@@ -149,9 +149,10 @@ class AlertEngine:
                 "description": alert_data.get("description", ""),
                 "details": json.dumps(alert_data.get("details", {})),
                 "source": alert_data.get("source", "system"),
-                "assigned_to": alert_data.get("assigned_to"),
-                "due_date": alert_data.get("due_date"),
-                "correlation_id": alert_data.get("correlation_id"),
+                # Redis stores no None; get_alert reads an empty value as one.
+                "assigned_to": alert_data.get("assigned_to") or "",
+                "due_date": alert_data.get("due_date") or "",
+                "correlation_id": alert_data.get("correlation_id") or "",
                 "tags": json.dumps(alert_data.get("tags", [])),
             }
 
@@ -539,6 +540,10 @@ def create_alert():
 
         if not data or "type" not in data or "description" not in data:
             return jsonify({"error": "Missing required fields: type, description"}), 400
+
+        severity = data.get("severity", AlertSeverity.MEDIUM.value)
+        if severity not in [known.value for known in AlertSeverity]:
+            return jsonify({"error": "Invalid severity value"}), 400
 
         alert_id = alert_engine.create_alert(data)
 
