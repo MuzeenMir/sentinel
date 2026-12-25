@@ -203,46 +203,6 @@ describe("API service", () => {
     });
   });
 
-  describe("policyApi", () => {
-    it("getPolicies sends GET to /api/v1/policies", () => {
-      const getSpy = vi.spyOn(api.api, "get").mockResolvedValue({ data: {} });
-      api.policyApi.getPolicies();
-      expect(getSpy).toHaveBeenCalledWith("/api/v1/policies");
-      getSpy.mockRestore();
-    });
-
-    it("createPolicy sends POST to /api/v1/policies", () => {
-      const postSpy = vi.spyOn(api.api, "post").mockResolvedValue({ data: {} });
-      const payload = {
-        name: "Test",
-        description: "",
-        action: "deny" as const,
-        priority: 10,
-      };
-      api.policyApi.createPolicy(payload);
-      expect(postSpy).toHaveBeenCalledWith("/api/v1/policies", payload);
-      postSpy.mockRestore();
-    });
-
-    it("updatePolicy sends PUT to /api/v1/policies/:id", () => {
-      const putSpy = vi.spyOn(api.api, "put").mockResolvedValue({ data: {} });
-      api.policyApi.updatePolicy("pol-1", { name: "Updated" });
-      expect(putSpy).toHaveBeenCalledWith("/api/v1/policies/pol-1", {
-        name: "Updated",
-      });
-      putSpy.mockRestore();
-    });
-
-    it("deletePolicy sends DELETE to /api/v1/policies/:id", () => {
-      const delSpy = vi
-        .spyOn(api.api, "delete")
-        .mockResolvedValue({ data: {} });
-      api.policyApi.deletePolicy("pol-1");
-      expect(delSpy).toHaveBeenCalledWith("/api/v1/policies/pol-1");
-      delSpy.mockRestore();
-    });
-  });
-
   describe("complianceApi", () => {
     it("getFrameworks sends GET to /api/v1/frameworks", () => {
       const getSpy = vi.spyOn(api.api, "get").mockResolvedValue({ data: {} });

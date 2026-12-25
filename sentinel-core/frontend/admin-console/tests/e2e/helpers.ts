@@ -135,60 +135,6 @@ export const mockServices = async (page: Page, state: 'running' | 'not_installed
 }
 
 /* ------------------------------------------------------------------ */
-/*  Policy mocks                                                      */
-/* ------------------------------------------------------------------ */
-
-const POLICY_SEED = [
-  {
-    id: 'POL-1',
-    name: 'Block SSH brute-force',
-    description: 'Deny repeated SSH failures',
-    source_cidr: '0.0.0.0/0',
-    destination_cidr: '10.0.0.0/8',
-    protocol: 'tcp',
-    port_range: '22',
-    action: 'deny',
-    priority: 10,
-    is_active: true,
-    created_by: 'demo',
-    created_at: '2026-01-15T00:00:00Z',
-    updated_at: '2026-01-15T00:00:00Z',
-  },
-]
-
-export const mockPolicyRoutes = async (page: Page) => {
-  const policies = [...POLICY_SEED]
-
-  await page.route(/\/api\/v1\/policies/, async (route) => {
-    const method = route.request().method()
-
-    if (method === 'POST') {
-      const body = route.request().postDataJSON()
-      const newPolicy = {
-        ...body,
-        id: `POL-${policies.length + 1}`,
-        is_active: true,
-        created_by: 'demo',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }
-      policies.push(newPolicy)
-      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(newPolicy) })
-    }
-
-    if (method === 'PUT') {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
-    }
-
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ policies }),
-    })
-  })
-}
-
-/* ------------------------------------------------------------------ */
 /*  Compliance mocks                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -307,7 +253,6 @@ export const mockAllApiRoutes = async (page: Page) => {
   await mockThreatRoutes(page)
   await mockAlertRoutes(page)
   await mockServices(page, 'running')
-  await mockPolicyRoutes(page)
   await mockComplianceRoutes(page)
   await mockUserRoutes(page)
   await mockSettingsRoutes(page)

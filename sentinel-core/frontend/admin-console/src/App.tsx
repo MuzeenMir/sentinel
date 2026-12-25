@@ -15,9 +15,6 @@ const Threats = lazy(() =>
 const ThreatDetail = lazy(() =>
   import("./pages/ThreatDetail").then((m) => ({ default: m.ThreatDetail })),
 );
-const Policies = lazy(() =>
-  import("./pages/Policies").then((m) => ({ default: m.Policies })),
-);
 const Compliance = lazy(() =>
   import("./pages/Compliance").then((m) => ({ default: m.Compliance })),
 );
@@ -142,7 +139,11 @@ function App() {
           <Route path="/containment" element={<Containment />} />
           <Route path="/copilot" element={<Copilot />} />
           <Route path="/approvals" element={<Approvals />} />
-          <Route path="/policies" element={<Policies />} />
+          {/* Removed page: it stored rules that no firewall was given. */}
+          <Route
+            path="/policies"
+            element={<Navigate to="/containment" replace />}
+          />
           <Route
             path="/compliance"
             element={

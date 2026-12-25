@@ -29,6 +29,10 @@ summary. A proposal can be approved for a day (`TRIAGE_APPROVAL_SECONDS`).
 Both are in force for 15 minutes by default. Under **Containment** an admin can
 release an action early or keep it.
 
+An admin can also block an address or network by hand on the Containment page,
+with a reason for the audit log. It expires and can be released or kept like any
+other action (`POST /api/v1/containment/address`).
+
 ## How it is carried out
 
 ```

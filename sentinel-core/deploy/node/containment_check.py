@@ -6,7 +6,8 @@
 Starts a small script from a temporary directory. It only writes the time to a
 file, but running a program from there is something the detector reports. The
 check then does what an operator would: finds it in the console's API, freezes
-it, releases it, and lets a second freeze expire. It touches no other data.
+it, releases it, and lets a second freeze expire. It also blocks and releases an
+address that nobody uses. It touches no other data.
 Exits non-zero at the first thing that is not as it should be.
 """
 
@@ -123,6 +124,17 @@ def check(pid: int, clock: Path) -> None:
     status, body = call("POST", "/api/v1/containment/process", target)
     expect("it can be frozen again", status == 201 and not working(), body)
     expect("the freeze ends by itself", wait_for(working, 120))
+
+    # An address set aside for documentation, so nothing real is cut off.
+    status, body = call(
+        "POST",
+        "/api/v1/containment/address",
+        {"address": "203.0.113.9", "reason": "containment check", "ttl_seconds": 60},
+    )
+    expect("an admin can block an address", status == 201, body)
+    action = body["enforcement_action"]["action_id"]
+    status, body = call("POST", f"/api/v1/containment/{action}/release")
+    expect("the block can be lifted", status == 200, body)
 
     _, log = call("GET", "/api/v1/audit/events?limit=50")
     actions = {event["action"] for event in log.get("events", [])}

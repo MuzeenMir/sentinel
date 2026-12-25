@@ -56,6 +56,12 @@ export const containmentApi = {
       node_id: nodeId,
       ttl_seconds: ttlSeconds,
     }),
+  block: (address: string, reason: string, ttlSeconds: number) =>
+    api.post<Applied>("/api/v1/containment/address", {
+      address,
+      reason,
+      ttl_seconds: ttlSeconds,
+    }),
   release: (actionId: string) =>
     api.post<Applied>(`/api/v1/containment/${actionId}/release`),
   keep: (actionId: string) =>

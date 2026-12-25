@@ -36,33 +36,6 @@ export interface ModelVerdict {
   explanation?: string;
 }
 
-export interface Policy {
-  id: string;
-  name: string;
-  description: string;
-  source_cidr: string;
-  destination_cidr: string;
-  protocol: string;
-  port_range: string;
-  action: "allow" | "deny";
-  priority: number;
-  is_active: boolean;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface PolicyCreateRequest {
-  name: string;
-  description: string;
-  action: "allow" | "deny";
-  priority: number;
-  source_cidr?: string;
-  destination_cidr?: string;
-  protocol?: string;
-  port_range?: string;
-}
-
 export interface Framework {
   id: string;
   name: string;

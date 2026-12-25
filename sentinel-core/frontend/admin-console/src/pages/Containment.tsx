@@ -8,6 +8,7 @@ import {
   type ContainmentAction,
 } from "../services/containment";
 import { useAuthStore } from "../store/authStore";
+import { BlockAddressForm } from "../components/BlockAddressForm";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PartialFreezeWarning } from "../components/PartialFreezeWarning";
 
@@ -59,6 +60,10 @@ export function Containment() {
           Dry run: {data.target.name} does not change anything. Approvals will
           be refused.
         </p>
+      )}
+
+      {isAdmin && data?.target.available && !data.target.dry_run && (
+        <BlockAddressForm />
       )}
 
       {data && (
