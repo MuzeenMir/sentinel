@@ -125,12 +125,13 @@ class Node:
         monkeypatch.setattr(alert_notifier, "build_adapter", self._adapter)
         self.start(tmp_path)
 
-    def start(self, tmp_path):
+    def start(self, tmp_path, silent_after=float("inf")):
         self.worker = AlertNotifier(
             self.redis,
             self.database.connect,
             clock=lambda: self.time,
             heartbeat_path=str(tmp_path / "beat"),
+            silent_after=silent_after,
         )
 
     def _adapter(self, config):
@@ -418,7 +419,7 @@ def test_a_removed_integration_leaves_nothing_behind(node):
     store.remove(node.redis, key)
     store.set_cursor(node.redis, key, 1)  # by a delivery that was still running
     node.cycle()
-    assert store.snapshot(node.redis) == store.Snapshot([], {}, {}, {})
+    assert store.snapshot(node.redis) == store.Snapshot([], {}, {}, {}, {})
 
 
 def test_an_unknown_type_is_reported(node, monkeypatch):
@@ -545,3 +546,121 @@ def test_chains_that_ended_are_forgotten(watched):
     watched.database.chain("b", "high")
     watched.cycle()
     assert store.snapshot(watched.redis).chains[IDS[0]] == {"a": "high", "b": "high"}
+
+
+# --- is this host being watched ------------------------------------------------
+
+
+@pytest.fixture
+def host(node, tmp_path):
+    """A node whose sensor and detector are at work."""
+    node.start(tmp_path, silent_after=300)
+    node.redis.xgroup_create("node:events", "node-detector", mkstream=True)
+
+    def live(cycles, sensor=True, detector=True, seconds=60):
+        for _ in range(cycles):
+            if sensor:
+                node.redis.xadd("node:events", {"event": '{"hostname": "web-01"}'})
+            if detector:
+                for _stream, entries in node.redis.xreadgroup(
+                    "node-detector", "d", {"node:events": ">"}
+                ):
+                    for event_id, _fields in entries:
+                        node.redis.xack("node:events", "node-detector", event_id)
+            node.cycle(seconds)
+
+    node.live = live
+    node.health = lambda key=IDS[0]: [
+        e for e in node.received.get(key, []) if e["type"] == "node_health"
+    ]
+    return node
+
+
+def test_a_silent_sensor_is_told_once_and_so_is_its_return(host):
+    host.add(min_severity="critical")
+    host.live(10)
+    host.live(4, sensor=False)
+    assert host.health() == []
+    host.live(10, sensor=False)
+    (told,) = host.health()
+    assert told["description"].startswith("This host is NOT being watched.")
+    assert (told["severity"], told["hostname"]) == ("critical", "web-01")
+    host.live(5)
+    _, over = host.health()  # medium, but whoever was alarmed has to hear it
+    assert over["description"].startswith("This host is being watched again.")
+    assert told["id"] != over["id"]
+
+
+def test_a_sensor_that_never_reported_is_told(host):
+    host.add()
+    host.live(6, sensor=False)
+    assert len(host.health()) == 1
+
+
+def test_a_detector_that_stands_still_is_told_but_not_one_catching_up(host):
+    host.add()
+    host.live(10, detector=False, seconds=20)  # 200 seconds behind
+    host.redis.xreadgroup("node-detector", "d", {"node:events": ">"}, count=1)
+    host.live(3, detector=False)
+    assert host.health() == []
+    host.live(3, detector=False)
+    (told,) = host.health()
+    assert told["description"].startswith("New alerts are NOT being raised.")
+    host.live(2)
+    assert len(host.health()) == 2
+
+
+def test_a_lost_database_is_told_although_no_alert_can_be_read(host):
+    host.add()
+    host.live(2)
+    works = host.worker.db_connect
+
+    def away():
+        raise RuntimeError("no database")
+
+    host.worker.db_connect = away
+    host.live(7)
+    (told,) = host.health()
+    assert "The database has been away" in told["description"]
+    host.worker.db_connect = works
+    host.live(1)
+    assert len(host.health()) == 2
+
+
+def test_a_restart_during_silence_neither_repeats_nor_ends_it(host, tmp_path):
+    host.add()
+    host.live(2)
+    host.live(7, sensor=False)
+    host.start(tmp_path, silent_after=300)
+    host.live(10, sensor=False)
+    assert len(host.health()) == 1
+    host.live(1)
+    assert len(host.health()) == 2
+
+
+def test_a_receiver_that_was_down_still_hears_of_it(host):
+    host.add()
+    host.live(2)
+    host.down.add(IDS[0])
+    host.live(8, sensor=False)
+    assert host.health() == []
+    host.down.clear()
+    host.live(12, sensor=False)
+    assert len(host.health()) == 1
+
+
+def test_a_host_that_slept_was_not_blind(host):
+    """Its clock stood still too, so only the times in the events are old."""
+    host.redis.xadd("node:events", {"event": '{"hostname": "h"}'}, id="1000-0")
+    host.add()
+    host.live(2, sensor=False)
+    host.live(10)
+    assert host.health() == []
+
+
+def test_an_unreadable_event_does_not_stop_the_watch(host):
+    host.add()
+    host.redis.xadd("node:events", {"event": "not json"})
+    host.live(7, sensor=False, detector=False)
+    assert len(host.health()) == 2  # the detector did not read it either
+    assert "hostname" not in host.health()[0]

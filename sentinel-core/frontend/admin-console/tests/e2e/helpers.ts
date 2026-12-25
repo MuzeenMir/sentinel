@@ -42,6 +42,7 @@ export const mockAuthRoutes = async (page: Page) => {
 const NODE_JSON = {
   last_event_at: '2026-12-24T10:00:00Z',
   seconds_since_event: 1,
+  detector_seconds_behind: 0,
   chains_by_severity: { high: 2 },
   alerts_by_hour: [{ hour: '2026-12-24T10:00:00Z', alerts: 5 }],
 }

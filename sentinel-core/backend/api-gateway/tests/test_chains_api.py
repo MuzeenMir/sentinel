@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -91,15 +91,17 @@ def test_database_outage_is_503_not_an_empty_list(client, monkeypatch):
 
 
 def test_overview_reports_when_the_sensor_was_last_heard(client):
-    stream = type(
-        "R", (), {"xrevrange": lambda self, name, count: [("1766570400000-0", {})]}
-    )()
+    groups = [{"name": "node-detector", "last-delivered-id": "1766570100000-3"}]
+    stream = MagicMock()
+    stream.xrevrange.return_value = [("1766570400000-0", {})]
+    stream.xinfo_groups.return_value = groups
     with (
         patch.object(asgi_app.core, "redis_client", stream),
         patch.object(chain_store, "_query", side_effect=[[("high", 2)], [(NOW, 3)]]),
     ):
         body = client.get("/api/v1/node/overview").json()
     assert body["last_event_at"] == "2025-12-24T10:00:00+00:00"
+    assert body["detector_seconds_behind"] == 300
     assert body["chains_by_severity"] == {"high": 2}
     assert body["alerts_by_hour"] == [{"hour": NOW.isoformat(), "alerts": 3}]
 

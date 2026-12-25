@@ -15,6 +15,7 @@ import { containmentApi } from "../services/containment";
 const REFRESH = 30_000;
 /** Any working host runs something more often than this. */
 const SILENT_AFTER_SECONDS = 300;
+const BEHIND_AFTER_SECONDS = 120;
 
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 const hourLabel = (iso: string) =>
@@ -120,6 +121,14 @@ function Watching({ node }: { node: NodeOverview }) {
         This host may not be watched. The sensor last reported{" "}
         {new Date(node.last_event_at).toLocaleString()}. Check the
         node-collector service and the audit log.
+      </Notice>
+    );
+  const behind = node.detector_seconds_behind ?? 0;
+  if (behind >= BEHIND_AFTER_SECONDS)
+    return (
+      <Notice tone="bad">
+        New alerts are late. The detector is {Math.round(behind / 60)} minutes
+        behind the sensor. Check the node-consumer service.
       </Notice>
     );
   return (
