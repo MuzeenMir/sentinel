@@ -7,6 +7,7 @@ conflict detection, and rollback capabilities.
 """
 
 import hmac
+import ipaddress
 import os
 import sys
 import logging
@@ -386,6 +387,21 @@ def create_policy():
         return jsonify({"error": "Failed to create policy"}), 500
 
 
+def _audit_policy_change(event, policy_id, policy):
+    """Recorded before the change, so none can happen without a record."""
+    audit_log(
+        AuditCategory.POLICY,
+        event,
+        tenant_id=get_tenant_id(),
+        detail={
+            "policy_id": policy_id,
+            "name": policy.get("name"),
+            "action": policy.get("action"),
+            "actor": (getattr(g, "current_user", {}) or {}).get("username"),
+        },
+    )
+
+
 @app.route("/api/v1/policies/<policy_id>", methods=["PUT"])
 @require_auth
 @require_role("admin")
@@ -414,7 +430,22 @@ def update_policy(policy_id):
                 }
             ), 400
 
-        # Update policy
+        # Only the stored policy changes here. What a firewall was given stays
+        # there, and could no longer be found to remove it.
+        in_force = existing.get("vendors") and any(
+            updated_data.get(field) != existing.get(field)
+            for field in ("action", "source", "destination", "protocol")
+        )
+        if in_force:
+            return jsonify(
+                {
+                    "error": "This policy is applied to "
+                    + ", ".join(existing["vendors"])
+                    + ". Delete it and create a new one to change what it does."
+                }
+            ), 409
+
+        _audit_policy_change("policy_updated", policy_id, updated_data)
         policy = policy_engine.update_policy(policy_id, updated_data, rules)
 
         return jsonify(
@@ -436,15 +467,28 @@ def delete_policy(policy_id):
         if not existing:
             return jsonify({"error": "Policy not found"}), 404
 
+        _audit_policy_change("policy_deleted", policy_id, existing)
+
         # Remove from vendors
-        vendors = existing.get("vendors", [])
-        for vendor_name in vendors:
+        failed = []
+        for vendor_name in existing.get("vendors", []):
             try:
                 vendor = vendor_factory.get_vendor(vendor_name)
-                if vendor:
-                    vendor.remove_rules(existing.get("rules", []))
-            except Exception as e:
-                logger.warning(f"Failed to remove rules from {vendor_name}: {e}")
+                if vendor and not vendor.remove_rules(existing.get("rules", [])).get(
+                    "success"
+                ):
+                    failed.append(vendor_name)
+            except Exception:
+                logger.exception("removing rules from %s failed", vendor_name)
+                failed.append(vendor_name)
+        if failed:
+            # Forgetting the policy now would leave its rules in force for good.
+            return jsonify(
+                {
+                    "error": "The policy was kept because its rules could not be "
+                    "removed from " + ", ".join(failed) + ". Try again."
+                }
+            ), 502
 
         # Delete policy
         policy_engine.delete_policy(policy_id)
@@ -616,24 +660,36 @@ def rollback_policy(policy_id):
 @require_tenant
 def confirm_enforcement_action(action_id):
     """Confirm a TTL-bound enforcement action as permanent."""
+    tenant_id = get_tenant_id()
+    detail = {
+        "action_id": action_id,
+        "approver": (getattr(g, "current_user", {}) or {}).get("username"),
+    }
     try:
-        record = enforcement_store.confirm_permanent(
-            action_id,
-            tenant_id=get_tenant_id(),
-        )
-        if not record:
-            return jsonify({"error": "Enforcement action not found"}), 404
-
         audit_log(
             AuditCategory.POLICY,
-            "enforcement_confirmed",
-            tenant_id=get_tenant_id(),
-            detail={
-                "action_id": action_id,
-                "rollback_state": "confirmed",
-                "confirmed_permanent": True,
-            },
+            "enforcement_confirm_authorized",
+            tenant_id=tenant_id,
+            detail=detail,
         )
+        record = enforcement_store.confirm_permanent(action_id, tenant_id=tenant_id)
+        if not record:
+            return jsonify({"error": "Enforcement action not found"}), 404
+        try:
+            audit_log(
+                AuditCategory.POLICY,
+                "enforcement_confirmed",
+                tenant_id=tenant_id,
+                detail={
+                    **detail,
+                    "rollback_state": "confirmed",
+                    "confirmed_permanent": True,
+                },
+            )
+        except Exception:
+            # It is permanent now. Reporting a failure would hide that, and who
+            # authorised it is on record.
+            logger.exception("could not audit that an action was made permanent")
 
         return jsonify(
             {
@@ -823,6 +879,65 @@ def freeze_chain_process():
     except Exception as exc:
         logger.error("Freeze error: %s", exc)
         return jsonify({"error": "Failed to freeze the process"}), 500
+    return jsonify({"enforcement_action": action}), 201
+
+
+@app.route("/api/v1/containment/address", methods=["POST"])
+@require_role("admin")
+@require_tenant
+def block_address():
+    """Block traffic with an address or network that the admin names.
+
+    The host refuses its own addresses, its gateway and anything too wide.
+    """
+    data = request.get_json(silent=True) or {}
+    approver = (getattr(g, "current_user", {}) or {}).get("username")
+    if not approver:
+        return jsonify({"error": "authenticated approver required"}), 403
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 200:
+        return jsonify({"error": "Say why, in 3 to 200 characters"}), 400
+    try:
+        address = str(data.get("address", "")).strip()
+        if "%" in address:
+            raise ValueError("a scope means nothing in a block")
+        network = ipaddress.ip_network(address)
+    except ValueError:
+        return jsonify(
+            {"error": "Not an IP address, or not the first address of its network"}
+        ), 400
+    try:
+        rules = rule_generator.generate(
+            {
+                "name": "manual-block",
+                "action": "DENY",
+                "source": {
+                    "ip": str(network.network_address),
+                    "cidr": f"/{network.prefixlen}",
+                },
+            }
+        )
+        action = _containment().apply(
+            rules=rules,
+            vendor_name=app.config["ENFORCEMENT_DEFAULT_VENDOR"],
+            reference="manual",
+            ttl_seconds=clamp_ttl(
+                data.get("ttl_seconds"), app.config["ENFORCEMENT_DEFAULT_TTL_SECONDS"]
+            ),
+            approver=approver,
+            tenant_id=get_tenant_id(),
+            detail={
+                "action_type": "block",
+                "source": "manual",
+                "address": str(network),
+                "reason": reason.strip(),
+            },
+        )
+    except ContainmentError as exc:
+        return jsonify({"error": exc.message}), exc.status
+    except Exception as exc:
+        logger.error("Block address error: %s", exc)
+        return jsonify({"error": "Failed to block the address"}), 500
     return jsonify({"enforcement_action": action}), 201
 
 

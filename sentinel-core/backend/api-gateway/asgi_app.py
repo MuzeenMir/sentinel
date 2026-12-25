@@ -1237,6 +1237,13 @@ async def freeze_process(request: Request) -> Response:
     )
 
 
+@asgi.post("/api/v1/containment/address")
+async def block_address(request: Request) -> Response:
+    return await _role_proxy(
+        request, core.CONFIG["POLICY_SERVICE_URL"], "api/v1/containment/address"
+    )
+
+
 @asgi.post("/api/v1/containment/{action_id}/{verb}")
 async def change_containment(action_id: str, verb: str, request: Request) -> Response:
     """Release an action now, or keep it past its expiry."""

@@ -543,6 +543,38 @@ class TestDeletePolicy:
         client.delete(f"/api/v1/policies/{pid}")
         _mock_vendor.remove_rules.assert_called()
 
+    def _vendored(self, client):
+        data = {"name": "Vendored", "action": "DENY", "vendors": ["iptables"]}
+        return _create_policy_via_api(client, data=data).get_json()["policy"]["id"]
+
+    @pytest.mark.parametrize("failure", ["raises", "says so"])
+    def test_a_policy_still_in_force_is_kept(self, client, monkeypatch, failure):
+        pid = self._vendored(client)
+        remove = MagicMock(return_value={"success": False, "message": "busy"})
+        if failure == "raises":
+            remove.side_effect = RuntimeError("unreachable")
+        monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
+        assert client.delete(f"/api/v1/policies/{pid}").status_code == 502
+        assert client.get(f"/api/v1/policies/{pid}").status_code == 200
+
+    def test_what_a_firewall_enforces_cannot_be_edited_away(self, client):
+        pid = self._vendored(client)
+        url = f"/api/v1/policies/{pid}"
+        assert client.put(url, json={"action": "ALLOW"}).status_code == 409
+        assert client.put(url, json={"name": "Renamed"}).status_code == 200
+
+    @pytest.mark.parametrize("method", ["put", "delete"])
+    def test_no_change_without_a_record(self, client, monkeypatch, method):
+        pid = _create_policy_via_api(client).get_json()["policy"]["id"]
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("audit log unavailable")
+
+        monkeypatch.setattr(orch_app, "audit_log", fail)
+        url = f"/api/v1/policies/{pid}"
+        assert getattr(client, method)(url, json={"name": "x"}).status_code == 500
+        assert client.get(url).get_json()["name"] != "x"
+
 
 # -------------------------------------------------------------------
 # DRL decision apply (/policies/apply)
