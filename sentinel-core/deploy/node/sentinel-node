@@ -7,6 +7,7 @@
 #                                     runs here and cannot reach the network
 #   sudo ./sentinel-node backup       save everything it knows to one file
 #   sudo ./sentinel-node restore FILE bring that back, here or on a new host
+#   ./sentinel-node version           say which version is installed
 #   sudo ./sentinel-node uninstall    stop and remove it; add --purge for its data
 #
 # Supports Ubuntu and Debian with systemd. Where auditd cannot run, as under
@@ -33,6 +34,8 @@ fail() {
   exit 1
 }
 setting() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -1; }
+# Installing notes it down. A checkout has it one level up.
+version() { cat "$CORE/VERSION" 2>/dev/null || cat "$CORE/../version.txt" 2>/dev/null || echo unknown; }
 has_systemd() { [[ -d /run/systemd/system ]]; }
 
 compose() {
@@ -143,6 +146,7 @@ install_files() {
   tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
     --exclude=__pycache__ --owner=root --group=root --mode=go-w -cf - . |
     tar -C "$staging" --no-same-owner --no-same-permissions -xf -
+  version >"$staging/VERSION"
   if [[ -f "$HOME_DIR/.env" ]]; then
     install -m 0600 "$HOME_DIR/.env" "$staging/.env"
   elif [[ -f "$CORE/.env" ]]; then
@@ -180,6 +184,7 @@ cmd_install() {
   if ! docker info >/dev/null 2>&1 && has_systemd; then systemctl start docker; fi
   docker info >/dev/null 2>&1 || fail "Docker is installed but not running"
   "$CORE/scripts/generate_env.sh" "$CORE"
+  set_env SENTINEL_VERSION "$(version)"
   choose_sensor
   say "Building. The first time takes several minutes."
   compose build --quiet
@@ -279,7 +284,7 @@ schema_is_current() {
 
 cmd_doctor() {
   [[ -f "$ENV_FILE" ]] || fail "not installed: $ENV_FILE is missing"
-  say "Checking"
+  say "Checking Sentinel $(version)"
   WAIT=180 check "every service is running" all_running
   WAIT=180 check "no service is unhealthy" none_unhealthy
   check "the database is up to date" schema_is_current
@@ -340,6 +345,7 @@ cmd_backup() { # [file]
   database pg_dump -Fc "$(setting POSTGRES_DB)" >"$work/database.dump"
   integrations save >"$work/integrations.json"
   for name in $CARRIED; do printf '%s=%s\n' "$name" "$(setting "$name")"; done >"$work/secrets.env"
+  version >"$work/VERSION"
   tar -C "$work" -cf "$file.part" .
   mv "$file.part" "$file"
   rm -rf "$work"
@@ -358,6 +364,11 @@ cmd_restore() { # file
   # By name, so that nothing else in the file is ever written anywhere.
   tar -C "$work" --no-same-owner -xf "$1" ./database.dump ./integrations.json ./secrets.env ||
     fail "$1 is not a backup made by sentinel-node"
+  # Backups from 2.4.0 do not say. Older data is brought up to date, not newer back.
+  if tar -C "$work" --no-same-owner -xf "$1" ./VERSION 2>/dev/null; then
+    [[ "$(printf '%s\n' "$(cat "$work/VERSION")" "$(version)" | sort -V | tail -1)" == "$(version)" ]] ||
+      fail "$1 is from version $(head -c 20 "$work/VERSION"), and this is $(version). Upgrade first."
+  fi
   compose exec -T postgres pg_restore --list <"$work/database.dump" >/dev/null ||
     fail "the database in $1 is damaged"
 
@@ -414,11 +425,17 @@ cmd_uninstall() {
   fi
 }
 
-usage() { sed -n '2,13s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,14s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
 command="${1:-help}"
 # From a checkout, act on what is installed rather than on the checkout.
 case "$command" in
+  version)
+    if [[ -x "$HOME_DIR/deploy/node/sentinel-node" && "$CORE" != "$HOME_DIR" ]]; then
+      say "$(version), and installed is $(cat "$HOME_DIR/VERSION" 2>/dev/null || echo 'something older than 2.5')"
+      exit
+    fi
+    ;;
   doctor | uninstall | add-model | backup | restore | start | stop)
     if [[ "$CORE" != "$HOME_DIR" && $EUID -eq 0 ]]; then
       [[ -x "$HOME_DIR/deploy/node/sentinel-node" ]] || fail "not installed"
@@ -438,6 +455,7 @@ case "$command" in
   uninstall) cmd_uninstall "${2:-}" ;;
   start) compose up -d ;;
   stop) compose stop ;;
+  version | --version) version ;;
   help | --help | -h) usage ;;
   *)
     usage >&2

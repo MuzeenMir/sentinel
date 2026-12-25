@@ -56,7 +56,7 @@ YAML
 }
 
 copy_source() { # git revision, directory in the guest
-  git archive "$1" sentinel-core | guest "mkdir -p $2 && tar -C $2 -xf -"
+  git archive "$1" sentinel-core version.txt | guest "mkdir -p $2 && tar -C $2 -xf -"
 }
 
 # What the guest runs. Everything it needs to remember is in ~/before.
@@ -247,6 +247,7 @@ fi
 step "Install this version"
 copy_source HEAD current
 guest 'sudo current/sentinel-core/deploy/node/sentinel-node install'
+[[ "$(guest '/usr/local/sbin/sentinel-node version')" == "$(cat version.txt)" ]]
 if [[ -n "$previous" ]]; then tool nothing_lost; fi
 if [[ "$had_block" ]]; then tool still_blocked; else tool block; fi
 guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'

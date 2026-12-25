@@ -7,7 +7,11 @@ import type { User } from "../types";
 import { Layout } from "./Layout";
 
 vi.mock("../services/nodeServices", () => ({
-  useOptionalServices: () => ({ isLoading: false, isMissing: () => true }),
+  useOptionalServices: () => ({
+    isLoading: false,
+    isMissing: () => true,
+    version: "2.5.0",
+  }),
 }));
 
 function menuFor(role: string) {
@@ -38,4 +42,9 @@ it("shows an operator what a responder needs, but not the audit log", () => {
   expect(menu).toContain("Containment");
   expect(menu).not.toContain("Users");
   expect(menu).not.toContain("Audit Log");
+});
+
+it("says which version this is", () => {
+  menuFor("viewer");
+  expect(screen.getByText("Version 2.5.0")).toBeVisible();
 });

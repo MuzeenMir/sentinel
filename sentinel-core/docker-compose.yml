@@ -168,6 +168,8 @@ services:
       # act on the host and has no TLS of its own.
       - "${SENTINEL_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
+      # Shown in the console. The installer notes it in .env.
+      - SENTINEL_VERSION=${SENTINEL_VERSION:-}
       - AUTH_SERVICE_URL=http://auth-service:5000
       - DATA_COLLECTOR_URL=http://data-collector:5001
       - ALERT_SERVICE_URL=http://alert-service:5002

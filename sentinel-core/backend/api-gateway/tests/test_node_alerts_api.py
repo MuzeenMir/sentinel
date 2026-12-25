@@ -219,7 +219,8 @@ def test_absent_is_told_apart_from_broken():
     assert json.loads(store.set.call_args.args[1]) == states
 
 
-def test_any_signed_in_user_gets_the_cached_answer(client):
+def test_any_signed_in_user_gets_the_cached_answer(client, monkeypatch):
+    monkeypatch.setenv("SENTINEL_VERSION", "2.5.0")
     store = MagicMock(get=MagicMock(return_value='{"hids-agent": "running"}'))
     with (
         patch.object(
@@ -229,7 +230,7 @@ def test_any_signed_in_user_gets_the_cached_answer(client):
         patch.object(optional_services, "_probe") as probe,
     ):
         body = client.get("/api/v1/node/services").json()
-    assert body == {"services": {"hids-agent": "running"}}
+    assert body == {"services": {"hids-agent": "running"}, "version": "2.5.0"}
     probe.assert_not_called()
 
 
