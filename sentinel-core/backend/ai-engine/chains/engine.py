@@ -15,6 +15,7 @@ private key, build an archive and upload it.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -265,6 +266,42 @@ class ChainEngine:
                     members.setdefault(child.key, child)
         return members, edges
 
+    def _most_relevant(
+        self, steps: list[Step], members: dict[str, Process]
+    ) -> list[Process]:
+        """What to show when not everything fits.
+
+        What raised an alert comes first, newest before oldest, since that is
+        what an operator has to act on. Otherwise a few hundred harmless oddities
+        run beforehand would hide it. Then how it came about, then the other
+        suspects by weight, then context.
+        """
+        alerts: dict[str, Process] = {}
+        weights: dict[str, float] = {}
+        for step in steps:
+            key = step.proc.key
+            weights[key] = max(weights.get(key, 0.0), step.signal.weight)
+            if step.signal.is_alert:
+                alerts[key] = step.proc
+
+        def rank(proc: Process) -> tuple:
+            if proc.key in alerts:
+                return (0, 0)
+            # Nearest ancestors first, so that nesting one alert deeply cannot
+            # crowd out how the others came about.
+            if proc.key in distance:
+                return (1, distance[proc.key])
+            return (2, -weights.get(proc.key, 0.0))
+
+        distance: dict[str, int] = {}
+        for proc in alerts.values():
+            for steps_away, node in enumerate(self.graph.ancestry(proc)):
+                if steps_away >= distance.get(node.key, _MAX_NODES):
+                    break
+                distance[node.key] = steps_away
+        newest_first = sorted(members.values(), key=lambda p: (-p.start, p.key))
+        return sorted(newest_first, key=rank)[:_MAX_NODES]
+
     def _snapshot(
         self,
         steps: list[Step],
@@ -272,16 +309,18 @@ class ChainEngine:
         edges: list[ArtifactEdge],
         detected_at: float,
     ) -> dict:
-        ordered = sorted(members.values(), key=lambda p: (p.start, p.key))
-        if len(ordered) > _MAX_NODES:
-            # Keep suspects; drop context first. A child whose parent was
-            # dropped renders as a root, so say that the view is partial.
-            wanted = {s.proc.key for s in steps}
-            ordered = sorted(
-                sorted(ordered, key=lambda p: p.key not in wanted)[:_MAX_NODES],
-                key=lambda p: (p.start, p.key),
-            )
-        ids = {p.key: f"p{i}" for i, p in enumerate(ordered)}
+        shown = members.values()
+        if len(shown) > _MAX_NODES:
+            # A child whose parent was dropped renders as a root, so the result
+            # says that the view is partial.
+            shown = self._most_relevant(steps, members)
+        ordered = sorted(shown, key=lambda p: (p.start, p.key))
+        # The process an operator picks is named by this id, perhaps on a page some
+        # minutes old, so it must never come to mean another process.
+        ids = {
+            p.key: "p" + hashlib.sha256(p.key.encode()).hexdigest()[:16]
+            for p in ordered
+        }
         signals_by_proc: dict[str, list[dict]] = defaultdict(list)
         for step in steps:
             signals_by_proc[step.proc.key].append(
