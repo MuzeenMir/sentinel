@@ -48,6 +48,13 @@ export interface PendingProposal {
   citations: string[];
   proposal: CopilotProposal;
   created_at?: string;
+  /** What was run, with secrets masked. */
+  command?: string | null;
+  kind?: string;
+  /** How many of this kind are waiting. There may be more than are listed. */
+  times?: number;
+  /** The alert that the explanation was written for. */
+  explained_for?: number | null;
 }
 
 export interface ProposalsResponse {

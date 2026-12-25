@@ -11,6 +11,7 @@ import {
   alertsApi,
   type AlertStatus,
   type NodeAlert,
+  type Verb,
 } from "../services/alerts";
 import { failureReason } from "../services/containment";
 import { ExpectedActivity, MarkExpected } from "../components/ExpectedActivity";
@@ -37,9 +38,11 @@ export function Alerts() {
   const [severity, setSeverity] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
+  // Set while looking at the single alerts of one entry.
+  const [group, setGroup] = useState<NodeAlert>();
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["node-alerts", severity, status, page],
+    queryKey: ["node-alerts", severity, status, page, group?.kind],
     queryFn: () =>
       alertsApi
         .list({
@@ -47,6 +50,7 @@ export function Alerts() {
           status: status || undefined,
           limit: PAGE_SIZE,
           offset: page * PAGE_SIZE,
+          ...(group ? { kind: group.kind } : { grouped: true }),
         })
         .then((r) => r.data),
     placeholderData: keepPreviousData,
@@ -54,6 +58,11 @@ export function Alerts() {
   });
 
   const forbidden = isAxiosError(error) && error.response?.status === 403;
+  const showEach = (value?: NodeAlert) => {
+    setGroup(value);
+    setStatus(value?.status ?? "");
+    setPage(0);
+  };
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const filter = (set: (value: string) => void) => (value: string) => {
     set(value);
@@ -66,7 +75,7 @@ export function Alerts() {
         <h1 className="text-2xl font-bold text-white">Alerts</h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-400">
           Single commands on this host that crossed the alert threshold, newest
-          first.
+          first. Repeats are shown as one.
         </p>
       </div>
 
@@ -92,6 +101,19 @@ export function Alerts() {
         />
       </div>
 
+      {group && (
+        <div className="flex flex-wrap items-start gap-3">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => showEach()}
+          >
+            Back to all alerts
+          </button>
+          <Handle alert={group} many onDone={() => showEach()} />
+        </div>
+      )}
+
       {isLoading && <p className="text-sm text-slate-400">Loading alerts…</p>}
       {isError && (
         <p role="alert" className="text-sm text-red-400">
@@ -112,7 +134,11 @@ export function Alerts() {
       {!isError && !!data?.alerts.length && (
         <ul aria-label="Alerts" className="card divide-y divide-slate-700/50">
           {data.alerts.map((alert) => (
-            <AlertRow key={alert.id} alert={alert} />
+            <AlertRow
+              key={alert.id}
+              alert={alert}
+              onShowEach={() => showEach(alert)}
+            />
           ))}
         </ul>
       )}
@@ -128,7 +154,7 @@ export function Alerts() {
             Newer
           </button>
           <span className="text-slate-400">
-            Page {page + 1} of {pages}, {data.total} alerts
+            Page {page + 1} of {pages}
           </span>
           <button
             type="button"
@@ -176,13 +202,16 @@ function Filter({
   );
 }
 
-function AlertRow({ alert }: { alert: NodeAlert }) {
-  const client = useQueryClient();
-  const change = useMutation({
-    mutationFn: (verb: "acknowledge" | "resolve") =>
-      alertsApi.change(alert.id, verb),
-    onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
-  });
+function AlertRow({
+  alert,
+  onShowEach,
+}: {
+  alert: NodeAlert;
+  onShowEach: () => void;
+}) {
+  const times = alert.times ?? 1;
+  // Different commands are not waved through together without being seen.
+  const differ = (alert.commands ?? 1) > 1;
   const { label, tone } = STATUS[alert.status];
   const isAdmin = useIsAdmin();
   const [marking, setMarking] = useState(false);
@@ -206,6 +235,28 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
       <p className="mt-1.5 break-words text-sm text-slate-300">
         {alert.summary}
       </p>
+      {alert.command && (
+        <p className="mt-1.5 break-all rounded bg-slate-950/60 px-2 py-1 font-mono text-[13px] text-slate-300">
+          {alert.command}
+        </p>
+      )}
+      {times > 1 && (
+        <p className="mt-1.5 text-sm text-slate-400">
+          This is the latest of {times} since{" "}
+          {new Date(alert.first_at!).toLocaleString()}
+          {(alert.commands ?? 0) > 1 &&
+            `, with ${alert.commands} different commands`}
+          .{" "}
+          <button
+            type="button"
+            className="text-cyan-300 underline"
+            onClick={onShowEach}
+          >
+            Show each
+          </button>
+          {differ && alert.status !== "resolved" && " to handle them."}
+        </p>
+      )}
       {alert.triage_text && (
         <details className="mt-1.5 text-sm text-slate-400">
           <summary className="cursor-pointer text-slate-300">
@@ -238,24 +289,7 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
                 This is expected…
               </button>
             )}
-            {alert.status === "new" && (
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={change.isPending}
-                onClick={() => change.mutate("acknowledge")}
-              >
-                Acknowledge
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={change.isPending}
-              onClick={() => change.mutate("resolve")}
-            >
-              Resolve
-            </button>
+            {!differ && <Handle alert={alert} many={times > 1} />}
           </span>
         )}
       </div>
@@ -265,11 +299,54 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
           onDone={() => setMarking(false)}
         />
       )}
+    </li>
+  );
+}
+
+/** Buttons for one alert, or for ``many``: all that a grouped entry stands for. */
+function Handle({
+  alert,
+  many,
+  onDone,
+}: {
+  alert: NodeAlert;
+  many: boolean;
+  onDone?: () => void;
+}) {
+  const client = useQueryClient();
+  const change = useMutation({
+    mutationFn: (verb: Verb) =>
+      alertsApi.change(alert.id, verb, many ? alert.status : undefined),
+    onSuccess: onDone,
+    onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
+  });
+  const all = many ? ` all ${alert.times}` : "";
+  if (alert.status === "resolved") return null;
+  return (
+    <>
+      {alert.status === "new" && (
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={change.isPending}
+          onClick={() => change.mutate("acknowledge")}
+        >
+          Acknowledge{all}
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={change.isPending}
+        onClick={() => change.mutate("resolve")}
+      >
+        Resolve{all}
+      </button>
       {change.isError && (
-        <p role="alert" className="mt-1 text-sm text-red-400">
+        <p role="alert" className="w-full text-sm text-red-400">
           Not saved: {failureReason(change.error)}
         </p>
       )}
-    </li>
+    </>
   );
 }

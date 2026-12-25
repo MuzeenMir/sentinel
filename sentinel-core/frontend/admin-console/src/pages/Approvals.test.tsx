@@ -170,4 +170,33 @@ describe("Approvals", () => {
     renderPage();
     expect(await screen.findByText(/No pending proposals/)).toBeInTheDocument();
   });
+
+  it("puts repeats under the latest, each with its own approval", async () => {
+    const item = (id: number, kind: string) => ({
+      alert_id: id,
+      severity: "high",
+      comm: "run",
+      hostname: "host-9",
+      command: `/tmp/job/run ${id}`,
+      kind,
+      times: kind === "a" ? 5 : 1,
+      explained_for: 3,
+      triage_text: `Text for ${kind}.`,
+      citations: [],
+      proposal: { ...PROPOSAL, proposal_id: `proposal:${id}` },
+    });
+    mockList.mockResolvedValue({
+      data: { proposals: [item(9, "a"), item(7, "b"), item(8, "a")] },
+    });
+    renderPage();
+    const more = await screen.findByText(/^4 earlier like this, of/);
+    expect(more).toHaveTextContent("of which 1 are listed");
+    expect(screen.getAllByText("Text for a.")).toHaveLength(1);
+    expect(screen.getAllByText(/Written for alert 3/)).toHaveLength(2);
+    expect(screen.getByText("/tmp/job/run 9")).toBeVisible();
+    expect(screen.getByText("/tmp/job/run 7")).toBeVisible();
+    const hidden = screen.getByText("/tmp/job/run 8");
+    expect(more.closest("details")).toContainElement(hidden);
+    expect(more.closest("details")).not.toHaveAttribute("open");
+  });
 });

@@ -46,6 +46,7 @@ def _alert_row(
         summary,
         "new",
         datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc),
+        "ab" * 16,
     )
 
 
@@ -175,7 +176,7 @@ def _offers(conn):
     out = {}
     for sql, params in conn.executed:
         if "'pending'" in sql and "INSERT" in sql:
-            out.setdefault(params[0], json.loads(params[1]))
+            out.setdefault(params[0], json.loads(params[2]))
     return out
 
 
@@ -321,7 +322,7 @@ def test_fetch_untriaged_passes_attempts_and_batch_limits():
     assert set(ALERT_COLS) <= set(alerts[0].keys())
     sql, params = conn.executed[0]
     assert "node_alert_triage" in sql
-    assert params == (4, 600, 20, 7)
+    assert params == (4, 4, 600, 20, 7)
 
 
 def test_fetch_retries_transient_errors_with_capped_backoff():
@@ -350,7 +351,7 @@ def test_fetch_orders_fresh_alerts_before_retries():
 
     sql, _params = conn.executed[0]
     assert (
-        "ORDER BY (t.status IN ('failed', 'error')) IS TRUE,"
+        "x.status IN ('failed', 'error')),"
         " (a.severity <> 'critical'), a.id DESC" in sql
     )
 

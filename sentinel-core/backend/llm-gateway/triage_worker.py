@@ -47,6 +47,19 @@ ALERT_COLS = (
     "summary",
     "status",
     "created_at",
+    "kind",
+)
+# All that the model is told: what is the same for every alert of a kind, since
+# its answer is shown for all of them.
+_EXPLAINED_COLS = (
+    "id",
+    "event_type",
+    "severity",
+    "uid",
+    "comm",
+    "exe",
+    "hostname",
+    "summary",
 )
 
 # Retry model, two failure classes:
@@ -64,12 +77,20 @@ _SELECT_SQL = (
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
     + " FROM node_alerts a"
     + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
-    + " WHERE t.id IS NULL OR t.status = 'pending'"
+    # Not again what has been explained: a job that alerts every minute would
+    # keep a CPU busy for good. The queue shows the same text for all of a kind.
+    + " WHERE NOT EXISTS (SELECT 1 FROM node_alert_triage x"
+    + " WHERE x.kind = a.kind AND x.grounded)"
+    # Nor a kind that the model has failed at often enough.
+    + " AND (SELECT COALESCE(sum(x.attempts), 0) FROM node_alert_triage x"
+    + " WHERE x.kind = a.kind AND x.status = 'failed') < %s"
+    + " AND (t.id IS NULL OR t.status = 'pending'"
     + " OR (t.status = 'failed' AND t.attempts < %s)"
     + " OR (t.status = 'error' AND t.updated_at <"
     + " CURRENT_TIMESTAMP - make_interval(secs =>"
-    + " LEAST(%s, %s * POWER(2, t.attempts))))"
-    + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE,"
+    + " LEAST(%s, %s * POWER(2, t.attempts)))))"
+    + " ORDER BY EXISTS (SELECT 1 FROM node_alert_triage x"
+    + " WHERE x.kind = a.kind AND x.status IN ('failed', 'error')),"
     + " (a.severity <> 'critical'), a.id DESC LIMIT %s"
 )
 
@@ -90,14 +111,16 @@ _UNOFFERED_SQL = (
 )
 _OFFER_SECONDS = 20.0
 _OFFER_SQL = """
-    INSERT INTO node_alert_triage (alert_id, status, attempts, proposal, provider, model)
-    VALUES (%s, 'pending', 0, %s::jsonb, %s, %s)
+    INSERT INTO node_alert_triage
+        (alert_id, kind, status, attempts, proposal, provider, model)
+    VALUES (%s, %s, 'pending', 0, %s::jsonb, %s, %s)
     ON CONFLICT (alert_id) DO UPDATE SET proposal = EXCLUDED.proposal
     WHERE COALESCE(node_alert_triage.proposal, 'null'::jsonb) = 'null'::jsonb
 """
 
 UPSERT_COLS = (
     "alert_id",
+    "kind",
     "status",
     "grounded",
     "triage_text",
@@ -111,9 +134,9 @@ UPSERT_COLS = (
 
 _UPSERT_SQL = """
     INSERT INTO node_alert_triage
-        (alert_id, status, grounded, triage_text, citations,
+        (alert_id, kind, status, grounded, triage_text, citations,
          citation_provenance, proposal, provider, model, error)
-    VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s)
+    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s)
     ON CONFLICT (alert_id) DO UPDATE SET
         status = EXCLUDED.status,
         grounded = EXCLUDED.grounded,
@@ -241,7 +264,13 @@ class TriageWorker:
         with conn.cursor() as cur:
             cur.execute(
                 _SELECT_SQL,
-                (self.max_attempts, self.retry_cap, self.retry_base, self.batch_size),
+                (
+                    self.max_attempts,
+                    self.max_attempts,
+                    self.retry_cap,
+                    self.retry_base,
+                    self.batch_size,
+                ),
             )
             rows = cur.fetchall()
         return [dict(zip(ALERT_COLS, row)) for row in rows]
@@ -250,16 +279,8 @@ class TriageWorker:
 
     @staticmethod
     def _alert_json(alert: dict) -> dict:
-        """JSON-native view of the alert (Decimal/UUID/datetime coerced) so the
-        prefetched block renders and hashes cleanly."""
-        out = dict(alert)
-        if out.get("score") is not None:
-            out["score"] = float(out["score"])
-        for key in ("alert_id", "created_at"):
-            val = out.get(key)
-            if val is not None and not isinstance(val, (str, int, float, bool)):
-                out[key] = val.isoformat() if hasattr(val, "isoformat") else str(val)
-        return out
+        """What the model is told, as plain values that render and hash alike."""
+        return {name: alert.get(name) for name in _EXPLAINED_COLS}
 
     def triage_alert(self, ctx, alert: dict) -> dict:
         record_id = f"node_alert:{alert['id']}"
@@ -352,7 +373,13 @@ class TriageWorker:
             with conn.cursor() as cur:
                 cur.execute(
                     _OFFER_SQL,
-                    (alert["id"], json.dumps(proposal), self.provider, self.model),
+                    (
+                        alert["id"],
+                        alert["kind"],
+                        json.dumps(proposal),
+                        self.provider,
+                        self.model,
+                    ),
                 )
             conn.commit()
             return True
@@ -395,6 +422,7 @@ class TriageWorker:
                 _UPSERT_SQL,
                 (
                     alert["id"],
+                    alert["kind"],
                     outcome["status"],
                     outcome["grounded"],
                     outcome["text"],

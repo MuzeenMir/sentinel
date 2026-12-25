@@ -14,7 +14,7 @@ import re
 from typing import Any, Optional
 
 from _lib.db import connect
-from chain_store import ChainStoreError, _plain, _query
+from chain_store import EXPLANATION, ChainStoreError, _plain, _query
 from expected_store import is_shared_dir, prefix
 
 logger = logging.getLogger(__name__)
@@ -38,22 +38,44 @@ _COLS = (
     "uid",
     "exe",
     "argv",
+    "command",
+    "kind",
 )
 _FROM = (
     "FROM node_alerts a LEFT JOIN node_alert_status s ON s.alert_id = a.id "
-    "LEFT JOIN node_alert_triage t ON t.alert_id = a.id "
     "WHERE (%(severity)s IS NULL OR a.severity = %(severity)s) "
 )
-_LIST_SQL = (
-    "SELECT a.id, a.created_at, a.severity, a.comm, a.hostname, a.summary, "
-    "a.source_event_id, CASE WHEN t.grounded THEN t.triage_text END, "
+_SELECT = (
+    "a.id, a.created_at, a.severity, a.comm, a.hostname, a.summary, "
+    f"a.source_event_id, {EXPLANATION}, "
     "COALESCE(s.status, 'new'), s.changed_by, s.changed_at, a.uid, a.exe, "
     # Where a script's own path is, and no more: the rest can be megabytes.
-    "jsonb_path_query_array(a.detail, '$.args[0 to 2]') "
-    f"{_FROM}"
+    "jsonb_path_query_array(a.detail, '$.args[0 to 2]'), "
+    "a.command, a.kind "
+)
+_LIST_SQL = (
+    f"SELECT {_SELECT}{_FROM}"
     "AND (%(status)s IS NULL OR COALESCE(s.status, 'new') = %(status)s) "
+    "AND (%(kind)s IS NULL OR a.kind = %(kind)s) "
     "ORDER BY a.id DESC LIMIT %(limit)s OFFSET %(offset)s"
 )
+# One row for all alerts of a kind that are handled alike: the newest, and how
+# many there are. Handling one of them takes it out of its group.
+_GROUPS = (
+    "SELECT max(a.id) AS id, count(*) AS times, min(a.created_at) AS first_at, "
+    "count(DISTINCT a.argv_hash) AS commands, "
+    "(array_agg(a.source_event_id ORDER BY a.id DESC))[1:200] AS events "
+    f"{_FROM}"
+    "AND (%(status)s IS NULL OR COALESCE(s.status, 'new') = %(status)s) "
+    "GROUP BY a.kind, COALESCE(s.status, 'new')"
+)
+_GROUPED_SQL = (
+    f"WITH g AS ({_GROUPS} ORDER BY 1 DESC LIMIT %(limit)s OFFSET %(offset)s) "
+    f"SELECT {_SELECT}, g.times, g.first_at, g.commands, g.events "
+    "FROM g JOIN node_alerts a ON a.id = g.id "
+    "LEFT JOIN node_alert_status s ON s.alert_id = a.id ORDER BY a.id DESC"
+)
+_COUNT_GROUPS_SQL = f"SELECT count(*) FROM ({_GROUPS}) g"
 _COUNT_SQL = f"SELECT COALESCE(s.status, 'new'), count(*) {_FROM}GROUP BY 1"
 _SEVERITY_SQL = "SELECT severity, count(*) FROM node_alerts GROUP BY severity"
 
@@ -85,29 +107,42 @@ def list_alerts(
     status: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    grouped: bool = False,
+    kind: Optional[str] = None,
 ) -> dict[str, Any]:
     params = {
         "severity": severity,
         "status": status,
+        "kind": kind,
         "limit": max(1, min(limit, _MAX_LIMIT)),
         "offset": max(0, min(offset, 2**31)),
     }
+    columns = _COLS + (("times", "first_at", "commands", "events") if grouped else ())
     alerts = [
-        {col: _plain(value) for col, value in zip(_COLS, row)}
-        for row in _query(_LIST_SQL, params)
+        {col: _plain(value) for col, value in zip(columns, row)}
+        for row in _query(_GROUPED_SQL if grouped else _LIST_SQL, params)
     ]
-    chains = _chains_for([a["source_event_id"] for a in alerts])
     for alert in alerts:
-        alert["chain"] = chains.get(alert.pop("source_event_id"))
+        # Of a group, any member may be the one that belongs to a chain.
+        alert["events"] = alert.pop("events", None) or [alert["source_event_id"]]
+        del alert["source_event_id"]
+    chains = _chains_for([event for a in alerts for event in a["events"]])
+    for alert in alerts:
+        linked = (chains[e] for e in alert.pop("events") if e in chains)
+        alert["chain"] = next(linked, None)
         alert["could_be_expected"] = _could_be_expected(
             alert["summary"],
             alert.pop("uid"),
             [alert.pop("exe"), *(alert.pop("argv") or [])],
         )
     counts = {**dict.fromkeys(STATUSES, 0), **dict(_query(_COUNT_SQL, params))}
+    if grouped:
+        total = _query(_COUNT_GROUPS_SQL, params)[0][0]
+    else:
+        total = counts[status] if status else sum(counts.values())
     return {
         "alerts": alerts,
-        "total": counts[status] if status else sum(counts.values()),
+        "total": total,
         "by_status": counts,
     }
 
@@ -161,14 +196,46 @@ def current_status(alert_id: int) -> Optional[str]:
     return rows[0][0] if rows else None
 
 
+_LIKE_SQL = (
+    "FROM node_alerts shown JOIN node_alerts a "
+    "ON a.kind = shown.kind AND a.id <= shown.id "
+    "LEFT JOIN node_alert_status s ON s.alert_id = a.id "
+    "WHERE shown.id = %(id)s AND COALESCE(s.status, 'new') = %(was)s"
+)
+
+
+def count_like(alert_id: int, was: str) -> int:
+    """How many alerts up to this one, of its kind, have the status ``was``."""
+    return _query(f"SELECT count(*) {_LIKE_SQL}", {"id": alert_id, "was": was})[0][0]
+
+
+def set_status_like(alert_id: int, was: str, status: str, changed_by: str) -> int:
+    """The same decision for all that ``count_like`` counts. Returns how many.
+
+    Ones raised since the page was loaded are newer, so they are left alone.
+    """
+    sql = (
+        "INSERT INTO node_alert_status (alert_id, status, changed_by) "
+        f"SELECT a.id, %(status)s, %(by)s {_LIKE_SQL} "
+        "ON CONFLICT (alert_id) DO UPDATE SET status = EXCLUDED.status, "
+        "changed_by = EXCLUDED.changed_by, changed_at = CURRENT_TIMESTAMP "
+        "WHERE node_alert_status.status <> 'resolved'"
+    )
+    return _write(sql, {"id": alert_id, "was": was, "status": status, "by": changed_by})
+
+
 def set_status(alert_id: int, status: str, changed_by: str) -> bool:
     """False when the alert was resolved in the meantime, so nothing changed."""
+    return _write(_SET_SQL, (alert_id, status, changed_by)) == 1
+
+
+def _write(sql: str, params: Any) -> int:
     try:
         conn = connect()
         try:
             with conn, conn.cursor() as cur:
-                cur.execute(_SET_SQL, (alert_id, status, changed_by))
-                return cur.rowcount == 1
+                cur.execute(sql, params)
+                return cur.rowcount
         finally:
             conn.close()
     except Exception as exc:

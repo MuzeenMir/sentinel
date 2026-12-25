@@ -32,6 +32,8 @@ const alert = (over: Partial<NodeAlert> = {}): NodeAlert => ({
   comm: "nc",
   hostname: "web-01",
   summary: "offensive tool 'nc'",
+  command: null,
+  kind: "ab".repeat(16),
   triage_text: null,
   status: "new",
   changed_by: null,
@@ -115,7 +117,7 @@ describe("Alerts", () => {
         expect.objectContaining({ offset: 25 }),
       ),
     );
-    expect(screen.getByText("Page 2 of 3, 60 alerts")).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText("Severity"), "high");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "new");
     await waitFor(() =>
@@ -124,8 +126,67 @@ describe("Alerts", () => {
         status: "new",
         limit: 25,
         offset: 0,
+        grouped: true,
       }),
     );
+  });
+
+  it("shows repeats as one, handles them as one, and can show each", async () => {
+    const latest = alert({
+      command: "nc -h",
+      times: 57,
+      first_at: "2026-12-25T08:00:00Z",
+      commands: 3,
+    });
+    list.mockResolvedValue(page([latest]));
+    show();
+    const row = await screen.findByRole("listitem");
+    expect(within(row).getByText("nc -h")).toBeVisible();
+    expect(row).toHaveTextContent(
+      /latest of 57 since .*, with 3 different commands\. Show each to handle/,
+    );
+    // Not before what differs has been on screen.
+    expect(within(row).queryByRole("button", { name: /Resolve/ })).toBeNull();
+
+    list.mockResolvedValue(page([alert(), alert({ id: 8 })]));
+    await userEvent.click(screen.getByRole("button", { name: "Show each" }));
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: latest.kind,
+          status: "new",
+          offset: 0,
+        }),
+      ),
+    );
+    expect(list.mock.lastCall![0]).not.toHaveProperty("grouped");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Resolve all 57" }),
+    );
+    expect(change).toHaveBeenCalledWith(9, "resolve", "new");
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ grouped: true }),
+      ),
+    );
+  });
+
+  it("handles repeats of one command where they are", async () => {
+    list.mockResolvedValue(
+      page([
+        alert({
+          status: "acknowledged",
+          times: 4,
+          first_at: "2026-12-25T08:00:00Z",
+          commands: 1,
+        }),
+      ]),
+    );
+    show();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resolve all 4" }),
+    );
+    expect(change).toHaveBeenCalledWith(9, "resolve", "acknowledged");
   });
 
   it.each([
@@ -134,7 +195,7 @@ describe("Alerts", () => {
   ])("%s saves the decision and reloads", async (name, verb) => {
     show();
     await userEvent.click(await screen.findByRole("button", { name }));
-    expect(change).toHaveBeenCalledWith(9, verb);
+    expect(change).toHaveBeenCalledWith(9, verb, undefined);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   });
 
