@@ -929,7 +929,7 @@ async def drl_state_space(request: Request) -> Response:
 
 @asgi.post("/api/v1/hardening/scan")
 async def hardening_scan(request: Request) -> Response:
-    return await _auth_proxy(
+    return await _responder_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
         "/scan",
@@ -956,19 +956,20 @@ async def hardening_remediate(check_id: str, request: Request) -> Response:
     )
 
 
+# HIDS events quote other users' command lines, so they are for responders too.
 @asgi.get("/api/v1/hids/events")
 async def hids_events(request: Request) -> Response:
-    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/events")
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/events")
 
 
 @asgi.get("/api/v1/hids/alerts")
 async def hids_alerts(request: Request) -> Response:
-    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/fim/alerts")
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/fim/alerts")
 
 
 @asgi.get("/api/v1/hids/status")
 async def hids_status(request: Request) -> Response:
-    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/status")
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/status")
 
 
 @asgi.get("/api/v1/admin/users")
@@ -1220,6 +1221,15 @@ def audit_categories(request: Request) -> JSONResponse:
 def test_rate_limit(request: Request) -> dict[str, object]:
     """Test rate limiting functionality."""
     return {"message": "Rate limit test successful", "timestamp": time.time()}
+
+
+async def _responder_proxy(
+    request: Request, base_url: str, path_suffix: str
+) -> Response:
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    return await _proxy_to(base_url, path_suffix, request, current_user)
 
 
 async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Response:

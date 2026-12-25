@@ -97,3 +97,33 @@ def test_remediating_one_check_names_only_that_check(calls):
     assert [(url.path, sent) for _, url, sent in calls] == [
         ("/harden", {"check_ids": ["CIS-1.1.1"]})
     ]
+
+
+_RESPONDERS = {"admin", "operator", "security_analyst"}
+_HIDS_ROUTES = [("events", "/events"), ("alerts", "/fim/alerts"), ("status", "/status")]
+
+
+@pytest.mark.parametrize("role", ["viewer", "auditor", *sorted(_RESPONDERS)])
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        *(("GET", f"/api/v1/hids/{name}") for name, _ in _HIDS_ROUTES),
+        ("POST", "/api/v1/hardening/scan"),
+    ],
+)
+def test_only_responders_see_what_runs_on_the_host(calls, method, path, role):
+    """HIDS events quote other users' command lines, as the chain pages do."""
+    user = {"user": {"id": 1, "role": role}}
+    with patch("requests.post", side_effect=lambda url, **_: _response(200, user)):
+        reply = TestClient(asgi).request(
+            method, path, headers={"Authorization": "Bearer t"}
+        )
+    assert reply.status_code == (200 if role in _RESPONDERS else 403)
+
+
+@pytest.mark.parametrize("upstream", [path for _, path in _HIDS_ROUTES])
+def test_the_hids_agent_checks_the_role_itself(upstream):
+    source = (_BACKEND / "hids-agent" / "app.py").read_text(encoding="utf-8")
+    decorators = source.split(f'@app.route("{upstream}"', 1)[1].split("\ndef ", 1)[0]
+    roles = re.search(r"@require_role\(([^)]*)\)", decorators)
+    assert roles and set(re.findall(r'"(\w+)"', roles[1])) == _RESPONDERS
