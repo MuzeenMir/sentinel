@@ -18,8 +18,9 @@ export function useOptionalServices() {
       api
         .get<{
           services?: Partial<Record<OptionalService, ServiceState>>;
+          version?: string | null;
         }>("/api/v1/node/services")
-        .then((r) => r.data.services ?? {}),
+        .then((r) => r.data),
     staleTime: 60_000,
     refetchInterval: 60_000,
     retry: false,
@@ -27,6 +28,7 @@ export function useOptionalServices() {
   return {
     isLoading,
     isMissing: (service: OptionalService) =>
-      data?.[service] === "not_installed",
+      data?.services?.[service] === "not_installed",
+    version: data?.version ?? undefined,
   };
 }
