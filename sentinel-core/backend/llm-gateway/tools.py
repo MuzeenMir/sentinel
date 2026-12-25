@@ -286,12 +286,18 @@ class ToolRegistry:
         if severity is not None:
             if severity not in _SEVERITY_ALLOW:
                 raise InvalidEntityIdError(f"invalid severity: {severity!r}")
-            where = "WHERE severity = %s"
+            where = "WHERE a.severity = %s"
             params.append(severity)
         params.append(limit)
+        # The status an operator gave it. The one on node_alerts never changes.
+        columns = ", ".join(
+            "COALESCE(s.status, 'new')" if c == "status" else f"a.{c}"
+            for c in _NODE_ALERT_COLS
+        )
         sql = (
-            f"SELECT {', '.join(_NODE_ALERT_COLS)} FROM node_alerts "
-            f"{where} ORDER BY id DESC LIMIT %s"
+            f"SELECT {columns} FROM node_alerts a "
+            "LEFT JOIN node_alert_status s ON s.alert_id = a.id "
+            f"{where} ORDER BY a.id DESC LIMIT %s"
         )
         conn = self._db()
         try:

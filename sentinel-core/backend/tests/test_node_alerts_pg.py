@@ -176,11 +176,55 @@ def test_app_role_may_record_decisions_but_not_erase_them(node):
         pytest.skip("sentinel_app role not provisioned")
     for table, privilege, allowed in (
         ("node_alert_status", "INSERT", True),
-        ("node_alert_status", "UPDATE", True),
+        ("node_alert_status", "UPDATE", False),  # as a whole; see below
         ("node_alert_status", "DELETE", False),
+        ("node_alert_status", "TRUNCATE", False),
         ("node_alerts", "UPDATE", False),
     ):
         cur.execute(
             "SELECT has_table_privilege('sentinel_app', %s, %s)", (table, privilege)
         )
         assert cur.fetchone()[0] is allowed, (table, privilege)
+    for column, allowed in (("status", True), ("alert_id", False)):
+        cur.execute(
+            "SELECT has_column_privilege("
+            "'sentinel_app', 'node_alert_status', %s, 'UPDATE')",
+            (column,),
+        )
+        assert cur.fetchone()[0] is allowed, column
+
+
+def test_a_decision_cannot_be_moved_to_another_alert(node):
+    import alert_store
+    import psycopg2
+
+    cur, host = node
+    first, second = _alert(cur, host), _alert(cur, host)
+    assert alert_store.set_status(first, "resolved", "mir")
+    if APP_URL == OWNER_URL:
+        pytest.skip("needs AUDIT_TEST_DATABASE_URL for the app role")
+    conn = psycopg2.connect(APP_URL)
+    try:
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            conn.cursor().execute(
+                "UPDATE node_alert_status SET alert_id = %s WHERE alert_id = %s",
+                (second, first),
+            )
+    finally:
+        conn.close()
+
+
+def test_the_copilot_sees_what_was_decided(node):
+    sys.path.insert(0, os.path.join(_BACKEND, "llm-gateway"))
+    import alert_store
+    import tools
+
+    cur, host = node
+    waiting, done = _alert(cur, host, "low"), _alert(cur, host, "low")
+    assert alert_store.set_status(done, "resolved", "mir")
+    out = tools.ToolRegistry(session=object()).execute(
+        "get_node_alerts", {"severity": "low", "limit": 100}
+    )
+    assert out["ok"], out
+    status = {a["id"]: a["status"] for a in out["result"]["alerts"]}
+    assert (status[waiting], status[done]) == ("new", "resolved")

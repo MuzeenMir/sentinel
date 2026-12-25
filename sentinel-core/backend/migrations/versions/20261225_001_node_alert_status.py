@@ -5,7 +5,8 @@
 handled the alert yet. History is in ``audit_log``; this table holds only the
 latest decision.
 
-DELETE is granted to no app role: an alert cannot quietly become unhandled.
+The app role may add a decision and change it, but not delete one or move it to
+another alert. That "resolved" is final is up to the API (alert_store.py).
 
 Revision ID: 20261225_001_node_alert_status
 Revises: 20261224_001_node_chains
@@ -51,7 +52,10 @@ def upgrade() -> None:
         DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sentinel_app') THEN
-                GRANT SELECT, INSERT, UPDATE ON node_alert_status TO sentinel_app;
+                -- Whatever default privileges this database may have.
+                REVOKE ALL ON node_alert_status FROM sentinel_app;
+                GRANT SELECT, INSERT, UPDATE (status, changed_by, changed_at)
+                    ON node_alert_status TO sentinel_app;
             END IF;
         END
         $$;
