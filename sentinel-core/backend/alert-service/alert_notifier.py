@@ -1,4 +1,4 @@
-"""Sends the alerts raised on this node to the configured integrations.
+"""Sends this node's alerts and attack chains to the configured integrations.
 
 Runs as its own compose service (alert-service image) and only reads the
 database. Each integration has a cursor in Redis, the id of the last alert it
@@ -10,6 +10,10 @@ crafted file name could silence them all. It is sent again without any text that
 came from the host, and if that is refused too, skipped and reported. Likewise
 when one alert keeps being answered with an error that could be temporary, but
 then it is never skipped.
+
+An attack chain is sent when it is worse than every alert in it, so always if it
+was found without one, from steps that are each too ordinary to report. It is sent
+again only if it gets worse.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -36,7 +41,7 @@ from integrations.dispatcher import (  # noqa: E402
     Rejected,
     build_adapter,
 )
-from integrations.settings import levels  # noqa: E402
+from integrations.settings import SEVERITIES, levels, worse  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +49,7 @@ logger = logging.getLogger(__name__)
 # tickets, gets a few single messages and then one summary per cycle.
 TAKES_EVERYTHING = {"syslog", "siem_splunk", "siem_elastic"}
 SINGLES = 10
+EXAMPLES = 5
 BATCH = 100
 BATCHES = 10  # per delivery, so that a removal takes effect soon
 RETRY_FIRST = 10
@@ -62,6 +68,42 @@ def _bare(event: dict[str, Any]) -> dict[str, Any]:
     digest = event["type"] == "digest"
     text = event["description"] if digest else "Details are in the Sentinel console."
     return {**{k: event[k] for k in kept if k in event}, "description": text}
+
+
+def _news(chains: list[dict], told: dict[str, str], wanted: list[str]) -> list[dict]:
+    """The chains that are new, or worse than when they were sent."""
+    return [
+        chain
+        for chain in chains
+        if chain["severity"] in wanted
+        and all(
+            worse(chain["severity"], told.get(known))
+            for known in (chain["id"], *chain["merged"])
+        )
+    ]
+
+
+def _chain_event(chain: dict[str, Any]) -> dict[str, Any]:
+    event = {k: v for k, v in chain.items() if k != "merged"}
+    # The same for a repeat, and another one once it is worse.
+    return {**event, "alert_id": f"{chain['id']}-{chain['severity']}"}
+
+
+def _chain_digest(chains: list[dict[str, Any]]) -> dict[str, Any]:
+    """One event for the chains beyond the first few, worst first."""
+    counts = Counter(chain["severity"] for chain in chains)
+    parts = ", ".join(f"{n} {severity}" for severity, n in counts.items())
+    return {
+        "type": "digest",
+        "id": f"chains-{chains[0]['id']}",
+        "timestamp": max(chain["timestamp"] for chain in chains),
+        "severity": chains[0]["severity"],
+        "description": f"{len(chains)} more attack chain"
+        f"{'' if len(chains) == 1 else 's'}: {parts}",
+        "hostname": chains[0]["hostname"],
+        "by_severity": dict(counts),
+        "examples": [_chain_event(chain) for chain in chains[:EXAMPLES]],
+    }
 
 
 class Delivery:
@@ -155,6 +197,7 @@ class AlertNotifier:
             return
         with closing(self.db_connect()) as conn:
             newest = node_alerts.newest_id(conn)
+            chains = node_alerts.open_chains(conn)
         for config in seen.configs:
             key = config["id"]
             cursor = seen.cursors.get(key)
@@ -164,15 +207,25 @@ class AlertNotifier:
                 # Stored before there were cursors, or the database was restored
                 # from a backup. Never send history.
                 store.set_cursor(self.redis, key, newest)
-            elif cursor < newest and self._due(key):
+                cursor = newest
+            told = seen.chains.get(key)
+            if told is None:
+                told = {chain["id"]: chain["severity"] for chain in chains}
+                store.set_chains(self.redis, key, told)
+            news = _news(chains, told, levels(config["min_severity"]))
+            if (cursor < newest or news) and self._due(key):
                 self.running[key] = self.pool.submit(
-                    self._run, config, cursor, newest, seen.statuses.get(key, {})
+                    self._run,
+                    config,
+                    (cursor, newest),
+                    (chains, news, told),
+                    seen.statuses.get(key, {}),
                 )
 
     def _due(self, key: str) -> bool:
         return self.clock() >= self.failures.get(key, (0, float("-inf")))[1]
 
-    def _run(self, config: dict, cursor: int, newest: int, status: dict) -> None:
+    def _run(self, config: dict, alerts: tuple, chains: tuple, status: dict) -> None:
         key = config["id"]
         before = dict(status)
         problem = None
@@ -181,7 +234,8 @@ class AlertNotifier:
             delivery = Delivery(config, status, self.stuck.get(key, (None, 0)))
             everything = config["type"] in TAKES_EVERYTHING
             deliver = self._deliver_all if everything else self._deliver_few
-            deliver(delivery, config, cursor, newest)
+            deliver(delivery, config, *alerts)
+            self._deliver_chains(delivery, config, *chains)
         except DeliveryError as exc:
             problem = exc.problem
         except Exception as exc:  # noqa: BLE001 - its text may hold an address
@@ -234,6 +288,34 @@ class AlertNotifier:
                 store.set_cursor(self.redis, config["id"], newest)
                 return
             cursor = alerts[-1]["id"]
+
+    def _deliver_chains(self, delivery, config, chains, news, told) -> None:
+        if not news:
+            return
+        with closing(self.db_connect()) as conn:
+            alerted = node_alerts.alert_severities(conn, [c["id"] for c in news])
+        # Ones that ended long ago need not be remembered.
+        current = {i for chain in chains for i in (chain["id"], *chain["merged"])}
+        told = {i: severity for i, severity in told.items() if i in current}
+        silent, unsent = [], []
+        for chain in news:
+            covered = any(not worse(chain["severity"], s) for s in alerted[chain["id"]])
+            (silent if covered else unsent).append(chain)
+        told.update((chain["id"], chain["severity"]) for chain in silent)
+        store.set_chains(self.redis, config["id"], told)
+
+        unsent.sort(key=lambda chain: SEVERITIES.index(chain["severity"]))
+        singles, rest = unsent, []
+        if config["type"] not in TAKES_EVERYTHING and len(unsent) > SINGLES:
+            singles, rest = unsent[:SINGLES], unsent[SINGLES:]
+        for chain in singles:
+            delivery.send(_chain_event(chain))
+            told[chain["id"]] = chain["severity"]
+            store.set_chains(self.redis, config["id"], told)
+        if rest:
+            delivery.send(_chain_digest(rest))
+            told.update((chain["id"], chain["severity"]) for chain in rest)
+            store.set_chains(self.redis, config["id"], told)
 
     def cycle(self) -> None:
         """One pass. Beats even when a store is away: the worker itself is fine."""

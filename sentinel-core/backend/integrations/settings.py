@@ -32,6 +32,12 @@ def levels(minimum: str) -> list[str]:
     return wanted + ["info"] if minimum == "low" else wanted
 
 
+def worse(severity: str, other: Optional[str]) -> bool:
+    """Whether ``severity`` is above ``other``, which may be none at all."""
+    order = (*SEVERITIES, "info")
+    return other not in order or order.index(severity) < order.index(other)
+
+
 def at_least(severity: Any, minimum: str) -> bool:
     known = isinstance(severity, str) and severity.lower() in (*SEVERITIES, "info")
     return (severity.lower() if known else "medium") in levels(minimum)

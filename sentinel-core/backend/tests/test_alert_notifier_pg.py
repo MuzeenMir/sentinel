@@ -114,6 +114,48 @@ def test_new_alerts_reach_the_receiver_without_their_arguments(
     assert store.snapshot(redis).cursors[config["id"]] == worst
 
 
+def test_a_chain_without_an_alert_reaches_the_receiver(
+    node, receiver, tmp_path, monkeypatch
+):
+    from alert_notifier import AlertNotifier
+    from integrations import network, store
+
+    monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
+    cur, host = node
+    url, received = receiver
+    redis = fakeredis.FakeRedis()
+    newest = _raise(cur, host, "high")
+    config = {"id": str(uuid.uuid4()), "type": "webhook", "name": "n", "url": url}
+    store.add(redis, config, newest)
+    worker = AlertNotifier(redis, heartbeat_path=str(tmp_path / "beat"))
+
+    def cycle():
+        received.clear()
+        worker.cycle()
+        wait(worker.running.values(), timeout=30)
+        assert worker.failures == {}
+        return [e for e in received if e["hostname"] == host]
+
+    def age():
+        cur.execute(
+            "UPDATE node_chains SET created_at = now() - interval '1 minute', "
+            "last_seen = now() WHERE hostname = %s",
+            (host,),
+        )
+
+    assert cycle() == []
+    quiet, loud = f"{uuid.uuid4().hex}-0", f"{uuid.uuid4().hex}-0"
+    alerts_pg._chain(cur, host, [quiet], "open", "Discovery then Persistence")
+    alerts_pg._chain(cur, host, [loud], "open", "Has its own alert")
+    _raise(cur, host, "critical", loud)
+    assert [e["type"] for e in cycle()] == ["node_alert"]  # chains wait a moment
+    age()
+    (sent,) = cycle()
+    assert sent["type"] == "attack_chain"
+    assert sent["description"] == "Discovery then Persistence"
+    assert cycle() == []
+
+
 def test_adding_one_through_the_api_leaves_an_audit_record(node):
     import auth_middleware
     import tenant_middleware
