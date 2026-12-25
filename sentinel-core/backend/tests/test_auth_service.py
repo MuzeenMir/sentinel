@@ -24,6 +24,10 @@ _backend_root = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(_backend_root, "auth-service"))
 
 
+# Whatever is first imported in the block below is forgotten after it. The crypto
+# library must not be: a second copy does not work with the first.
+import flask_jwt_extended  # noqa: E402, F401
+
 _mock_redis = MagicMock()
 
 with (
