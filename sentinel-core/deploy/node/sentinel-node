@@ -146,7 +146,8 @@ install_files() {
   tar -C "$CORE" --exclude=./.env --exclude=node_modules --exclude=.venv \
     --exclude=__pycache__ --owner=root --group=root --mode=go-w -cf - . |
     tar -C "$staging" --no-same-owner --no-same-permissions -xf -
-  version >"$staging/VERSION"
+  # With a mode of its own: /opt may hand down rights that ignore the umask.
+  version | install -m 0644 /dev/stdin "$staging/VERSION"
   if [[ -f "$HOME_DIR/.env" ]]; then
     install -m 0600 "$HOME_DIR/.env" "$staging/.env"
   elif [[ -f "$CORE/.env" ]]; then
