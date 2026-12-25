@@ -163,6 +163,47 @@ def test_what_a_crashed_detector_took_is_kept_until_it_is_finished(client, monke
         assert bus.lost is None
 
 
+def test_a_busy_log_does_not_keep_a_start_waiting(tmp_path, client, monkeypatch):
+    monkeypatch.setattr("node_collector._WAIT_SECONDS", 0.3)
+    log = tmp_path / "audit.log"
+    log.write_text("")
+    collector = NodeCollector(client, stream="node:events")
+    collector._started = True
+    client.set(
+        "node:collector:position", json.dumps({"file": "", "offset": 0, "at": 0})
+    )
+    threading.Thread(target=collector.tail, args=(str(log), 0.01), daemon=True).start()
+    head = 'type=SYSCALL msg=audit(1.0:{0}): syscall=59 success=yes pid=1 comm="nc" key="sentinel_exec"\n'
+    told = 'type=EXECVE msg=audit(1.0:{0}): argc=1 a0="nc"\n'
+    _append(log, head.format(1))
+    for n in range(2, 80):
+        _append(log, (head + told).format(n))
+        time.sleep(0.01)
+    sent = [e["args"] for e in _events(client)]
+    assert [] in sent and len(sent) > sent.index([]) + 5
+
+
+def test_restarts_do_not_stop_the_trimming(client, monkeypatch):
+    bus = Bus(client, monkeypatch).reader()
+    for _ in range(30):
+        bus.send(10)
+        bus.read(10)
+        collector = NodeCollector(client, maxlen=40, hard_maxlen=100)
+        monkeypatch.setattr(collector, "_bytes", lambda: 0)
+        bus.collector = collector
+    assert len(bus.kept) <= 60 and bus.lost is None
+
+
+def test_what_everyone_has_finished_with_is_no_loss(client, monkeypatch, caplog):
+    bus = Bus(client, monkeypatch).reader()
+    for n in range(140):
+        client.xadd("node:events", {"event": json.dumps({"n": n})})
+    bus.read(140)
+    bus.send(10)
+    assert bus.lost is None and "DROPPED" not in caplog.text
+    assert len(bus.kept) <= 100
+
+
 def test_nothing_is_trimmed_before_there_is_a_reader(client, monkeypatch):
     bus = Bus(client, monkeypatch)
     bus.send(100)
@@ -225,8 +266,7 @@ def test_a_start_waits_for_its_arguments(client):
     ready, held = _split_last_event([*lines, told.format(100), told.format(102)])
     assert len(ready) == 4 and held == [told.format(102)]
     # Its arguments never come: it goes on without them, and says so.
-    more = [f"type=CWD msg=audit(1.0:{200 + n}): cwd=/" for n in range(400)]
-    ready, _ = _split_last_event([head.format(100, 1), *more])
+    ready, _ = _split_last_event([*lines[:1], told.format(102)], waited={"100"})
     collector = NodeCollector(client, stream="node:events")
     assert collector.feed_lines(ready) == 1
     assert _events(client)[0]["args_partial"] is True

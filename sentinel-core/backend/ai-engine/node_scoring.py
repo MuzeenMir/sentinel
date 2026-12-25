@@ -32,10 +32,11 @@ def _pipes_to_shell(args: str) -> bool:
 
 def started_from(event: dict) -> list[str]:
     """The world-writable paths this ran from: the program, its script, or both."""
+    paths = (event.get("exe"), script_path(event), event.get("launched"))
     return [
-        path
-        for path in (event.get("exe") or "", script_path(event))
-        if path.lower().startswith(WORLD_WRITABLE_PREFIXES)
+        str(path)
+        for path in paths
+        if path and str(path).lower().startswith(WORLD_WRITABLE_PREFIXES)
     ]
 
 

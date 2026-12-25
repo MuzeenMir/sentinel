@@ -8,9 +8,8 @@ import logging
 import os
 import re
 import time
-from collections import deque
 from pathlib import Path
-from typing import BinaryIO, Iterable
+from typing import BinaryIO, Container, Iterable
 
 import redis
 
@@ -36,13 +35,14 @@ _POSITION_KEY = "node:collector:position"
 HEARTBEAT = "/tmp/collector-heartbeat"
 # When and why events were last lost. alert-service/node_watch.py passes it on.
 _LOST_KEY = "node:events:lost"
+_MARKS_KEY = "node:collector:marks"
 
 logger = logging.getLogger("node_collector")
 
 
 # Our rule's key on a program start that succeeded.
 _STARTED_RE = re.compile(r"success=yes .*key=\"?sentinel_exec")
-_STILL_NEAR = 300  # lines
+_WAIT_SECONDS = 3.0  # for the rest of an event, while others go on
 _MAX_BUFFER = 1000  # lines held before emitting without an end of file
 
 
@@ -51,29 +51,27 @@ def _id_key(event_id: str) -> tuple[int, int]:
     return int(millis), int(number or 0)
 
 
-def _split_last_event(lines: list[str]) -> tuple[list[str], list[str]]:
+def _split_last_event(
+    lines: list[str], waited: Container[str | None] = ()
+) -> tuple[list[str], list[str]]:
     """Split ``lines`` into (complete events, records of the newest event).
 
     One audit event spans several records, and a read can land between them. The
     newest event may still be missing records, and so may any that started a program
     and has no arguments yet: records of events at the same time are interleaved.
-    The caller holds those back.
+    The caller holds those back, but not the ones that have ``waited`` enough.
     """
     serials = [m.group(1) if (m := _SERIAL_RE.search(ln)) else None for ln in lines]
     newest = next((serial for serial in reversed(serials) if serial), None)
     if newest is None:
         return lines, []
-    started, told, last = set(), set(), {}
-    for i, (line, serial) in enumerate(zip(lines, serials)):
-        last[serial] = i
+    started, told = set(), set()
+    for line, serial in zip(lines, serials):
         if line.startswith("type=EXECVE"):
             told.add(serial)
         elif line.startswith("type=SYSCALL") and _STARTED_RE.search(line):
             started.add(serial)
-    # Not for ever: on a busy host the log may never come to rest.
-    waiting = {
-        s for s in started - told if s and last[s] >= len(lines) - _STILL_NEAR
-    } | {newest}
+    waiting = {s for s in started - told if s not in waited} | {newest}
     ready, held = [], []
     for line, serial in zip(lines, serials):
         (held if serial in waiting else ready).append(line)
@@ -113,8 +111,7 @@ class NodeCollector:
         self._bytes_since_trim = 0
         self._started = False
         self._next_beat = 0.0
-        # The newest event at each of the last trims, so [0] is maxlen events old.
-        self._marks: deque[str] = deque(maxlen=max(1, maxlen // _TRIM_EVERY) + 1)
+        self._marks = max(1, maxlen // _TRIM_EVERY) + 1  # how many to keep
 
     def _lost(self, why: str) -> None:
         now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -177,9 +174,14 @@ class NodeCollector:
         the one that matters while the detector is slow or down.
         """
         needed = self._needed()
+        # The newest event at each of the last trims, so that the first of them is
+        # ``maxlen`` events old. In Redis, or a node that restarts often would never
+        # have enough of them.
         newest = self.redis.xrevrange(self.stream, count=1)
         if newest:
-            self._marks.append(newest[0][0])
+            self.redis.rpush(_MARKS_KEY, newest[0][0])
+            self.redis.ltrim(_MARKS_KEY, -self._marks, -1)
+        marks = self.redis.lrange(_MARKS_KEY, 0, -1)
         if self._bytes() > self.max_bytes:
             if needed:
                 self.redis.xtrim(self.stream, minid=needed, approximate=False)
@@ -187,11 +189,14 @@ class NodeCollector:
                 length = self.redis.xlen(self.stream)
                 self._drop(int(length * self.max_bytes / used * 0.9), length)
             return
-        if needed and len(self._marks) == self._marks.maxlen:
+        if needed and len(marks) == self._marks:
             # The newest ``maxlen`` stay, for the chain worker to start from.
-            oldest = min(needed, self._marks[0], key=_id_key)
+            oldest = min(needed, marks[0], key=_id_key)
             self.redis.xtrim(self.stream, minid=oldest, approximate=False)
-        if (length := self.redis.xlen(self.stream)) > self.hard_maxlen:
+        if needed and self.redis.xlen(self.stream) > self.hard_maxlen:
+            # What everyone has finished with is no loss.
+            self.redis.xtrim(self.stream, minid=needed, approximate=False)
+        if needed and (length := self.redis.xlen(self.stream)) > self.hard_maxlen:
             self._drop(self.hard_maxlen, length)
 
     def _drop(self, keep: int, length: int) -> None:
@@ -351,6 +356,17 @@ class NodeCollector:
         lines: list[str] = []
         starts: list[int] = []  # where each of ``lines`` begins
         partial = b""
+        since: dict[str, float] = {}  # when each held event was first held
+
+        def split() -> tuple[list[str], list[str]]:
+            # Without a limit, a trickle of other events would keep one here.
+            nonlocal since
+            now = time.monotonic()
+            waited = {s for s, at in since.items() if now - at >= _WAIT_SECONDS}
+            ready, held = _split_last_event(lines, waited)
+            found = (_SERIAL_RE.search(line) for line in held)
+            since = {m.group(1): since.get(m.group(1), now) for m in found if m}
+            return ready, held
 
         def flush(ready: list[str], held: list[str]) -> None:
             nonlocal lines, starts
@@ -381,7 +397,7 @@ class NodeCollector:
                     partial = b""
                 if len(lines) >= _MAX_BUFFER and len(lines) % _MAX_BUFFER == 0:
                     # A busy host may never reach end of file.
-                    flush(*_split_last_event(lines))
+                    flush(*split())
                 continue
             # End of file. Emit what is certainly complete now; give the
             # newest event one more poll to finish arriving. Emitting it
@@ -394,7 +410,7 @@ class NodeCollector:
             if settled or rotated:
                 flush(lines, [])
             else:
-                flush(*_split_last_event(lines))
+                flush(*split())
             if rotated:
                 return
             settled = True

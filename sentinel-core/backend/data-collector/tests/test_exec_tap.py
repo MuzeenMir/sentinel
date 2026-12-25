@@ -159,3 +159,10 @@ def test_log_rotates_and_is_private(tmp_path):
     assert path.stat().st_size <= 200
     assert (tmp_path / "audit" / "audit.log.1").exists()
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_program_that_replaces_itself_at_once_is_known_by_what_it_was():
+    """By the time ``exe`` is looked up, it can be the next program's."""
+    launch = _launch("x", host=Host("/usr/bin/sleep"), comm="x", path="/tmp/x")
+    event = parse_event(render(launch, 1, 1_760_000_000.0).splitlines())
+    assert (event["exe"], event["launched"]) == ("/usr/bin/sleep", "/tmp/x")

@@ -32,7 +32,7 @@ _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 # Everything is read once the kernel has replaced the program: its own copy of the
 # arguments, complete, in the memory of the new program before that has run. So it
 # makes no difference what started it, a 32-bit program, a thread or a script, and
-# nobody can change it. Bytes come as hexadecimal, and bpftrace emits every message
+# nobody can change it. (``exe`` is looked up afterwards.) Bytes come as hexadecimal, and bpftrace emits every message
 # as one JSON record, so no argument can pass for a field or a record.
 _PIECE = r"""
 tracepoint:sched:sched_process_exec {
@@ -102,6 +102,7 @@ class Launch:
     exe: str
     cwd: str
     argv: list[str]
+    launched: str = ""  # the path the kernel used; ``exe`` may be the next one already
     partial: bool = False  # arguments are missing, or are the process's own word
 
 
@@ -198,6 +199,7 @@ class Assembler:
             exe,
             self._proc.link(pid, "cwd"),
             argv or [path or name],
+            path,
             partial,
         )
 
@@ -225,7 +227,8 @@ def render(launch: Launch, serial: int, now: float) -> str:
     lines = [
         f"type=SYSCALL {stamp} syscall=59 success=yes ppid={launch.ppid} "
         f"pid={launch.pid} uid={launch.uid} ses={launch.ses} "
-        f"comm={_encode(launch.comm)} exe={_encode(launch.exe)}"
+        f"comm={_encode(launch.comm)} exe={_encode(launch.exe)} "
+        f"launched={_encode(launch.launched)}"
         f"{' args_partial=1' if launch.partial else ''}",
         f"type=EXECVE {stamp} argc={len(launch.argv)} {argv}",
     ]
