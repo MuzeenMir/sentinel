@@ -62,6 +62,8 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # All of them at once fetch the same files, and GitHub then refuses some.
+      max-parallel: 6
       matrix:
         service:
           - ai-engine
@@ -102,6 +104,9 @@ jobs:
         uses: sigstore/cosign-installer@v3
         with:
           cosign-release: v2.4.0
+      - name: Wait before the last attempt
+        if: steps.cosign-install-1.outcome == 'failure' && steps.cosign-install-2.outcome == 'failure'
+        run: sleep 90
       - name: Install cosign (attempt 3 — final)
         if: steps.cosign-install-1.outcome == 'failure' && steps.cosign-install-2.outcome == 'failure'
         uses: sigstore/cosign-installer@v3
