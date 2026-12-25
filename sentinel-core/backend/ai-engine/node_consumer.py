@@ -25,8 +25,8 @@ _INSERT_SQL = """
         (event_type, severity, score, pid, uid, comm, exe, hostname,
          source_event_id, summary, detail, status, command)
     VALUES
-        (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
-"""
+        """
+_ROW = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)"
 
 
 _STORED_SQL = "SELECT 1 FROM node_alerts WHERE source_event_id = %s LIMIT 1"
@@ -48,6 +48,10 @@ def storable(value: Any) -> Any:
 
 
 _MAX_COMMAND = 1000
+# Events read at a time: at first, and at most while they come to few bytes.
+_FIRST = 10
+_LARGEST = 500
+_SMALL = 2**20
 
 
 # Printable by the book, but nothing is seen.
@@ -107,6 +111,7 @@ class NodeConsumer:
         self.group = group
         self.consumer = consumer
         self.expected = Expected()
+        self.batch = _FIRST
 
     def ensure_group(self) -> None:
         try:
@@ -115,27 +120,63 @@ class NodeConsumer:
             if "BUSYGROUP" not in str(e):
                 raise
 
-    def _insert_alert(self, conn, source_id, event: dict, verdict: dict) -> None:
+    def _insert_alerts(self, conn, alerts: list[tuple]) -> None:
+        rows = [self._row(*alert) for alert in alerts]
         with conn.cursor() as cur:
             cur.execute(
-                _INSERT_SQL,
-                (
-                    _text(event.get("event_type") or "execve", 50),
-                    verdict["severity"],
-                    verdict["score"],
-                    _int4(event.get("pid")),
-                    _int4(event.get("uid")),
-                    _text(event.get("comm"), 64),
-                    _text(event.get("exe"), 512),
-                    _text(event.get("hostname"), 255),
-                    str(source_id),
-                    verdict["summary"],
-                    json.dumps(event),
-                    "new",
-                    _command(event),
-                ),
+                _INSERT_SQL + ", ".join([_ROW] * len(rows)),
+                tuple(value for row in rows for value in row),
             )
         conn.commit()
+
+    @staticmethod
+    def _row(source_id, event: dict, verdict: dict) -> tuple:
+        return (
+            _text(event.get("event_type") or "execve", 50),
+            verdict["severity"],
+            verdict["score"],
+            _int4(event.get("pid")),
+            _int4(event.get("uid")),
+            _text(event.get("comm"), 64),
+            _text(event.get("exe"), 512),
+            _text(event.get("hostname"), 255),
+            str(source_id),
+            verdict["summary"],
+            json.dumps(event),
+            "new",
+            _command(event),
+        )
+
+    def _store(self, conn, alerts: list[tuple]) -> int:
+        """Store all alerts of a batch at once. Raises if the database is away."""
+        if not alerts:
+            return 0
+        try:
+            self._insert_alerts(conn, alerts)
+            return len(alerts)
+        except Exception as exc:
+            if not _refused(exc):
+                raise
+            conn.rollback()
+        # One of them can never be stored. Then each on its own, or that one would
+        # hold up the others, and every event behind it, for good.
+        written = 0
+        for msg_id, event, verdict in alerts:
+            try:
+                self._insert_alerts(conn, [(msg_id, event, verdict)])
+                written += 1
+            except Exception as exc:
+                if not _refused(exc):
+                    raise
+                conn.rollback()
+                logger.error(
+                    "ALERT NOT STORED: event %s (%s: %s) was refused: %r",
+                    msg_id,
+                    verdict["severity"],
+                    verdict["summary"],
+                    exc,
+                )
+        return written
 
     def _already_stored(self, conn, source_id) -> bool:
         with conn.cursor() as cur:
@@ -145,10 +186,13 @@ class NodeConsumer:
         return found
 
     def _handle_entries(self, conn, entries, redelivered: bool = False) -> int:
-        written = 0
+        """Judge a batch, store its alerts, and only then acknowledge all of it."""
+        if not entries:
+            return 0
+        self.expected.refresh(conn)
+        alerts: list[tuple] = []
         uses: Counter = Counter()
-        if entries:
-            self.expected.refresh(conn)
+        size = 0
         for msg_id, fields in entries:
             try:
                 raw = fields.get("event") or fields.get(b"event")
@@ -156,44 +200,32 @@ class NodeConsumer:
                     raw = raw.decode()
                 if raw is None:
                     raise ValueError("missing 'event' field")
+                size += len(raw)
                 event = storable(json.loads(raw))
                 match = self.expected.match(event)
                 verdict = self.scorer.score(event, match)
             except Exception as exc:
                 logger.warning("Skipping malformed message %s: %r", msg_id, exc)
-                self.redis.xack(self.stream, self.group, msg_id)
                 continue
-            # Whoever had this before may have stored it and died before the ack.
-            if verdict["is_threat"] and not (
-                redelivered and self._already_stored(conn, msg_id)
-            ):
-                try:
-                    self._insert_alert(conn, msg_id, event, verdict)
-                    written += 1
-                except Exception as exc:
-                    if not _refused(exc):
-                        raise  # the database is away -> NOT acked
-                    # Retrying forever would hold up every event behind it.
-                    conn.rollback()
-                    logger.error(
-                        "ALERT NOT STORED: event %s (%s: %s) was refused: %r",
-                        msg_id,
-                        verdict["severity"],
-                        verdict["summary"],
-                        exc,
-                    )
             if not verdict["is_threat"]:
                 uses.update(match.used)
-            self.redis.xack(self.stream, self.group, msg_id)
+            # Whoever had this before may have stored it and died before the ack.
+            elif not (redelivered and self._already_stored(conn, msg_id)):
+                alerts.append((msg_id, event, verdict))
+        written = self._store(conn, alerts)
+        self.redis.xack(self.stream, self.group, *(msg_id for msg_id, _ in entries))
         count_uses(conn, uses)
+        # Large batches are what keeps up with a flood. But one command line can
+        # hold megabytes, so only while events are small.
+        self.batch = min(2 * self.batch, _LARGEST) if size < _SMALL else _FIRST
         return written
 
-    def process_once(self, conn, block_ms: int = 5000, count: int = 10) -> int:
+    def process_once(self, conn, block_ms: int = 5000, count: int | None = None) -> int:
         resp = self.redis.xreadgroup(
             self.group,
             self.consumer,
             {self.stream: ">"},
-            count=count,
+            count=count or self.batch,
             block=block_ms,
         )
         written = 0
@@ -202,7 +234,7 @@ class NodeConsumer:
         return written
 
     def reclaim_once(
-        self, conn, min_idle_ms: int | None = None, count: int = 100
+        self, conn, min_idle_ms: int | None = None, count: int | None = None
     ) -> int:
         """Adopt and process messages stranded in the group's PEL.
 
@@ -218,14 +250,14 @@ class NodeConsumer:
             self.consumer,
             min_idle_time=min_idle_ms,
             start_id="0-0",
-            count=count,
+            count=count or _FIRST,
         )
         # redis-py returns (next_id, entries) on Redis 6.2 and adds a third
         # deleted-ids element on Redis 7.
         entries = resp[1] if resp and len(resp) >= 2 else []
         return self._handle_entries(conn, entries, redelivered=True)
 
-    def poll_cycle(self, conn, block_ms: int = 5000, count: int = 10) -> int:
+    def poll_cycle(self, conn, block_ms: int = 5000, count: int | None = None) -> int:
         """One reclaim+read pass, tolerant of idle-stream read timeouts.
 
         redis-py 8.x can surface the server's block expiry on an idle stream
