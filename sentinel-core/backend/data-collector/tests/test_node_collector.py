@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -39,8 +40,6 @@ def test_feed_lines_emits_each_event_to_stream():
 
 
 def _tail(path, collector):
-    import threading
-
     thread = threading.Thread(
         target=collector.tail,
         args=(str(path),),
@@ -217,9 +216,14 @@ def _run(path, client):
         pass
 
     idle = iter([None, None])
+    this_thread = threading.get_ident()
+    real_sleep = time.sleep
 
-    def sleep(_seconds):
-        if next(idle, Killed) is Killed:
+    def sleep(seconds):
+        # Collectors that earlier tests left running use the same module.
+        if threading.get_ident() != this_thread:
+            real_sleep(seconds)
+        elif next(idle, Killed) is Killed:
             raise Killed
 
     with pytest.MonkeyPatch.context() as patch:
