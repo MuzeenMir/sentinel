@@ -341,7 +341,8 @@ def test_syslog_over_udp_is_one_cef_line():
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(5)
         port = receiver.getsockname()[1]
-        build_adapter({"type": "syslog", "host": "127.0.0.1", "port": port}).deliver(
+        config = {"type": "syslog", "host": "127.0.0.1", "port": port}
+        build_adapter({**config, "protocol": "udp"}).deliver(
             {**ALERT, "hostname": "web1 evil"}
         )
         line = receiver.recv(65535).decode()
@@ -364,7 +365,6 @@ def test_syslog_over_tcp_ends_each_message_with_one_line_break():
             "type": "syslog",
             "host": "127.0.0.1",
             "port": _serve(server),
-            "protocol": "tcp",
         }
         build_adapter(config).deliver({**ALERT, "description": "a\nCEF:0|forged"})
         assert done.wait(5)
@@ -377,7 +377,6 @@ def test_syslog_over_tcp_reports_a_dead_receiver():
         "type": "syslog",
         "host": "127.0.0.1",
         "port": _closed_port(),
-        "protocol": "tcp",
     }
     with pytest.raises(DeliveryError, match="reached"):
         build_adapter(config).deliver(ALERT)

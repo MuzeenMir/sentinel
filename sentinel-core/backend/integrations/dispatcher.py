@@ -270,7 +270,7 @@ def _hang_up(server: smtplib.SMTP) -> None:
 
 
 class SyslogAdapter(IntegrationAdapter):
-    """CEF over syslog. UDP gives no sign of whether anything arrived."""
+    """CEF over syslog, by TCP unless told otherwise. UDP gives no sign of whether anything arrived."""
 
     _LEVELS = {"critical": 2, "high": 3, "medium": 4, "low": 5}
     _AUTHPRIV = 10
@@ -280,16 +280,16 @@ class SyslogAdapter(IntegrationAdapter):
         address = (host, self.config.get("port") or 514)
         line = self._line(event).encode("utf-8")
         try:
-            if self.config.get("protocol") == "tcp":
-                with socket.create_connection(address, timeout=TIMEOUT) as conn:
-                    conn.sendall(line + b"\n")
-            else:
+            if self.config.get("protocol") == "udp":
                 family, kind, proto, _, target = socket.getaddrinfo(
                     *address, type=socket.SOCK_DGRAM
                 )[0]
                 with socket.socket(family, kind, proto) as conn:
                     conn.settimeout(TIMEOUT)
                     conn.sendto(line, target)
+            else:
+                with socket.create_connection(address, timeout=TIMEOUT) as conn:
+                    conn.sendall(line + b"\n")
         except TimeoutError:
             raise DeliveryError("it did not answer in time") from None
         except (OSError, ValueError):

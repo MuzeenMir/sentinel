@@ -174,11 +174,3 @@ export const mfaApi = {
   disable: (code: string) => api.post("/api/v1/auth/mfa/disable", { code }),
   generateBackupCodes: () => api.post("/api/v1/auth/mfa/backup-codes"),
 };
-
-export const siemApi = {
-  list: () => api.get("/api/v1/integrations"),
-  create: (data: Record<string, unknown>) =>
-    api.post("/api/v1/integrations", data),
-  test: (data: Record<string, unknown>) =>
-    api.post("/api/v1/integrations/test", data),
-};

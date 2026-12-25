@@ -136,7 +136,7 @@ TYPES: dict[str, tuple[_Checks, _Checks]] = {
     ),
     "syslog": (
         {"host": _host},
-        {"port": _number(1, 65535), "protocol": _choice("udp", "tcp")},
+        {"port": _number(1, 65535), "protocol": _choice("tcp", "udp")},
     ),
     "siem_splunk": (
         {"hec_url": _web, "hec_token": _text},
