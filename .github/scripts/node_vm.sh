@@ -61,7 +61,9 @@ guest_tool() {
 set -euo pipefail
 compose() { sudo docker compose --project-directory /opt/sentinel "$@"; }
 query() { compose exec -T postgres psql -U sentinel -d sentinel_db -tAc "$1"; }
-blocked() { sudo nft list table inet sentinel 2>/dev/null | grep -qF 203.0.113.77; }
+# Not every host has nft itself. The responder shares the host's network.
+table() { compose exec -T node-responder nft list table inet sentinel; }
+blocked() { table | grep -F 203.0.113.77 >/dev/null; }
 patiently() { for _ in $(seq "$1"); do "${@:2}" && return 0; sleep 2; done; return 1; }
 
 # Setuid on our own empty file raises an alert and does nothing else.
@@ -86,7 +88,7 @@ status, body = call("POST", "/api/v1/containment/address", {
     "address": "203.0.113.77", "reason": "must survive a reboot", "ttl_seconds": 7200})
 assert status == 201, body
 PY
-  blocked
+  blocked || { echo "the firewall does not hold the block"; table; return 1; }
   echo "address blocked"
 }
 
@@ -111,7 +113,7 @@ still_blocked() { patiently 60 blocked || { echo "the block was not put back"; r
 gone() {
   test -z "$(sudo docker ps -aq --filter name=sentinel-)"
   test ! -e /etc/systemd/system/sentinel.service
-  ! sudo nft list table inet sentinel 2>/dev/null
+  if command -v nft >/dev/null; then ! sudo nft list table inet sentinel 2>/dev/null; fi
 }
 TOOL
 }
