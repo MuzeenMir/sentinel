@@ -14,6 +14,7 @@ from functools import lru_cache
 
 import requests
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from slowapi import Limiter
@@ -23,6 +24,7 @@ from slowapi.util import get_remote_address
 
 import alert_store
 import chain_store
+import expected_store
 import gateway_core as core
 import optional_services
 
@@ -1164,6 +1166,88 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
     if not changed:
         return resolved
     return JSONResponse({"id": alert_id, "status": status}, status_code=200)
+
+
+@asgi.get("/api/v1/node/expected")
+@limiter.limit("120/minute")
+def get_expected(request: Request) -> JSONResponse:
+    """Activity an admin has said is normal here, so it raises no alert."""
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    try:
+        entries = expected_store.list_entries()
+    except chain_store.ChainStoreError:
+        return JSONResponse({"error": "Alert store unavailable"}, status_code=503)
+    return JSONResponse({"entries": entries}, status_code=200)
+
+
+@asgi.post("/api/v1/node/expected")
+async def add_expected(request: Request) -> JSONResponse:
+    current_user = require_role(request, "admin")
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    return await run_in_threadpool(
+        _add_expected, current_user, await _json_body(request)
+    )
+
+
+def _add_expected(current_user: dict[str, object], data: object) -> JSONResponse:
+    try:
+        entry = expected_store.validate(data)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    try:
+        if expected_store.count_active() >= expected_store.MAX_ACTIVE:
+            return JSONResponse(
+                {"error": f"There can be at most {expected_store.MAX_ACTIVE} entries"},
+                status_code=409,
+            )
+        # Audited first, so nothing is ever silenced without a record of it.
+        _audit_expected("expected_activity_added", current_user, entry)
+        entry_id = expected_store.add(**entry, created_by=_name(current_user))
+    except (chain_store.ChainStoreError, core.AuditLogError):
+        return JSONResponse({"error": "The change could not be saved"}, status_code=503)
+    return JSONResponse({"id": entry_id}, status_code=201)
+
+
+@asgi.post("/api/v1/node/expected/{entry_id}/end")
+def end_expected(entry_id: int, request: Request) -> JSONResponse:
+    current_user = require_role(request, "admin")
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    if not 0 < entry_id < 2**63:
+        return JSONResponse({"error": "Entry not found"}, status_code=404)
+    try:
+        ended = expected_store.is_active(entry_id)
+        if ended:
+            _audit_expected("expected_activity_ended", current_user, {"id": entry_id})
+            ended = expected_store.end(entry_id, _name(current_user))
+    except (chain_store.ChainStoreError, core.AuditLogError):
+        return JSONResponse({"error": "The change could not be saved"}, status_code=503)
+    if not ended:
+        return JSONResponse({"error": "No such entry in force"}, status_code=404)
+    return JSONResponse({"id": entry_id}, status_code=200)
+
+
+def _name(user: dict[str, object]) -> str:
+    return str(user.get("username") or f"user:{user.get('id')}")[:255]
+
+
+def _audit_expected(
+    action: str, user: dict[str, object], detail: dict[str, object]
+) -> None:
+    try:
+        core.audit_log(
+            core.AuditCategory.CONFIG_CHANGE,
+            action,
+            actor=f"user:{user.get('id')}",
+            resource="node_expected",
+            tenant_id=user.get("tenant_id"),
+            detail=detail,
+        )
+    except Exception as exc:  # it does not wrap a failure to connect
+        raise core.AuditLogError(action) from exc
 
 
 @asgi.get("/api/v1/chains/{chain_id}")

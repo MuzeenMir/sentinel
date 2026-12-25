@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
 from typing import Any
 
 import redis
 
+from expected import Expected, count as count_uses
 from node_scoring import HostEventScorer
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ class NodeConsumer:
         self.stream = stream
         self.group = group
         self.consumer = consumer
+        self.expected = Expected()
 
     def ensure_group(self) -> None:
         try:
@@ -109,6 +112,9 @@ class NodeConsumer:
 
     def _handle_entries(self, conn, entries, redelivered: bool = False) -> int:
         written = 0
+        uses: Counter = Counter()
+        if entries:
+            self.expected.refresh(conn)
         for msg_id, fields in entries:
             try:
                 raw = fields.get("event") or fields.get(b"event")
@@ -117,7 +123,8 @@ class NodeConsumer:
                 if raw is None:
                     raise ValueError("missing 'event' field")
                 event = storable(json.loads(raw))
-                verdict = self.scorer.score(event)
+                match = self.expected.match(event)
+                verdict = self.scorer.score(event, match)
             except Exception as exc:
                 logger.warning("Skipping malformed message %s: %r", msg_id, exc)
                 self.redis.xack(self.stream, self.group, msg_id)
@@ -141,7 +148,10 @@ class NodeConsumer:
                         verdict["summary"],
                         exc,
                     )
+            if not verdict["is_threat"]:
+                uses.update(match.used)
             self.redis.xack(self.stream, self.group, msg_id)
+        count_uses(conn, uses)
         return written
 
     def process_once(self, conn, block_ms: int = 5000, count: int = 10) -> int:

@@ -272,7 +272,7 @@ sees_commands() {
 }
 schema_is_current() {
   compose exec -T postgres psql -U "$(setting POSTGRES_USER)" \
-    -d "$(setting POSTGRES_DB)" -v ON_ERROR_STOP=1 -tAc 'select from node_chains limit 0'
+    -d "$(setting POSTGRES_DB)" -v ON_ERROR_STOP=1 -tAc 'select from node_expected limit 0'
 }
 
 cmd_doctor() {

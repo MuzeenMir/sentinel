@@ -24,6 +24,7 @@ import redis
 
 from chains import Chain, ChainEngine
 from chains.engine import iso
+from expected import Expected
 from node_consumer import storable
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,8 @@ class ChainWorker:
         self.engine = engine
         self.stream = stream
         self.heartbeat_path = heartbeat_path
+        self.expected = Expected()
+        self.conn: Any = None  # to read those with
         self.position = "0-0"
         self._saved: dict[str, tuple] = {}
         self._behind = False  # events were read since the chains were evaluated
@@ -110,6 +113,8 @@ class ChainWorker:
         except redis.exceptions.TimeoutError:
             return 0  # redis-py reports an idle blocking read this way
         read = 0
+        if reply and self.conn is not None:
+            self.expected.refresh(self.conn)
         for _stream, entries in reply or []:
             for event_id, fields in entries:
                 self.position = event_id
@@ -119,7 +124,8 @@ class ChainWorker:
 
     def _ingest(self, event_id: str, fields: dict) -> None:
         try:
-            self.engine.ingest(event_id, storable(json.loads(fields["event"])))
+            event = storable(json.loads(fields["event"]))
+            self.engine.ingest(event_id, event, self.expected.match(event))
         except Exception as exc:  # noqa: BLE001 - one bad event must not stop the rest
             logger.warning("Skipping malformed event %s: %r", event_id, exc)
 
@@ -203,6 +209,7 @@ class ChainWorker:
 
     def run(self, conn: Any) -> None:  # pragma: no cover - long-running loop
         started = time.monotonic()
+        self.conn = conn
         total = self.catch_up()
         self.persist(conn)
         logger.info("replayed %d events in %.1fs", total, time.monotonic() - started)
