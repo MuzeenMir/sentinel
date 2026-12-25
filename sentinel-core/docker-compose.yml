@@ -1,6 +1,18 @@
+# Docker keeps container logs forever unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Each mem_limit is several times what the service normally needs. Reaching it
+# means something is wrong, and restarting one service is better than the kernel
+# picking a victim among everything on the host.
 services:
   # PostgreSQL database with health check
   postgres:
+    logging: *logging
+    mem_limit: 1g
     image: postgres:13@sha256:1094e2cdc5605e5c7914633bcd93758a9c52ae8c8b2855ddd1c3a8afbe4795d5
     container_name: sentinel-postgres
     environment:
@@ -23,6 +35,8 @@ services:
 
   # Redis for caching and session management
   redis:
+    logging: *logging
+    mem_limit: 2g
     image: redis:7-alpine@sha256:b1addbe72465a718643cff9e60a58e6df1841e29d6d7d60c9a85d8d72f08d1a7
     container_name: sentinel-redis
     volumes:
@@ -35,6 +49,8 @@ services:
 
   # Database migrations (runs once before auth-service starts)
   db-migrate:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: auth-service/Dockerfile
@@ -65,6 +81,8 @@ services:
 
   # Authentication service with dependency
   auth-service:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: auth-service/Dockerfile
@@ -101,6 +119,7 @@ services:
 
   # Kafka for message queuing
   zookeeper:
+    logging: *logging
     image: confluentinc/cp-zookeeper:7.5.0@sha256:d18e7b3a81326dd278a5f2121b29a7f009582e0b0f5552165eb5efc83533a52b
     container_name: sentinel-zookeeper
     profiles: ["full", "xdp"]
@@ -112,6 +131,7 @@ services:
     restart: unless-stopped
 
   kafka:
+    logging: *logging
     image: confluentinc/cp-kafka:7.5.0@sha256:69022c46b7f4166ecf21689ab4c20d030b0a62f2d744c20633abfc7c0040fa80
     container_name: sentinel-kafka
     profiles: ["full", "xdp"]
@@ -137,6 +157,8 @@ services:
 
   # API Gateway
   api-gateway:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: api-gateway/Dockerfile
@@ -186,6 +208,7 @@ services:
 
   # Data Collector
   data-collector:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: data-collector/Dockerfile
@@ -217,6 +240,7 @@ services:
   # XDP is opt-in and privileged, but remains on the Compose bridge network.
   # Operators can override Kafka/auth endpoints through the XDP_* variables.
   xdp-collector:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: xdp-collector/Dockerfile
@@ -250,6 +274,8 @@ services:
 
   # Alert Service
   alert-service:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: alert-service/Dockerfile
@@ -279,6 +305,8 @@ services:
 
   # Sends this node's alerts to the integrations set up in the console.
   alert-notifier:
+    logging: *logging
+    mem_limit: 512m
     build:
       context: ./backend
       dockerfile: alert-service/Dockerfile
@@ -317,6 +345,7 @@ services:
 
   # AI Detection Engine
   ai-engine:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: ai-engine/Dockerfile
@@ -351,6 +380,7 @@ services:
 
   # Elasticsearch for logging (optional)
   elasticsearch:
+    logging: *logging
     image: docker.elastic.co/elasticsearch/elasticsearch:7.17.0@sha256:4f588d1001c207d6217e61747df8752c5d2a04c41e3a235c621bfa3a57e352f5
     container_name: sentinel-elasticsearch
     profiles: ["full"]
@@ -365,6 +395,7 @@ services:
 
   # Kibana for log visualization (optional)
   kibana:
+    logging: *logging
     image: docker.elastic.co/kibana/kibana:7.17.0@sha256:7963042ab4dfe95a5577c6c1bcb871a1c63cb1e92f61403945f298ba0a7dcbfe
     container_name: sentinel-kibana
     profiles: ["full"]
@@ -378,6 +409,8 @@ services:
 
   # Policy Orchestrator
   policy-orchestrator:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: policy-orchestrator/Dockerfile
@@ -415,6 +448,8 @@ services:
 
   # Reversible enforcement TTL reaper
   enforcement-reaper:
+    logging: *logging
+    mem_limit: 512m
     build:
       context: ./backend
       dockerfile: policy-orchestrator/Dockerfile
@@ -453,6 +488,8 @@ services:
   # listener. It takes signed requests on a socket shared with the two services
   # above, which decide who may ask and for how long.
   node-responder:
+    logging: *logging
+    mem_limit: 256m
     build:
       context: ./backend
       dockerfile: node-responder/Dockerfile
@@ -490,6 +527,8 @@ services:
   # stream (offline detection path — no Kafka, no cloud). Reuses the
   # data-collector image with a command override, reaper-style.
   node-collector:
+    logging: *logging
+    mem_limit: 512m
     build:
       context: ./backend
       dockerfile: data-collector/Dockerfile
@@ -521,6 +560,8 @@ services:
   # kernel exec events as auditd records for node-collector. Opt in with
   # `--profile exec-tap`, and set AUDIT_LOG_DIR to a directory it may write.
   exec-tap:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: data-collector/Dockerfile.exec-tap
@@ -543,6 +584,8 @@ services:
   # Node spine, second hop: score host events off the Redis stream and
   # persist threats as node_alerts rows.
   node-consumer:
+    logging: *logging
+    mem_limit: 512m
     build:
       context: ./backend
       dockerfile: ai-engine/Dockerfile.node
@@ -568,6 +611,8 @@ services:
   # (node_chains rows). Independent of node-consumer by design, so a fault here
   # cannot delay alerting. Advisory-only: it writes evidence, never enforcement.
   chain-worker:
+    logging: *logging
+    mem_limit: 2g
     build:
       context: ./backend
       dockerfile: ai-engine/Dockerfile.node
@@ -599,6 +644,8 @@ services:
 
   # LLM Gateway — grounded analyst copilot (advisory-only)
   llm-gateway:
+    logging: *logging
+    mem_limit: 1g
     build:
       context: ./backend
       dockerfile: llm-gateway/Dockerfile
@@ -645,6 +692,7 @@ services:
   # Optional language model on this host, set up by `sentinel-node add-model`.
   # Its only network has no way out, so what it is shown cannot leave.
   local-llm:
+    logging: *logging
     image: ghcr.io/ggml-org/llama.cpp@sha256:51eedc876589a6ac3f0d99b62aa37a538250801c3045e9fdf344cd3c3bdd63fe
     container_name: sentinel-local-llm
     profiles: ["local-llm"]
@@ -676,6 +724,8 @@ services:
   # Advisory-only: the worker proposes; enforcement still requires the human
   # confirmation boundary at policy-orchestrator POST /enforcement.
   triage-worker:
+    logging: *logging
+    mem_limit: 512m
     build:
       context: ./backend
       dockerfile: llm-gateway/Dockerfile
@@ -727,6 +777,7 @@ services:
 
   # DRL Engine
   drl-engine:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: drl-engine/Dockerfile
@@ -756,6 +807,7 @@ services:
 
   # XAI Service
   xai-service:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: xai-service/Dockerfile
@@ -777,6 +829,7 @@ services:
 
   # Compliance Engine
   compliance-engine:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: compliance-engine/Dockerfile
@@ -796,6 +849,7 @@ services:
 
   # HIDS Agent - eBPF-powered host intrusion detection
   hids-agent:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: hids-agent/Dockerfile
@@ -834,6 +888,7 @@ services:
 
   # System Hardening Service (eBPF runtime enforcement + CIS benchmarks)
   hardening-service:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: hardening-service/Dockerfile
@@ -878,6 +933,8 @@ services:
 
   # Admin Console (production-ready build)
   admin-console:
+    logging: *logging
+    mem_limit: 256m
     build:
       context: ./frontend/admin-console
       dockerfile: Dockerfile
@@ -895,6 +952,7 @@ services:
 
   # Prometheus metrics collection
   prometheus:
+    logging: *logging
     image: prom/prometheus:v2.51.0@sha256:3305cd2e483c13364c94ae4905368eb425c9fa804f8e523ee47d8bf4de9d87a2
     container_name: sentinel-prometheus
     # Watches the services of the full stack. A node runs few of them and is
@@ -912,6 +970,7 @@ services:
 
   # Grafana dashboards
   grafana:
+    logging: *logging
     image: grafana/grafana:10.4.0@sha256:c7ae30e06ee76656f4faf37df1f0d0dfb6941a706b66800a7b289a304d31d771
     container_name: sentinel-grafana
     profiles: ["full"]
@@ -934,6 +993,7 @@ services:
   # then export OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317 before restarting
   # the api-gateway container.
   tempo:
+    logging: *logging
     image: grafana/tempo:2.5.0@sha256:be9fb28c0479e90e1e3d65bf94578e312c55d708250b2f018c1f6bb4c1e56788
     container_name: sentinel-tempo
     profiles: ["observability"]
@@ -951,6 +1011,7 @@ services:
   # ── Flink Stream Processing Jobs ──────────────────────────────────────────
 
   flink-anomaly-detection:
+    logging: *logging
     build:
       context: ./stream-processing/flink-jobs
       dockerfile: Dockerfile.anomaly
@@ -968,6 +1029,7 @@ services:
     restart: unless-stopped
 
   flink-feature-extraction:
+    logging: *logging
     build:
       context: ./stream-processing/flink-jobs
       dockerfile: Dockerfile.feature
@@ -987,6 +1049,7 @@ services:
     restart: unless-stopped
 
   flink-drl-feed:
+    logging: *logging
     build:
       context: ./stream-processing/flink-jobs
       dockerfile: Dockerfile.drl-feed

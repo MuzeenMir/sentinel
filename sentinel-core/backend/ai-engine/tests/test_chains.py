@@ -561,3 +561,31 @@ def test_an_id_always_means_the_same_process():
     assert 101 in kept
     assert all(before[pid] == after[pid] for pid in kept)
     assert len(set(after.values())) == len(after)
+
+
+# --- cost over a long run ------------------------------------------------------
+
+
+def test_what_has_not_changed_for_a_while_is_not_worked_out_again(monkeypatch):
+    now, evaluated = [0.0], []
+    engine, host = new_host(clock=lambda: now[0])
+    evaluate = ChainEngine._evaluate
+    monkeypatch.setattr(
+        ChainEngine,
+        "_evaluate",
+        lambda self, steps, files: evaluated.append(len(steps))
+        or evaluate(self, steps, files),
+    )
+    quiet_intrusion(host)
+    (first,) = engine.chains()
+    now[0] = 299.0  # a parent may still turn up
+    engine.chains()
+    assert len(evaluated) == 2
+    now[0] = 301.0
+    assert engine.chains() == [first]
+    assert len(evaluated) == 2
+
+    quiet_intrusion(host)  # it goes on
+    (grown,) = engine.chains()
+    assert grown.chain_id == first.chain_id
+    assert len(grown.steps) > len(first.steps) and len(evaluated) == 3

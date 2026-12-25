@@ -6,6 +6,9 @@ with it, so a fault here cannot delay alerting.
 There is deliberately no consumer group and no checkpoint. Chains are a pure
 function of the stream, so on start the worker replays what the stream retains
 and rewrites the same rows. A crash at any point loses nothing.
+
+Every event is read at once. Working out the chains takes much longer, so that is
+done at most a tenth of the time, however busy the host is.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from chains.engine import iso
 from node_consumer import storable
 
 logger = logging.getLogger(__name__)
+
+_REST = 9  # times as long as evaluating took
 
 # A replay of a trimmed stream can see less of a chain than was seen live.
 # Never let that shorter view overwrite the fuller one.
@@ -91,6 +96,8 @@ class ChainWorker:
         self.heartbeat_path = heartbeat_path
         self.position = "0-0"
         self._saved: dict[str, tuple] = {}
+        self._behind = False  # events were read since the chains were evaluated
+        self._not_before = 0.0
 
     # --- read --------------------------------------------------------------
 
@@ -200,9 +207,22 @@ class ChainWorker:
         self.persist(conn)
         logger.info("replayed %d events in %.1fs", total, time.monotonic() - started)
         while True:
-            if self.poll():
-                self.persist(conn)
+            self.step(conn)
             self.beat()
+
+    def step(self, conn: Any, block_ms: int = 5000) -> None:
+        """Read what is new and, unless that was only just done, evaluate."""
+        if self._behind:
+            wait = 1000 * (self._not_before - time.monotonic())
+            block_ms = max(1, min(block_ms, int(wait)))
+        if self.poll(block_ms=block_ms):
+            self._behind = True
+        started = time.monotonic()
+        if self._behind and started >= self._not_before:
+            self.persist(conn)
+            self._behind = False
+            done = time.monotonic()
+            self._not_before = done + _REST * (done - started)
 
 
 def _version(chain: Chain) -> tuple:
