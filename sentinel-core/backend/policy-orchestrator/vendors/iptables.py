@@ -145,6 +145,7 @@ class IptablesAdapter(BaseVendorAdapter):
     @staticmethod
     def _execute(commands: List[str]) -> Dict[str, Any]:
         errors: List[str] = []
+        done = 0
         idempotent_noops: List[str] = []
         for cmd in commands:
             try:
@@ -155,6 +156,7 @@ class IptablesAdapter(BaseVendorAdapter):
                     text=True,
                     timeout=30,
                 )
+                done += 1
             except subprocess.CalledProcessError as exc:
                 stderr = exc.stderr.strip()
                 if " -D " in f" {cmd} " and (
@@ -178,6 +180,7 @@ class IptablesAdapter(BaseVendorAdapter):
                 "message": "Some iptables commands failed",
                 "errors": errors,
                 "enforce_mode": True,
+                "uncertain": done > 0,
             }
         return {
             "success": True,

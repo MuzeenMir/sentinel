@@ -31,7 +31,8 @@ class BaseVendorAdapter(abc.ABC):
 
         Returns:
             Result dict with at least ``success`` (bool) and
-            ``message`` (str).
+            ``message`` (str). A failure that certainly changed nothing
+            has ``uncertain`` set to False. Any other is undone.
         """
 
     @abc.abstractmethod

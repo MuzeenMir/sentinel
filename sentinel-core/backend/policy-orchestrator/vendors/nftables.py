@@ -172,6 +172,7 @@ class NftablesAdapter(BaseVendorAdapter):
                 "success": False,
                 "message": f"nft apply failed: {exc.stderr.strip()}",
                 "enforce_mode": True,
+                "uncertain": False,  # a script is applied whole or not at all
             }
         except FileNotFoundError:
             logger.error("nft binary not found")
@@ -179,6 +180,7 @@ class NftablesAdapter(BaseVendorAdapter):
                 "success": False,
                 "message": "nft binary not found",
                 "enforce_mode": True,
+                "uncertain": False,
             }
 
     @staticmethod

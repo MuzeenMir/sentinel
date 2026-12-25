@@ -42,9 +42,22 @@ capabilities (`KILL`, `NET_ADMIN`, `SYS_PTRACE`). It listens on a unix socket
 shared only with the policy orchestrator and the reaper, and every request is
 signed with `NODE_RESPONDER_KEY`. It makes no decisions.
 
-The order is always: record who authorised it, act, store how to undo it. If the
-undo record cannot be stored, the action is taken back. If the responder's reply
-cannot be delivered, it undoes its own work.
+The order is always: record who authorised it, store how to undo it, act, mark
+the record active. If the record cannot be stored, nothing happens. If anything
+after that fails, the action is taken back, unless the target is known to be
+unchanged. A record left unfinished by a crash is undone by the reaper within
+about five minutes.
+
+The responder writes down which processes a freeze covers before it stops them,
+in a file beside its socket. A freeze can therefore be undone even if the answer
+was lost, and a process covered by two freezes resumes when the last one ends.
+
+A freeze has five seconds to see everything stop. Running out of time never
+resumes anything: the freeze stays in force and is shown as partly frozen, with
+the number of processes still running. The same goes for a tree that was still
+growing, or in which something ended before it was seen to stop. A partial freeze expires and is
+released like any other. Everything is resumed at once if the tree turns out to
+hold something that must not be frozen.
 
 `enforcement-reaper` undoes expired actions, retries any undo that failed, and
 puts address blocks back if a reboot or another tool removed them.
@@ -65,6 +78,8 @@ puts address blocks back if a reboot or another tool removed them.
   chain shows its parents, which usually have not.
 - Pid reuse is detected by start time, allowing 30 seconds for clock
   corrections on hosts with a large pid space, 2 seconds otherwise.
+- A freeze follows parents and children. Descendants whose parent exited before
+  the freeze are not found.
 - Freezing does not survive a reboot, because the process does not.
 
 ## Settings

@@ -1,14 +1,16 @@
 """Carry out an approved, reversible containment and account for it.
 
 Every path that changes a host goes through ``Containment.apply``, so the order
-is the same each time: record who authorised it, act, store what is needed to
-undo it. If the undo record cannot be stored the action is taken back at once.
+is the same each time: record who authorised it, store what is needed to undo
+it, act, mark the record active. The reaper undoes whatever is left unfinished,
+so a crash at any point cannot leave a change that nothing will ever lift.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -20,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 MIN_TTL = 60
 MAX_TTL = 86_400
+# What a freeze says about the processes it did not reach.
+_MISSED = ("not_stopped", "incomplete")
 _ALERT_REF = re.compile(r"alert-(\d{1,18})")
 
 
@@ -61,7 +65,10 @@ class Containment:
         approver: str,
         tenant_id: Optional[int],
         detail: dict[str, Any],
+        spend_approval: Optional[Callable[[], Any]] = None,
     ) -> dict[str, Any]:
+        """``spend_approval`` uses up a single-use approval, or raises. It runs
+        last before acting, so an attempt that fails earlier can be repeated."""
         ttl_seconds = clamp_ttl(ttl_seconds, MIN_TTL)
         vendor = self.vendor_factory.get_vendor(vendor_name)
         if vendor is None:
@@ -74,14 +81,44 @@ class Containment:
             tenant_id=tenant_id,
             detail={**detail, "approver": approver},
         )
+        if spend_approval is not None:
+            spend_approval()
 
-        result = vendor.apply_rules(rules)
+        # Which processes a freeze reaches is only known afterwards. Naming it
+        # beforehand lets it be undone even if the answer never arrives.
+        rules = [
+            {**rule, "freeze_id": uuid.uuid4().hex}
+            if rule.get("kind") == "process"
+            else rule
+            for rule in rules
+        ]
+        try:
+            action_id = self.store.create_pending_record(
+                policy_id=reference,
+                vendor_name=vendor_name,
+                rules=rules,
+                tenant_id=tenant_id,
+            )
+        except Exception as exc:
+            logger.exception("no undo record for %s; not acting", _line(reference))
+            raise ContainmentError("Failed to record enforcement", 500) from exc
+
+        try:
+            result = vendor.apply_rules(rules)
+        except Exception:
+            self._take_back(vendor, action_id, rules, tenant_id)
+            raise
         if not result.get("success"):
             logger.error("containment failed: %s", _line(result))
+            if result.get("uncertain") is False:
+                self._discard(action_id, tenant_id)
+            else:
+                self._take_back(vendor, action_id, rules, tenant_id)
             raise ContainmentError(
                 str(result.get("message") or "the enforcement adapter failed"), 502
             )
         if result.get("enforce_mode") is False:
+            self._discard(action_id, tenant_id)
             raise ContainmentError(
                 f"{vendor_name} is in dry-run mode, so nothing was changed", 409
             )
@@ -89,57 +126,99 @@ class Containment:
 
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
         try:
-            record = self.store.create_active_record(
-                policy_id=reference,
-                vendor_name=vendor_name,
+            activated = self.store.activate(
+                action_id,
                 rules=rules,
                 apply_result={k: v for k, v in result.items() if k != "rules"},
                 expires_at=expires_at,
                 tenant_id=tenant_id,
             )
-        except Exception as exc:
-            logger.exception("no undo record for %s; taking it back", _line(reference))
-            try:
-                vendor.remove_rules(rules)
-            except Exception:
-                logger.exception("taking back %s FAILED; act by hand", _line(reference))
-            raise ContainmentError("Failed to record enforcement", 500) from exc
+        except Exception:
+            logger.exception("could not record that %s was applied", _line(reference))
+            activated = False
+        if not activated:
+            self._take_back(vendor, action_id, rules, tenant_id)
+            raise ContainmentError("Failed to record enforcement", 500)
 
-        self.audit(
-            AuditCategory.POLICY,
+        # Only present when a freeze did not reach everything.
+        missed = {k: result[k] for k in _MISSED if result.get(k)}
+        # The record stays "active": it expires and is undone like any other.
+        state = "partial" if missed else "active"
+        self._audit_outcome(
             "enforcement_applied",
             tenant_id=tenant_id,
             detail={
                 **detail,
                 "approver": approver,
-                "action_id": record["action_id"],
+                "action_id": action_id,
                 "vendor": vendor_name,
                 "expires_at": expires_at.isoformat(),
-                "rollback_state": "active",
+                "rollback_state": state,
+                **missed,
             },
         )
         return {
-            "action_id": record["action_id"],
+            "action_id": action_id,
             "expires_at": expires_at.isoformat(),
-            "rollback_state": "active",
+            "rollback_state": state,
             "approver": approver,
+            **missed,
         }
+
+    def _audit_outcome(self, event: str, **fields: Any) -> None:
+        """Record what has already happened.
+
+        Who authorised it is in the log by now. Failing here would tell the
+        caller that nothing was done, which is worse than a missing entry.
+        """
+        try:
+            self.audit(AuditCategory.POLICY, event, **fields)
+        except Exception:
+            logger.exception("could not audit %s: %s", event, _line(fields))
+
+    def _discard(self, action_id: str, tenant_id: Optional[int]) -> None:
+        """Remove the record of an action that is not in force."""
+        try:
+            self.store.discard(action_id, tenant_id=tenant_id)
+        except Exception:
+            # The reaper will undo it, which is harmless, and close it.
+            logger.exception("could not discard %s", action_id)
+
+    def _take_back(
+        self,
+        vendor: Any,
+        action_id: str,
+        rules: list[dict[str, Any]],
+        tenant_id: Optional[int],
+    ) -> None:
+        try:
+            undone = vendor.remove_rules(rules)
+        except Exception as exc:
+            undone = {"success": False, "message": str(exc)}
+        if undone.get("success"):
+            self._discard(action_id, tenant_id)
+            return
+        reason = str(undone.get("message"))
+        logger.error("could not take back %s yet: %s", action_id, _line(reason))
+        try:
+            self.store.mark_revert_failed(action_id, reason=reason, tenant_id=tenant_id)
+        except Exception:
+            # It is still pending, which the reaper picks up as well.
+            logger.exception("could not schedule the undo of %s", action_id)
 
     def release(
         self, action_id: str, *, approver: str, tenant_id: Optional[int]
     ) -> dict[str, Any]:
         """Undo an action now instead of waiting for it to expire."""
 
-        def audit(event: str, **more: Any) -> None:
-            self.audit(
-                AuditCategory.POLICY,
-                event,
-                tenant_id=tenant_id,
-                detail={"action_id": action_id, "approver": approver, **more},
-            )
-
+        detail = {"action_id": action_id, "approver": approver}
         # Lifting a control is recorded before it happens, like applying one.
-        audit("enforcement_release_authorized")
+        self.audit(
+            AuditCategory.POLICY,
+            "enforcement_release_authorized",
+            tenant_id=tenant_id,
+            detail=detail,
+        )
         action = self.store.claim_for_release(action_id, tenant_id=tenant_id)
         if action is None:
             raise ContainmentError("no active action with that id", 404)
@@ -153,14 +232,22 @@ class Containment:
             reason = str(result.get("message"))
             # The claim made it due, so the reaper keeps trying.
             self.store.mark_revert_failed(action_id, reason=reason, tenant_id=tenant_id)
-            audit("enforcement_revert_failed", reason=reason)
+            self._audit_outcome(
+                "enforcement_revert_failed",
+                tenant_id=tenant_id,
+                detail={**detail, "reason": reason},
+            )
             raise ContainmentError(
                 f"could not be released yet and will be retried: {reason}", 502
             )
         self.store.mark_reverted(
             action_id, reason=f"released by {approver}", tenant_id=tenant_id
         )
-        audit("enforcement_reverted", reason="released")
+        self._audit_outcome(
+            "enforcement_reverted",
+            tenant_id=tenant_id,
+            detail={**detail, "reason": "released"},
+        )
         return {"action_id": action_id, "rollback_state": "reverted"}
 
 
@@ -237,16 +324,36 @@ class EvidenceStore:
         )
 
 
+def state_of(row: dict[str, Any]) -> str:
+    """The state of a stored action as people should see it.
+
+    Whether a freeze reached everything is read from its result. It is not a
+    state in the database, where every query that undoes things must know them.
+    """
+    state = row["rollback_state"]
+    if state in ("active", "confirmed") and any(
+        (rule.get("frozen") or {}).get(key)
+        for rule in row["rules"] or []
+        for key in _MISSED
+    ):
+        return "partial"
+    return state
+
+
 def describe(rules: list[dict[str, Any]]) -> dict[str, Any]:
     """A short account of an action for display."""
     rule = (rules or [{}])[0]
     if rule.get("kind") == "process":
-        frozen = (rule.get("frozen") or {}).get("processes") or []
+        frozen = rule.get("frozen") or {}
+        missed = frozen.get("not_stopped") or []
+        reached = [p for p in frozen.get("processes") or [] if p[0] not in missed]
         return {
             "kind": "process",
             "target": rule.get("name"),
             "pid": rule.get("pid"),
-            "process_count": len(frozen),
+            "process_count": len(reached),
+            "not_stopped": missed,
+            "incomplete": frozen.get("incomplete") or "",
             "chain_id": rule.get("chain_id"),
             "alert_id": rule.get("alert_id"),
         }

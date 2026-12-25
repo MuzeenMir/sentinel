@@ -18,6 +18,7 @@ _LIMIT = "limit rate over 20/second burst 40 packets"
 
 # Widest block one approval can cause.
 _MIN_PREFIX = {4: 24, 6: 64}
+_IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
 
 
 class Refused(ValueError):
@@ -78,8 +79,9 @@ class Firewall:
         return {"address": str(network), "mode": mode}
 
     def remove(self, address: str, mode: str) -> dict:
-        """Lift a block. Safe to repeat, and after a reboot."""
-        network = parse(address)
+        """Lift a block, even one too wide to be made. Safe to repeat, and
+        after a reboot."""
+        network = read(address)
         if not self.ready():
             return {"address": str(network), "removed": False}
         # Deleting a missing element is an error, so put it there first. Both
@@ -90,7 +92,8 @@ class Firewall:
     def _apply(self, script: str) -> None:
         result = self._run(script, "-f", "-")
         if result.returncode != 0:
-            raise RuntimeError(f"nft: {result.stderr.strip()[:500]}")
+            # The whole script is one transaction, so none of it took effect.
+            raise Refused(f"nft: {result.stderr.strip()[:500]}")
 
 
 def _element(verb: str, mode: str, network: Network) -> str:
@@ -99,11 +102,31 @@ def _element(verb: str, mode: str, network: Network) -> str:
     return f"{verb} element inet {TABLE} {mode}{network.version} {{ {network} }}\n"
 
 
-def parse(address: str) -> Network:
+def read(address: str) -> Network:
+    """The network meant by ``address``, whether or not it may be blocked."""
+    if "%" in address:
+        # The library keeps whatever follows as text, and this ends up in a script.
+        raise Refused("an address with a scope cannot be blocked")
     try:
         network = ipaddress.ip_network(address, strict=False)
     except ValueError as exc:
         raise Refused("not an IP address or network") from exc
+    # Made from numbers alone, so no text from the request can reach the script.
+    first, prefix = network.network_address, network.prefixlen
+    if first.version == 6 and first.ipv4_mapped and prefix >= _IPV4_MAPPED.prefixlen:
+        # Another way to write an IPv4 address. Blocked as IPv6 it would match
+        # nothing, because the packets themselves are IPv4.
+        return ipaddress.IPv4Network(
+            (int(first.ipv4_mapped), prefix - _IPV4_MAPPED.prefixlen)
+        )
+    return type(network)((int(first), prefix))
+
+
+def parse(address: str) -> Network:
+    """The network meant by ``address``, if one approval may block it."""
+    network = read(address)
+    if network.version == 6 and network.overlaps(_IPV4_MAPPED):
+        raise Refused("covers every IPv4 address, too broad for one approval")
     if network.prefixlen < _MIN_PREFIX[network.version]:
         raise Refused(
             f"wider than /{_MIN_PREFIX[network.version]}, too broad for one approval"
@@ -122,7 +145,8 @@ def parse(address: str) -> Network:
 def refuse_self_harm(network: Network, own: dict[str, set[str]]) -> None:
     for kind, addresses in own.items():
         for address in addresses:
-            if ipaddress.ip_address(address) in network:
+            ip = ipaddress.ip_address(address)
+            if (getattr(ip, "ipv4_mapped", None) or ip) in network:
                 raise Refused(f"{address} is this host's {kind}")
 
 

@@ -9,7 +9,7 @@ the policy engine's conflict-detection index.
 import ipaddress
 import logging
 import uuid
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +111,10 @@ class RuleGenerator:
         """Return ``[(ip, cidr), ...]`` from the policy's ``source`` field."""
         source = data.get("source") or {}
         if isinstance(source, str):
-            return [self._normalise_ip_cidr(source, "/32")]
+            return [self._normalise_ip_cidr(source)]
 
         ip_field = source.get("ip")
-        cidr = source.get("cidr", "/32")
+        cidr = source.get("cidr")
 
         if not ip_field:
             return [("*", "*")]
@@ -189,6 +189,9 @@ class RuleGenerator:
     def _validate_ip(ip: str) -> str:
         if ip in ("*", "any"):
             return "*"
+        if "%" in str(ip):
+            # Free text to the address parser, and part of a command later on.
+            raise ValueError(f"Address with a scope is not supported: {ip!r}")
         try:
             ipaddress.ip_address(ip)
         except ValueError:
@@ -198,17 +201,20 @@ class RuleGenerator:
                 raise ValueError(f"Invalid IP or network: {ip}") from exc
         return ip
 
-    def _normalise_ip_cidr(self, ip: str, cidr: str) -> Tuple[str, str]:
+    def _normalise_ip_cidr(
+        self, ip: str, cidr: Optional[str] = None
+    ) -> Tuple[str, str]:
+        """``cidr`` defaults to the one address given, in either family."""
         if ip in ("*", "any"):
             return ("*", "*")
 
+        self._validate_ip(ip)
         if "/" in ip:
-            ipaddress.ip_network(ip, strict=False)
             addr, prefix = ip.rsplit("/", 1)
             return (addr, f"/{prefix}")
 
-        self._validate_ip(ip)
-
+        if not cidr:
+            cidr = f"/{ipaddress.ip_address(ip).max_prefixlen}"
         if not cidr.startswith("/"):
             cidr = f"/{cidr}"
         prefix_len = int(cidr.lstrip("/"))

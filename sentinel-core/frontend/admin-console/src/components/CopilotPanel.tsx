@@ -11,7 +11,9 @@ import {
   containmentApi,
   failureReason,
   untilText,
+  type EnforcementAction,
 } from "../services/containment";
+import { PartialFreezeWarning } from "./PartialFreezeWarning";
 import { ProposalCard } from "./ProposalCard";
 
 interface ChatTurn {
@@ -34,7 +36,9 @@ export function CopilotPanel({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [proposals, setProposals] = useState<CopilotProposal[]>([]);
   const [question, setQuestion] = useState("");
-  const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<EnforcementAction | null>(
+    null,
+  );
 
   const summarize = useMutation({
     mutationFn: (id: string) => copilotApi.summarize(id).then((r) => r.data),
@@ -65,8 +69,7 @@ export function CopilotPanel({
   const confirm = useMutation({
     mutationFn: (proposal: CopilotProposal) =>
       containmentApi.approve(proposal).then((r) => r.data.enforcement_action),
-    onSuccess: (action) =>
-      setConfirmation(`In force ${untilText(action.expires_at)}.`),
+    onSuccess: setConfirmation,
   });
 
   return (
@@ -153,10 +156,13 @@ export function CopilotPanel({
       )}
 
       {confirmation && (
-        <p className="flex items-center gap-2 text-sm text-emerald-400">
-          <CheckCircle2 className="h-4 w-4" />
-          {confirmation}
-        </p>
+        <>
+          <p className="flex items-center gap-2 text-sm text-emerald-400">
+            <CheckCircle2 className="h-4 w-4" />
+            {`In force ${untilText(confirmation.expires_at)}.`}
+          </p>
+          <PartialFreezeWarning action={confirmation} />
+        </>
       )}
 
       {sessionId && (

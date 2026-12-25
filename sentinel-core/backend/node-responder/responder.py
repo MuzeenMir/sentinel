@@ -3,8 +3,9 @@
 It listens on a unix socket, never on the network, and offers a closed set of
 reversible operations. It decides nothing. Who may ask, for how long, and what
 gets recorded is settled by the policy orchestrator before a request is signed.
-It keeps no state either: the kernel holds the effect, and the orchestrator's
-database holds what is needed to undo it.
+The kernel holds the effect, and the orchestrator's database holds what is needed
+to undo it. All it remembers is which processes each freeze stopped, so that one
+can be undone when the answer was lost, or without ending another.
 """
 
 from __future__ import annotations
@@ -39,11 +40,11 @@ class Responder:
         self.firewall = fw or firewall.Firewall()
         self.operations: dict[str, Callable[..., dict]] = {
             "status": self.status,
-            "freeze": lambda pid, seen_at: self.control.freeze(
-                int(pid), float(seen_at)
+            "freeze": lambda pid, seen_at, freeze_id: self.control.freeze(
+                int(pid), float(seen_at), str(freeze_id)
             ),
-            "thaw": lambda processes, boot_id: self.control.thaw(
-                processes, str(boot_id)
+            "thaw": lambda processes=None, boot_id="", freeze_id="": (
+                self.control.thaw(processes, str(boot_id), str(freeze_id))
             ),
             "block": lambda address: self.firewall.add(str(address), "blocked"),
             "unblock": lambda address: self.firewall.remove(str(address), "blocked"),
@@ -58,7 +59,7 @@ class Responder:
     def undo(self, operation: str, result: dict) -> None:
         """Take back something whose caller never heard that it was done."""
         if operation == "freeze":
-            self.control.thaw(**result)
+            self.control.thaw(freeze_id=result["freeze_id"])
         elif operation == "block":
             self.firewall.remove(result["address"], "blocked")
         elif operation == "limit":
@@ -67,12 +68,12 @@ class Responder:
     def handle(self, operation: str, arguments: dict) -> dict[str, Any]:
         run = self.operations.get(operation)
         if run is None:
-            return {"ok": False, "error": "unknown operation"}
+            return _refusal("unknown operation")
         try:
             result = run(**arguments)
         except (processes.Refused, firewall.Refused) as exc:
             logger.warning("refused %s: %s", operation, exc)
-            return {"ok": False, "error": str(exc)}
+            return _refusal(str(exc))
         except TypeError as exc:
             return {"ok": False, "error": f"bad arguments: {exc}"}
         except Exception:  # noqa: BLE001 - one failure must not end the service
@@ -80,6 +81,11 @@ class Responder:
             return {"ok": False, "error": f"{operation} failed; see the log here"}
         logger.info("%s %s", operation, json.dumps(arguments)[:300])
         return {"ok": True, "result": result}
+
+
+def _refusal(error: str) -> dict[str, Any]:
+    """The host was not changed, so there is nothing for the caller to undo."""
+    return {"ok": False, "error": error, "refused": True}
 
 
 def make_server(path: str, key: bytes, responder: Responder):
@@ -95,7 +101,7 @@ def make_server(path: str, key: bytes, responder: Responder):
                 reply = responder.handle(operation, arguments)
             except ResponderError as exc:
                 logger.warning("rejected: %s", exc)
-                reply = {"ok": False, "error": str(exc)}
+                reply = _refusal(str(exc))
             except OSError:
                 return
             try:

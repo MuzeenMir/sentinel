@@ -20,12 +20,24 @@ from _lib import responder_wire  # noqa: E402
 logger = logging.getLogger(__name__)
 
 _APPLY = {"DENY": "block", "RATE_LIMIT": "limit"}
+# What a stored freeze says about how to undo it. The rest is for people.
+_THAW = ("processes", "boot_id", "freeze_id")
 _REMOVE = {"DENY": "unblock", "RATE_LIMIT": "unlimit"}
 
 
 def _address(rule: Dict[str, Any]) -> str:
     source = str(rule.get("source_ip") or "")
     return source if "/" in source else source + str(rule.get("source_cidr") or "")
+
+
+def _recorded(rule: Dict[str, Any]) -> Dict[str, Any]:
+    """``rule`` as it was meant when it was stored.
+
+    Single addresses used to be given /32 whatever their family.
+    """
+    if ":" in str(rule.get("source_ip") or "") and rule.get("source_cidr") == "/32":
+        return {**rule, "source_cidr": "/128"}
+    return rule
 
 
 class HostResponderAdapter(BaseVendorAdapter):
@@ -46,7 +58,11 @@ class HostResponderAdapter(BaseVendorAdapter):
                 out.append(
                     {
                         "op": "freeze",
-                        "args": {"pid": rule["pid"], "seen_at": rule["seen_at"]},
+                        "args": {
+                            "pid": rule["pid"],
+                            "seen_at": rule["seen_at"],
+                            "freeze_id": rule["freeze_id"],
+                        },
                     }
                 )
             elif rule.get("action") in _APPLY:
@@ -57,7 +73,7 @@ class HostResponderAdapter(BaseVendorAdapter):
                     }
                 )
             else:
-                raise responder_wire.ResponderError(
+                raise responder_wire.NotDone(
                     f"this host cannot apply {rule.get('action')!r}"
                 )
         return out
@@ -66,7 +82,8 @@ class HostResponderAdapter(BaseVendorAdapter):
         """Apply all of ``rules`` or none.
 
         The result carries ``rules`` with what is needed to undo them, which for
-        a frozen process is only known afterwards.
+        a frozen process is only known afterwards. A failure is ``uncertain`` if
+        the host may have been changed all the same.
         """
         applied: List[Dict[str, Any]] = []
         try:
@@ -76,12 +93,32 @@ class HostResponderAdapter(BaseVendorAdapter):
                     rule = {**rule, "frozen": result}
                 applied.append(rule)
         except responder_wire.ResponderError as exc:
+            uncertain = not isinstance(exc, responder_wire.NotDone)
             if applied:
                 undone = self.remove_rules(applied)
                 if not undone["success"]:
                     logger.error("partial containment could not be undone: %s", undone)
-            return {"success": False, "message": str(exc), "errors": [str(exc)]}
-        return {"success": True, "message": "applied to this host", "rules": applied}
+                    uncertain = True
+            return {
+                "success": False,
+                "message": str(exc),
+                "errors": [str(exc)],
+                "uncertain": uncertain,
+            }
+        # A freeze that missed something is worth having but must not go unsaid.
+        missed: Dict[str, Any] = {}
+        for rule in applied:
+            for key in ("not_stopped", "incomplete"):
+                if value := (rule.get("frozen") or {}).get(key):
+                    missed[key] = value
+        return {
+            "success": True,
+            "message": "partly applied to this host"
+            if missed
+            else "applied to this host",
+            "rules": applied,
+            **missed,
+        }
 
     def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Undo ``rules``. Safe to repeat."""
@@ -90,9 +127,17 @@ class HostResponderAdapter(BaseVendorAdapter):
             try:
                 if rule.get("kind") == "process":
                     if rule.get("frozen"):
-                        responder_wire.call("thaw", **rule["frozen"])
+                        frozen = rule["frozen"]
+                        responder_wire.call(
+                            "thaw", **{k: frozen[k] for k in _THAW if k in frozen}
+                        )
+                    elif rule.get("freeze_id"):
+                        # The answer was lost, but the responder knows.
+                        responder_wire.call("thaw", freeze_id=rule["freeze_id"])
                 elif rule.get("action") in _REMOVE:
-                    responder_wire.call(_REMOVE[rule["action"]], address=_address(rule))
+                    responder_wire.call(
+                        _REMOVE[rule["action"]], address=_address(_recorded(rule))
+                    )
             except responder_wire.ResponderError as exc:
                 errors.append(str(exc))
         return {
@@ -107,7 +152,7 @@ class HostResponderAdapter(BaseVendorAdapter):
         Frozen processes are not restored: they do not outlive a reboot.
         """
         for step in self.translate_rules(
-            [r for r in rules if r.get("kind") != "process"]
+            [_recorded(r) for r in rules if r.get("kind") != "process"]
         ):
             responder_wire.call(step["op"], **step["args"])
 

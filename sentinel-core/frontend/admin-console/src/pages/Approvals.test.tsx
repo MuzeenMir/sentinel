@@ -117,6 +117,31 @@ describe("Approvals", () => {
     expect(screen.queryByTestId("proposal-card")).not.toBeInTheDocument();
   });
 
+  it("warns when the approved freeze missed something", async () => {
+    mockApprove.mockResolvedValue({
+      data: {
+        enforcement_action: {
+          action_id: "enf_1",
+          expires_at: "2026-12-24T12:15:00Z",
+          rollback_state: "partial",
+          not_stopped: [43, 44],
+        },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(
+      await screen.findByRole("button", { name: /review and approve/i }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /approve and apply/i }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Partly frozen: 2 processes still running.",
+    );
+    expect(screen.getByText(/^In force until/)).toBeInTheDocument();
+  });
+
   it("never shows success when the host refused", async () => {
     mockApprove.mockRejectedValue({
       isAxiosError: true,

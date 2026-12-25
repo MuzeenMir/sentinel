@@ -2,15 +2,28 @@ import { isAxiosError } from "axios";
 import { api } from "./api";
 import type { CopilotProposal } from "./copilot";
 
-export interface EnforcementAction {
+/** What a freeze could not confirm as stopped. Absent if there was nothing. */
+export interface MissedByFreeze {
+  not_stopped?: number[];
+  incomplete?: "" | "growing" | "exited" | "timeout";
+}
+
+export interface EnforcementAction extends MissedByFreeze {
   action_id: string;
   expires_at?: string;
   rollback_state: string;
 }
 
-export interface ContainmentAction {
+export interface ContainmentAction extends MissedByFreeze {
   action_id: string;
-  state: "pending" | "active" | "confirmed" | "reverted" | "revert_failed";
+  /** "partial" is in force like "active", but did not reach everything. */
+  state:
+    | "pending"
+    | "active"
+    | "partial"
+    | "confirmed"
+    | "reverted"
+    | "revert_failed";
   permanent: boolean;
   created_at: string;
   expires_at: string | null;
