@@ -104,6 +104,19 @@ def _apply(store, audits, rules=None):
     )
 
 
+@pytest.mark.parametrize(
+    "error, status",
+    [(responder_wire.Declined, 422), (responder_wire.NotDone, 502)],
+)
+def test_a_target_that_is_refused_differs_from_a_host_out_of_reach(
+    responder, audits, error, status
+):
+    responder.fail, responder.error = "freeze", error
+    with pytest.raises(ContainmentError) as refused:
+        _apply(Store(), audits)
+    assert (str(refused.value), refused.value.status) == ("refused by test", status)
+
+
 def test_undo_information_is_stored_with_the_action(responder, audits):
     store = Store()
     _apply(store, audits)

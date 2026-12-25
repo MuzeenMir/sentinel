@@ -73,7 +73,7 @@ class Responder:
             result = run(**arguments)
         except (processes.Refused, firewall.Refused) as exc:
             logger.warning("refused %s: %s", operation, exc)
-            return _refusal(str(exc))
+            return {**_refusal(str(exc)), "declined": True}
         except TypeError as exc:
             return {"ok": False, "error": f"bad arguments: {exc}"}
         except Exception:  # noqa: BLE001 - one failure must not end the service

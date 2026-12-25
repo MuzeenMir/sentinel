@@ -253,13 +253,13 @@ def require_current_user(
 
 
 def require_role(
-    request: Request, required_role: str
+    request: Request, *allowed_roles: str
 ) -> dict[str, object] | JSONResponse:
-    """Resolve an authenticated user and require a specific role."""
+    """Resolve an authenticated user and require one of these roles."""
     current_user = require_current_user(request)
     if isinstance(current_user, JSONResponse):
         return current_user
-    if current_user.get("role") != required_role:
+    if current_user.get("role") not in allowed_roles:
         return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
     return current_user
 
@@ -624,45 +624,6 @@ async def update_alert(alert_id: int, request: Request) -> Response:
         request,
         current_user,
     )
-
-
-@asgi.get("/api/v1/config")
-def get_config(request: Request) -> JSONResponse:
-    """Get system configuration."""
-    current_user = require_role(request, "admin")
-    if isinstance(current_user, JSONResponse):
-        return current_user
-
-    try:
-        return JSONResponse(core._load_config(), status_code=200)
-    except Exception:
-        return JSONResponse(
-            {"error": "Configuration retrieval failed"}, status_code=500
-        )
-
-
-@asgi.put("/api/v1/config")
-async def update_config(request: Request) -> JSONResponse:
-    """Update system configuration."""
-    current_user = require_role(request, "admin")
-    if isinstance(current_user, JSONResponse):
-        return current_user
-
-    try:
-        new_config = await request.json()
-        required_keys = ["ai_engine", "firewall", "monitoring"]
-        for key in required_keys:
-            if key not in new_config:
-                return JSONResponse(
-                    {"error": f"Missing configuration section: {key}"},
-                    status_code=400,
-                )
-        core._save_config(new_config)
-        return JSONResponse(
-            {"message": "Configuration updated successfully"}, status_code=200
-        )
-    except Exception:
-        return JSONResponse({"error": "Configuration update failed"}, status_code=500)
 
 
 @asgi.get("/api/v1/stats")
@@ -1265,9 +1226,10 @@ async def change_containment(action_id: str, verb: str, request: Request) -> Res
     return await _role_proxy(request, core.CONFIG["POLICY_SERVICE_URL"], paths[verb])
 
 
+# Reading the log changes nothing, and an auditor has no other use for an account.
 @asgi.get("/api/v1/audit/events")
 def get_audit_events(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin")
+    current_user = require_role(request, "admin", "auditor")
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -1285,7 +1247,7 @@ def get_audit_events(request: Request) -> JSONResponse:
 
 @asgi.get("/api/v1/audit/stats")
 def audit_statistics(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin")
+    current_user = require_role(request, "admin", "auditor")
     if isinstance(current_user, JSONResponse):
         return current_user
     return JSONResponse(
@@ -1296,7 +1258,7 @@ def audit_statistics(request: Request) -> JSONResponse:
 
 @asgi.post("/api/v1/audit/verify")
 async def audit_verify_integrity(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin")
+    current_user = require_role(request, "admin", "auditor")
     if isinstance(current_user, JSONResponse):
         return current_user
     data = await _json_body(request)
@@ -1311,7 +1273,7 @@ async def audit_verify_integrity(request: Request) -> JSONResponse:
 
 @asgi.get("/api/v1/audit/categories")
 def audit_categories(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin")
+    current_user = require_role(request, "admin", "auditor")
     if isinstance(current_user, JSONResponse):
         return current_user
     return JSONResponse(

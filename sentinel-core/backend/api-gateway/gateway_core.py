@@ -56,7 +56,6 @@ SSE_CHANNEL_THREATS = "sentinel:sse:threats"
 SSE_CHANNEL_ALERTS = "sentinel:sse:alerts"
 STATS_CACHE_KEY = "sentinel:gateway:stats_cache"
 STATS_CACHE_TTL = 10
-CONFIG_CACHE_KEY = "sentinel:config"
 
 _AUTH_PATH_RE = re.compile(r"[A-Za-z0-9_\-/]+")
 _PROXY_SUFFIX_RE = re.compile(r"[A-Za-z0-9_\-/]+")
@@ -169,34 +168,6 @@ def _fetch_downstream_stats() -> dict[str, Any]:
 
     redis_client.set(STATS_CACHE_KEY, json.dumps(result), ex=STATS_CACHE_TTL)
     return result
-
-
-def _default_config() -> dict[str, Any]:
-    return {
-        "ai_engine": {
-            "model_path": "/models/current_model.pkl",
-            "confidence_threshold": 0.85,
-            "batch_size": 1000,
-        },
-        "firewall": {"max_rules": 10000, "sync_interval": 30},
-        "monitoring": {"alert_threshold": 0.95, "retention_days": 90},
-    }
-
-
-def _load_config() -> dict[str, Any]:
-    """Load config from Redis if available, else return defaults."""
-    try:
-        raw = redis_client.get(CONFIG_CACHE_KEY)
-        if raw:
-            return json.loads(raw)
-    except Exception as exc:
-        logger.warning("Config cache read failed: %s", exc)
-    return _default_config()
-
-
-def _save_config(new_config: dict[str, Any]) -> None:
-    """Persist config in Redis."""
-    redis_client.set(CONFIG_CACHE_KEY, json.dumps(new_config))
 
 
 def _sse_pubsub_stream(channel: str, heartbeat_type: str) -> Iterator[str]:

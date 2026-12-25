@@ -36,6 +36,10 @@ class NotDone(ResponderError):
     """The host is certainly unchanged: the request was refused or never sent."""
 
 
+class Declined(NotDone):
+    """The responder understood the request and will not carry it out."""
+
+
 def load_key() -> bytes:
     """The shared key. Raises rather than run with a missing or weak one."""
     key = os.environ.get(KEY_ENV, "")
@@ -122,6 +126,8 @@ def call(operation: str, timeout: float = 15.0, **arguments: Any) -> dict[str, A
     if not isinstance(reply, dict):
         raise ResponderError("node responder closed the connection")
     if not reply.get("ok"):
-        kind = NotDone if reply.get("refused") else ResponderError
+        kind = ResponderError
+        if reply.get("refused"):
+            kind = Declined if reply.get("declined") else NotDone
         raise kind(str(reply.get("error", "refused")))
     return reply["result"]

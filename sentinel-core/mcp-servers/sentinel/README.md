@@ -1,6 +1,6 @@
 # SENTINEL MCP Server
 
-Exposes SENTINEL API (threats, alerts, policies, compliance, config) as MCP tools for Cursor and other MCP clients.
+Exposes SENTINEL API (threats, alerts, policies, compliance) as MCP tools for Cursor and other MCP clients.
 
 ## Setup
 
@@ -38,7 +38,6 @@ pip install -r ../mcp-servers/sentinel/requirements.txt
 - `get_compliance_frameworks` — List frameworks
 - `run_compliance_assessment` — Run assessment for a framework
 - `get_hardening_posture` — Hardening score (requires gateway proxy to hardening-service)
-- `get_config` — System configuration
 
 ## Cursor
 
