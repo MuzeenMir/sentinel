@@ -30,31 +30,34 @@ sudo sentinel-node doctor
 and the data volumes. It generates any secret the new version needs that `.env`
 lacks, and replaces the running containers with the newly built ones.
 
-## Back up and restore the database
-
-The dump holds the database only, not `.env`. Keep a copy of `.env` somewhere
-safe: it holds `SENTINEL_SECRET_KEK`, without which stored MFA secrets cannot
-be read. Use your `POSTGRES_USER` and `POSTGRES_DB` if you changed them.
+## Back up and restore
 
 ```bash
-sudo docker exec sentinel-postgres pg_dump -U sentinel -Fc sentinel_db > sentinel.dump
+sudo sentinel-node backup              # to /var/backups/sentinel
+sudo sentinel-node backup /mnt/x.tar   # or where you say
 ```
 
-Restore into an installed node. This replaces the current database:
+The file holds the database, the integrations and the few secrets without which
+they are of no use, so only root can read it. Keep a copy on another machine. The
+language model and events not yet read by the detector are not in it.
+
+To save every night, add a line to root's crontab (`sudo crontab -e`):
+
+```
+17 3 * * * /usr/local/sbin/sentinel-node backup >/dev/null
+```
+
+Old files are not deleted for you.
 
 ```bash
-sudo systemctl stop sentinel
-sudo docker start sentinel-postgres
-sleep 10
-sudo docker exec sentinel-postgres dropdb -U sentinel --force sentinel_db
-sudo docker exec sentinel-postgres createdb -U sentinel sentinel_db
-sudo docker exec -i sentinel-postgres pg_restore -U sentinel -d sentinel_db --exit-on-error < sentinel.dump
-sudo systemctl start sentinel
-sudo sentinel-node doctor
+sudo sentinel-node restore /mnt/x.tar
 ```
 
-On a new machine, run `install` first: it creates the `sentinel_app` database
-role that the dump grants rights to.
+This lifts all containment and replaces the database and the integrations, after
+saving what is there now. On a new machine, run `install` first. You then sign in
+with the password from the backup, which is also put in `/opt/sentinel/.env`. A
+backup from an older version is brought up to date; one from a newer version is
+not supported.
 
 ## Stop alerts about your own jobs
 
