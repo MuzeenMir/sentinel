@@ -82,6 +82,7 @@ class Node:
         self.received = {}
         self.down = set()
         self.refuses = lambda event: False
+        self.stumbles = lambda event: False
         for name in ("newest_id", "fetch", "digest"):
             monkeypatch.setattr(
                 alert_notifier.node_alerts, name, getattr(self.database, name)
@@ -104,6 +105,8 @@ class Node:
             def deliver(self, event):
                 if config["id"] in node.down:
                     raise DeliveryError("it could not be reached")
+                if node.stumbles(event):
+                    raise DeliveryError("it answered with status 500", answered=True)
                 if node.refuses(event):
                     raise Rejected("it answered with status 400")
                 node.received.setdefault(config["id"], []).append(event)
@@ -274,7 +277,9 @@ def test_a_refused_alert_is_sent_without_text_from_the_host(node, kind):
     bare = node.received[IDS[0]][1]
     assert bare["severity"] == "high" and bare["alert_id"] == "uuid-2"
     assert "console" in bare["description"] and "from the host" not in str(bare)
-    assert "refused" not in node.status() and node.cursor() == 3
+    status = node.status()
+    assert (status["reduced"], status["last_reduced"]) == (1, "2")
+    assert "refused" not in status and node.cursor() == 3
 
 
 @pytest.mark.parametrize("kind", ["slack", "syslog"])
@@ -305,6 +310,57 @@ def test_a_refused_summary_gives_way_to_its_examples(node):
     assert summary["description"] == "10 more alerts"
     assert "from the host" not in str(summary)
     assert node.status()["last_refused"] == "20" and node.cursor() == 20
+
+
+def test_an_alert_that_keeps_failing_goes_through_without_its_text(node):
+    """A filter in front of the receiver may object to a file name each time."""
+    node.add()
+    node.database.raise_alerts("high", "high", "high")
+    node.stumbles = lambda e: e["id"] == 2 and "from the host" in str(e)
+    for _ in range(5):
+        node.cycle(600)
+        assert node.ids() == [1] and node.cursor() == 1
+    assert "status 500" in node.status()["last_error"]
+    node.cycle(600)
+    assert node.ids() == [1, 2, 3] and node.cursor() == 3
+    assert "from the host" not in str(node.received[IDS[0]][1])
+    assert node.status()["last_reduced"] == "2"
+    assert "last_error" not in node.status()
+
+
+def test_a_receiver_that_fails_for_everything_is_an_outage(node):
+    node.add()
+    node.database.raise_alerts("high", "high")
+    node.stumbles = lambda event: True
+    for _ in range(12):
+        node.cycle(600)
+    assert node.cursor() == 0 and node.received == {}
+    assert "reduced" not in node.status() and "refused" not in node.status()
+    node.stumbles = lambda event: False
+    node.cycle(600)
+    assert node.ids() == [1, 2]
+    assert "from the host" in str(node.received[IDS[0]][0])
+
+
+def test_being_unreachable_does_not_cost_an_alert_its_text(node):
+    key = node.add()
+    node.database.raise_alerts("high")
+    node.down = {key}
+    for _ in range(12):
+        node.cycle(600)
+    node.down, node.stumbles = set(), lambda event: "from the host" in str(event)
+    node.cycle(600)
+    assert node.received == {}
+
+
+def test_a_receiver_that_takes_some_is_asked_again_soon(node):
+    """Or one alert in the summary could hold back a flood for hours."""
+    node.add()
+    node.database.raise_alerts(*["high"] * 60)
+    node.stumbles = lambda event: event["id"] == 45 or "examples" in event
+    for _ in range(4):
+        node.cycle(10)
+    assert node.cursor() == 40
 
 
 def test_content_that_breaks_an_adapter_does_not_hold_up_the_rest(node):

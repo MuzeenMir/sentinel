@@ -69,8 +69,12 @@ it sends one message, or opens one ticket.
 - If a receiver is down, its alerts wait and are tried again, at first after 10
   seconds and at most 10 minutes apart. The page shows the error and how many
   are waiting. A receiver may get an alert twice; `alert_id` is the same.
-- An alert that a receiver refuses for good is sent again with only its id,
-  severity and time. If that is refused too, it is skipped, and the page says so.
+- An alert that a receiver refuses for good, or that fails there 5 times, is sent
+  with only its id, severity and time. If that is refused for good too, it is
+  skipped. The page shows both.
+- Receivers on your own network and on this host are fine, the latter by the
+  host's LAN address. Loopback, link-local and Sentinel's own container network
+  are refused.
 - Syslog over UDP cannot tell whether anything arrived. Use TCP if you can.
 - Mail needs STARTTLS or TLS with a certificate the system trusts.
 - Messages hold the summary, program, path, host and attack chain title, never

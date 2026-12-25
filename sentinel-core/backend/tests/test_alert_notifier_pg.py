@@ -66,10 +66,12 @@ def test_new_alerts_reach_the_receiver_without_their_arguments(
     node,  # noqa: F811
     receiver,
     tmp_path,
+    monkeypatch,
 ):
     from alert_notifier import AlertNotifier
-    from integrations import store
+    from integrations import network, store
 
+    monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
     cur, host = node
     url, received = receiver
     history = _raise(cur, host, "critical")

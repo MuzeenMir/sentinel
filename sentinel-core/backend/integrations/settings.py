@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable, Optional
-from urllib.parse import urlsplit
+
+from urllib3.util import parse_url
+
+from integrations.network import http_host
 
 SEVERITIES = ("critical", "high", "medium", "low")
 DEFAULT_MIN_SEVERITY = "high"
@@ -53,12 +56,17 @@ def _url(*schemes: str) -> Callable[[Any], str]:
     def check(value: Any) -> str:
         value = _text(value)
         try:
-            parts = urlsplit(value)
-            valid = parts.scheme in schemes and parts.hostname and parts.port != 0
+            parts = parse_url(value)
+            valid = parts.scheme in schemes and http_host(value) and parts.port != 0
         except ValueError:
             valid = False
         if not valid or " " in value:
             raise ValueError(f"must be an address starting with {schemes[0]}://")
+        # Parsers disagree about these, and so about where the alerts would go.
+        if "\\" in value or parts.auth is not None:
+            raise ValueError(
+                "must not hold a backslash, or a user name before the host"
+            )
         return value
 
     return check
@@ -209,7 +217,7 @@ def destination(config: dict[str, Any]) -> Optional[str]:
     for key in _URL_SETTINGS:
         if config.get(key):
             try:
-                return urlsplit(str(config[key])).hostname
+                return http_host(str(config[key]))
             except ValueError:
                 return None
     return None

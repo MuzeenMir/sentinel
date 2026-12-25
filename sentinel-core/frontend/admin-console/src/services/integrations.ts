@@ -14,7 +14,9 @@ export interface Integration {
   /** Alerts the receiver would not take in any form, so they were skipped. */
   refused: number;
   last_refused: string | null;
-  last_refused_at: string | null;
+  /** Sent with id, severity and time only, because it did not take the rest. */
+  reduced: number;
+  last_reduced: string | null;
   /** Null when the database could not be asked. */
   pending: number | null;
 }

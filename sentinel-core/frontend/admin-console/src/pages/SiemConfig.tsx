@@ -107,12 +107,15 @@ function Row({
             </p>
           )}
           {integration.refused > 0 && (
-            <p className="mt-1 text-sm text-amber-200">
+            <p className="mt-1 text-sm text-red-400">
               The receiver refused {alerts(integration.refused)}, last{" "}
-              {integration.last_refused}
-              {integration.last_refused_at &&
-                ` at ${at(integration.last_refused_at)}`}
-              . See Alerts for what it was.
+              {integration.last_refused}. Look in Alerts for what it was.
+            </p>
+          )}
+          {integration.reduced > 0 && (
+            <p className="mt-1 text-sm text-amber-200">
+              The receiver took {alerts(integration.reduced)} only without
+              details, last {integration.last_reduced}.
             </p>
           )}
           {test.data && (

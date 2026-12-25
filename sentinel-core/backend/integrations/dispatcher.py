@@ -25,6 +25,7 @@ from urllib.parse import quote
 
 import requests
 
+from integrations import network
 from integrations.settings import DEFAULT_MIN_SEVERITY, at_least
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,14 @@ _NO_TLS = "no encrypted connection could be set up; check its certificate"
 
 
 class DeliveryError(Exception):
-    """Says what went wrong in words that hold no address and no secret."""
+    """Says what went wrong in words that hold no address and no secret.
+
+    ``answered`` tells a receiver that is there but objects from an outage.
+    """
+
+    def __init__(self, problem: str, answered: bool = False):
+        super().__init__(problem)
+        self.answered = answered
 
 
 class Rejected(DeliveryError):
@@ -88,7 +96,21 @@ def _message(event: Dict[str, Any]) -> str:
 # ── Adapters ─────────────────────────────────────────────────────────
 
 
+def _check(host: str, port: int) -> None:
+    try:
+        allowed = network.allowed(host, port)
+    except (OSError, ValueError):
+        raise DeliveryError("its address could not be found") from None
+    if not allowed:
+        raise DeliveryError("its address is this machine's or Sentinel's own")
+
+
 def _post(url: str, timeout: float = TIMEOUT, **kwargs: Any) -> None:
+    try:
+        host = network.http_host(url)
+    except ValueError:
+        raise DeliveryError("its settings cannot be used") from None
+    _check(host, 443)
     try:
         # The answer's body is not needed, and could be endless.
         resp = requests.post(
@@ -114,6 +136,7 @@ def _post(url: str, timeout: float = TIMEOUT, **kwargs: Any) -> None:
             problem += ", a redirect, which is not followed"
         elif status in (401, 403):
             problem += "; check the credentials"
+        raise DeliveryError(problem, answered=True)
     raise DeliveryError(problem)
 
 
@@ -213,6 +236,7 @@ class EmailAdapter(IntegrationAdapter):
             message["Message-ID"] = f"<{clean(event['alert_id'], 80)}@{domain}>"
         message.set_content(_message(event) + "\n")
 
+        _check(host, port)
         context = ssl.create_default_context()
         server: Optional[smtplib.SMTP] = None
         try:
@@ -235,7 +259,8 @@ class EmailAdapter(IntegrationAdapter):
         except smtplib.SMTPDataError as exc:
             problem = "the mail server did not accept the message"
             permanent = exc.smtp_code >= 500
-            raise (Rejected if permanent else DeliveryError)(problem) from None
+            kind = Rejected if permanent else DeliveryError
+            raise kind(problem, answered=True) from None
         except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused):
             raise DeliveryError("the mail server refused the addresses") from None
         except TimeoutError:
@@ -279,6 +304,7 @@ class SyslogAdapter(IntegrationAdapter):
         (host,) = self._need("host")
         address = (host, self.config.get("port") or 514)
         line = self._line(event).encode("utf-8")
+        _check(*address)
         try:
             if self.config.get("protocol") == "udp":
                 family, kind, proto, _, target = socket.getaddrinfo(

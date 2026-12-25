@@ -7,7 +7,9 @@ what it missed, and may get an alert twice; the alert id tells.
 
 An alert the receiver refuses for good must not hold up the ones behind it, or a
 crafted file name could silence them all. It is sent again without any text that
-came from the host, and if that is refused too, skipped and reported.
+came from the host, and if that is refused too, skipped and reported. Likewise
+when one alert keeps being answered with an error that could be temporary, but
+then it is never skipped.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ BATCH = 100
 BATCHES = 10  # per delivery, so that a removal takes effect soon
 RETRY_FIRST = 10
 RETRY_LONGEST = 600
+TRIES = 5  # of one alert, before trying it without its details
 
 
 def _now() -> str:
@@ -64,10 +67,14 @@ def _bare(event: dict[str, Any]) -> dict[str, Any]:
 class Delivery:
     """One pass for one integration."""
 
-    def __init__(self, config: dict[str, Any], status: dict[str, Any]):
+    def __init__(
+        self, config: dict[str, Any], status: dict[str, Any], stuck: tuple[Any, int]
+    ):
         self.name = config["id"]
         self.adapter = build_adapter(config)
         self.status = status
+        self.stuck = stuck  # the event that keeps failing, and how often it has
+        self.progress = False
 
     def _accepted(self, event: dict[str, Any]) -> bool:
         try:
@@ -80,21 +87,44 @@ class Delivery:
             reason = type(exc).__name__
         else:
             self.status["last_success"] = _now()
+            self.progress = True
             return True
         logger.warning("Integration %s refused %s: %s", self.name, event["id"], reason)
         return False
 
+    def _note(self, what: str, event: dict[str, Any]) -> None:
+        self.status[what] = self.status.get(what, 0) + 1
+        self.status[f"last_{what}"] = str(event["id"])
+
     def send(self, event: dict[str, Any]) -> None:
-        if self._accepted(event):
+        try:
+            if self._accepted(event):
+                return
+        except DeliveryError as exc:
+            if not exc.answered or not self._goes_through_bare(event):
+                raise
+            self._note("reduced", event)
             return
-        if not self._accepted(_bare(event)):
+        if self._accepted(_bare(event)):
+            self._note("reduced", event)
+        else:
             logger.error("Integration %s: %s NOT SENT", self.name, event["id"])
-            self.status["refused"] = self.status.get("refused", 0) + 1
-            self.status["last_refused"] = str(event["id"])
-            self.status["last_refused_at"] = _now()
+            self._note("refused", event)
         # Whichever example was the problem, the others still arrive.
         for example in event.get("examples", ()):
             self.send(example)
+
+    def _goes_through_bare(self, event: dict[str, Any]) -> bool:
+        """For a receiver, or a filter in front of it, that stumbles over one
+        alert every time without saying that it always will."""
+        which, tries = self.stuck
+        self.stuck = (event["id"], tries + 1 if which == event["id"] else 1)
+        if self.stuck[1] <= TRIES:
+            return False
+        try:
+            return self._accepted(_bare(event))
+        except DeliveryError:
+            return False  # an outage after all
 
 
 class AlertNotifier:
@@ -113,6 +143,7 @@ class AlertNotifier:
         self.pool = ThreadPoolExecutor(max_workers=store.MAX_INTEGRATIONS)
         self.running: dict[str, Future] = {}
         self.failures: dict[str, tuple[int, float]] = {}  # how many, retry when
+        self.stuck: dict[str, tuple[Any, int]] = {}
 
     def poll_once(self) -> None:
         # Before reading the cursors: a delivery that ends in between would
@@ -145,8 +176,9 @@ class AlertNotifier:
         key = config["id"]
         before = dict(status)
         problem = None
+        delivery = None
         try:
-            delivery = Delivery(config, status)
+            delivery = Delivery(config, status, self.stuck.get(key, (None, 0)))
             everything = config["type"] in TAKES_EVERYTHING
             deliver = self._deliver_all if everything else self._deliver_few
             deliver(delivery, config, cursor, newest)
@@ -156,7 +188,11 @@ class AlertNotifier:
             problem = "Sentinel could not read its alerts or save its progress"
             logger.error("Integration %s: %s", key, type(exc).__name__)
 
+        if delivery:
+            self.stuck[key] = delivery.stuck
         if problem:
+            if delivery and delivery.progress:
+                self.failures.pop(key, None)  # it is there, so ask again soon
             count = self.failures.get(key, (0, 0.0))[0] + 1
             wait = min(RETRY_LONGEST, RETRY_FIRST * 2 ** min(count - 1, 10))
             self.failures[key] = (count, self.clock() + wait)

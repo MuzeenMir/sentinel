@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from integrations import dispatcher, settings  # noqa: E402
+from integrations import dispatcher, network, settings  # noqa: E402
 from integrations.dispatcher import (  # noqa: E402
     DeliveryError,
     Rejected,
@@ -39,6 +39,14 @@ ALERT = {
     "hostname": "web1",
     "chain": "Execution → Exfiltration",
 }
+
+
+_allowed = network.allowed
+
+
+@pytest.fixture(autouse=True)
+def _this_machine_is_fine(monkeypatch):
+    monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
 
 
 def _serve(server):
@@ -126,6 +134,7 @@ def test_a_refused_message_is_told_apart_from_an_outage(http, status, for_good):
     with pytest.raises(DeliveryError, match=str(status)) as failure:
         build_adapter({"type": "slack", "url": http.url}).deliver(ALERT)
     assert isinstance(failure.value, Rejected) == for_good
+    assert for_good or failure.value.answered
     assert len(http.seen) == 1  # redirects are not followed
 
 
@@ -394,6 +403,87 @@ def test_cef_and_leef_cannot_be_forged():
     assert format_cef({"type": 3, "description": 4, "severity": []})
 
 
+# ── Destinations ─────────────────────────────────────────────────────
+
+ROUTES = """Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+eth0 00000000 010012AC 0003 0 0 0 00000000 0 0 0
+eth0 000012AC 00000000 0001 0 0 0 0000FFFF 0 0 0
+"""  # 172.18.0.0/16 with gateway 172.18.0.1, as /proc has it on x86 and arm
+ROUTES6 = "0" * 32 + " 00 " + "0" * 32 + " 00 fd00" + "0" * 27 + "1 0 0 0 0 eth0\n"
+ADDRESSES6 = "fd00" + "0" * 27 + "2 02 40 00 80 eth0\n"
+
+
+@pytest.fixture
+def container(tmp_path, monkeypatch):
+    """Which names resolve to what, seen from inside a container."""
+    for name, text in (
+        ("route", ROUTES),
+        ("ipv6_route", ROUTES6),
+        ("if_inet6", ADDRESSES6),
+    ):
+        (tmp_path / name).write_text(text)
+    monkeypatch.setattr(network, "_PROC", str(tmp_path))
+    monkeypatch.setattr(network, "allowed", _allowed)
+    names = {}
+    real = socket.getaddrinfo
+
+    def resolve(host, port, **kwargs):
+        found = [real(a, port, **kwargs)[0] for a in names.get(host, [host])]
+        return found
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    return names
+
+
+@pytest.mark.parametrize(
+    "address, allowed",
+    [
+        ("192.168.1.20", True),  # the LAN
+        ("10.0.0.5", True),
+        ("172.19.0.5", True),
+        ("203.0.113.9", True),
+        ("2001:db8::5", True),
+        ("172.18.0.1", True),  # this host
+        ("fd00::1", True),
+        ("172.18.0.5", False),  # next to us: redis, postgres
+        ("fd00::5", False),
+        ("::ffff:172.18.0.5", False),
+        ("127.0.0.1", False),
+        ("127.0.0.11", False),  # the container's own name server
+        ("2130706433", False),  # 127.0.0.1 in another spelling
+        ("::1", False),
+        ("::ffff:127.0.0.1", False),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("169.254.169.254", False),  # cloud credentials
+        ("fe80::1", False),
+        ("224.0.0.1", False),
+    ],
+)
+def test_where_alerts_may_go(container, address, allowed):
+    assert network.allowed(address, 514) is allowed
+
+
+def test_every_address_of_a_name_counts(container):
+    container["both.example"] = ["203.0.113.9", "172.18.0.5"]
+    assert network.allowed("both.example", 443) is False
+
+
+def test_nothing_is_sent_to_our_own_network(container, http):
+    container["db.example"] = ["172.18.0.5"]
+    mail = {"sender": "a@example.com", "recipients": ["b@example.com"]}
+    for config in (
+        {"type": "slack", "url": http.url},
+        {"type": "webhook", "url": "http://db.example:6379/"},
+        {"type": "syslog", "host": "db.example"},
+        {"type": "syslog", "host": "db.example", "protocol": "udp"},
+        {"type": "email", "host": "db.example", **mail},
+    ):
+        with pytest.raises(DeliveryError, match="own"):
+            build_adapter(config).deliver(ALERT)
+    assert http.seen == []
+
+
 # ── Settings ─────────────────────────────────────────────────────────
 
 MAIL = {
@@ -430,6 +520,10 @@ def test_valid_settings_are_normalised():
         {**HOOK, "url": "file:///etc/passwd"},
         {**HOOK, "url": "https://"},
         {**HOOK, "url": "https://h:notaport/"},
+        {**HOOK, "url": "https://user:pw@h/"},
+        {**HOOK, "url": "https://h\\@evil.example/"},
+        {**HOOK, "url": "https://evil.example\\.h/"},
+        {**HOOK, "url": "https://h/\r\nX: y"},
         {**HOOK, "surprise": 1},
         {**HOOK, "name": "x\ny"},
         {**HOOK, "min_severity": "all"},
@@ -450,11 +544,34 @@ def test_wrong_settings_are_refused(wrong):
 
 
 def test_the_public_view_holds_no_secret():
-    url = "https://user:pw@hooks.example.com/services/SECRET?token=SECRET"
+    url = "https://hooks.example.com/services/SECRET?token=SECRET"
     config = settings.validate({"type": "slack", "name": "chat", "url": url})
     shown = settings.public({**config, "id": "1"})
     assert shown["destination"] == "hooks.example.com"
-    assert "SECRET" not in str(shown) and "pw" not in str(shown)
+    assert "SECRET" not in str(shown)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://a.example\\@b.example/",
+        "https://a.example@b.example/",
+        "https://a.example#@b.example/",
+        "https://B%2eexample/x",
+        "https://[2001:db8::1]:8443/x",
+        "https://b\u00fccher.example/",
+    ],
+)
+def test_the_host_shown_is_the_host_connected_to(url):
+    """Old settings may hold addresses that are refused today."""
+    import requests
+
+    session = requests.Session()
+    request = session.prepare_request(requests.Request("POST", url))
+    adapter = session.get_adapter("https://")
+    pool = adapter.get_connection_with_tls_context(request, True)
+    shown = settings.destination({"type": "webhook", "url": url})
+    assert shown == pool.host.strip("[]")
 
 
 def test_every_type_can_be_set_up():

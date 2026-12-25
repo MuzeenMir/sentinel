@@ -15,6 +15,9 @@ from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest
+
+from integrations import network
 from integrations.dispatcher import (
     ADAPTER_REGISTRY,
     dispatch,
@@ -27,6 +30,11 @@ from integrations.dispatcher import (
     format_cef,
     format_leef,
 )
+
+
+@pytest.fixture(autouse=True)
+def _any_destination(monkeypatch):
+    monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
 
 
 # ===================================================================

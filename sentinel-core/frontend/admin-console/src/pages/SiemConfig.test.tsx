@@ -27,7 +27,8 @@ const CHAT = {
   last_error_at: null,
   refused: 0,
   last_refused: null,
-  last_refused_at: null,
+  reduced: 0,
+  last_reduced: null,
   pending: 0,
 };
 const listed = (...integrations: object[]) => ({ data: { integrations } });
@@ -109,6 +110,8 @@ describe("SiemConfig", () => {
         pending: 3,
         refused: 1,
         last_refused: "12",
+        reduced: 2,
+        last_reduced: "9",
       }),
     );
     show();
@@ -116,6 +119,7 @@ describe("SiemConfig", () => {
       await screen.findByText(/Sending fails: it could not be reached/),
     ).toHaveTextContent("3 alerts waiting. It is being retried.");
     expect(screen.getByText(/refused 1 alert, last 12/)).toBeInTheDocument();
+    expect(screen.getByText(/took 2 alerts only/)).toBeInTheDocument();
   });
 
   it("does not take an unknown count for none waiting", async () => {

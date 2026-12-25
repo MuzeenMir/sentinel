@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from auth_middleware import require_auth, require_role
 from tenant_middleware import (  # noqa: E402
     get_tenant_id,
+    is_installation_tenant,
     require_installation_tenant,
     require_tenant,
 )
@@ -195,7 +196,9 @@ class AlertEngine:
             self.trigger_notifications(alert_record)
             ALERTS_CREATED.labels(severity=alert_record["severity"]).inc()
 
-            notification_executor.submit(self._send_to_integrations, alert_record)
+            # Asked here, because the other thread has no request to ask.
+            if is_installation_tenant():
+                notification_executor.submit(self._send_to_integrations, alert_record)
 
             logger.info(f"Created alert: {alert_id}")
             return alert_id
@@ -729,7 +732,8 @@ def list_integrations():
             "last_error_at": None,
             "refused": 0,
             "last_refused": None,
-            "last_refused_at": None,
+            "reduced": 0,
+            "last_reduced": None,
             **statuses.get(config["id"], {}),
             "pending": None,
         }

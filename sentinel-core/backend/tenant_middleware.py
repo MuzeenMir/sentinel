@@ -77,6 +77,11 @@ def require_tenant(f):
     return decorated
 
 
+def is_installation_tenant() -> bool:
+    """Whether the request is from the tenant this node belongs to."""
+    return get_tenant_id() == _DEFAULT_TENANT_ID
+
+
 def require_installation_tenant(f):
     """Decorator: like ``require_tenant``, for what belongs to the node itself.
 
@@ -87,7 +92,7 @@ def require_installation_tenant(f):
     @wraps(f)
     @require_tenant
     def decorated(*args, **kwargs):
-        if get_tenant_id() != _DEFAULT_TENANT_ID:
+        if not is_installation_tenant():
             return jsonify({"error": "Only this node's own tenant can do this"}), 403
         return f(*args, **kwargs)
 

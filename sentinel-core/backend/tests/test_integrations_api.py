@@ -16,7 +16,7 @@ sys.path.append(_SERVICE)
 
 import auth_middleware  # noqa: E402
 import tenant_middleware  # noqa: E402
-from integrations import store  # noqa: E402
+from integrations import network, store  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "alert_service_app", os.path.join(_SERVICE, "app.py")
@@ -47,6 +47,7 @@ class Api:
         monkeypatch.setattr(alert_app.node_alerts, "newest_id", lambda _conn: 40)
         monkeypatch.setattr(alert_app.node_alerts, "count", lambda _c, after, _l: after)
         monkeypatch.setattr(alert_app, "audit_log", self._audit)
+        monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
         self.client = alert_app.app.test_client()
 
     def _audit(self, **record):
@@ -87,7 +88,8 @@ def test_a_new_one_starts_at_the_newest_alert_and_is_listed_without_secrets(api)
         "last_error_at": None,
         "refused": 0,
         "last_refused": None,
-        "last_refused_at": None,
+        "reduced": 0,
+        "last_reduced": None,
         "pending": 40,
     }
 
@@ -208,3 +210,18 @@ def test_posted_alerts_use_the_current_settings(api):
         store.remove(api.redis, key)
         engine._send_to_integrations(record)
         assert post.call_count == 1
+
+
+@pytest.mark.parametrize("tenant, sent", [(1, 1), (2, 0), (None, 1)])
+def test_posted_alerts_of_another_tenant_stay_here(api, monkeypatch, tenant, sent):
+    api.add()
+    api.user = {"id": 5, "role": "admin", "tenant_id": tenant}
+    submitted = []
+    monkeypatch.setattr(
+        alert_app.notification_executor, "submit", lambda *args: submitted.append(args)
+    )
+    alert = dict.fromkeys(["assigned_to", "due_date", "correlation_id"], "x")
+    alert.update(type="t", severity="low", description="d")
+    assert api("POST", "/api/v1/alerts", json=alert).status_code == 201
+    names = [task.__name__ for task, *_ in submitted]
+    assert names.count("_send_to_integrations") == sent
