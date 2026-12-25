@@ -35,4 +35,4 @@ header += struct.pack(
 header += struct.pack("<IIIIIIII", 1, 0, BASE, BASE, size, size, 5, 0x1000)
 with open(out, "wb") as f:
     f.write(header + body)
-os.chmod(out, 0o755)
+os.chmod(out, 0o700)
