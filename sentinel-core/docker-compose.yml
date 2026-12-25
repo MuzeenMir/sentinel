@@ -319,6 +319,8 @@ services:
       # Only reads node_alerts and node_chains, which is all sentinel_app may do.
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
       - NOTIFIER_POLL_SECONDS=${NOTIFIER_POLL_SECONDS:-10}
+      # How long nothing may arrive from the sensor before receivers are told.
+      - NODE_SILENT_AFTER_SECONDS=${NODE_SILENT_AFTER_SECONDS:-300}
     depends_on:
       redis:
         condition: service_started
@@ -551,9 +553,13 @@ services:
         condition: service_started
     networks:
       - sentinel-network
-    # No HTTP surface — the image's curl healthcheck doesn't apply.
+    # No HTTP surface: probe heartbeat freshness, as for triage-worker.
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/collector-heartbeat 2>/dev/null || echo 0) )) -lt 60"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
 
   # Exec sensor for hosts where auditd cannot run, such as WSL2. Writes real
@@ -577,8 +583,13 @@ services:
       - /sys/kernel/debug:/sys/kernel/debug
       - /sys/kernel/btf:/sys/kernel/btf:ro
       - ${AUDIT_LOG_DIR:-/var/log/audit}:/host/audit
+    # Running this check is itself a command that has to appear in the log.
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(stat -c %Y /host/audit/audit.log 2>/dev/null || echo 0) )) -lt 120"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
 
   # Node spine, second hop: score host events off the Redis stream and
@@ -604,7 +615,11 @@ services:
     networks:
       - sentinel-network
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/consumer-heartbeat 2>/dev/null || echo 0) )) -lt 120"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     restart: unless-stopped
 
   # Node spine, side branch: correlate the same host events into attack chains

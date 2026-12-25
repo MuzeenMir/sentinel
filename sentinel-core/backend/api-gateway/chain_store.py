@@ -133,10 +133,27 @@ def last_event_at(redis_client: Any, stream: str) -> Optional[str]:
     return datetime.fromtimestamp(millis / 1000, tz=timezone.utc).isoformat()
 
 
+def detector_behind(redis_client: Any, stream: str) -> Optional[float]:
+    """Seconds between the newest event and the last one the detector took.
+
+    None if there is no detector, or nothing for it to do yet.
+    """
+    newest = redis_client.xrevrange(stream, count=1)
+    if not newest:
+        return None
+    for group in redis_client.xinfo_groups(stream):
+        if group["name"] == "node-detector":
+            ends = (str(newest[0][0]), str(group["last-delivered-id"]))
+            last, taken = (int(event_id.split("-")[0]) for event_id in ends)
+            return max(0.0, (last - taken) / 1000)
+    return None
+
+
 def overview(redis_client: Any, stream: str) -> dict[str, Any]:
     """What an operator needs first: is it watching, and has it found anything."""
     try:
         seen = last_event_at(redis_client, stream)
+        behind = detector_behind(redis_client, stream)
     except Exception as exc:
         raise ChainStoreError("failed to read the event stream") from exc
     silent = None
@@ -145,6 +162,7 @@ def overview(redis_client: Any, stream: str) -> dict[str, Any]:
     return {
         "last_event_at": seen,
         "seconds_since_event": silent,
+        "detector_seconds_behind": behind,
         "chains_by_severity": dict(_query(_CHAINS_24H_SQL, ())),
         "alerts_by_hour": [
             {"hour": hour.isoformat(), "alerts": count}

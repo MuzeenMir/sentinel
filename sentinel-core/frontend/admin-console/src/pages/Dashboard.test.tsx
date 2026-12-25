@@ -23,6 +23,7 @@ const node = (over: object = {}) => ({
   data: {
     last_event_at: "2026-12-24T10:00:00Z",
     seconds_since_event: 2,
+    detector_seconds_behind: 0,
     chains_by_severity: { critical: 1, high: 2 },
     alerts_by_hour: [{ hour: new Date().toISOString(), alerts: 4 }],
     ...over,
@@ -70,11 +71,16 @@ describe("Dashboard", () => {
   });
 
   it.each([
-    [null, null, "not being watched"],
-    ["2026-12-24T09:00:00Z", 3600, "may not be watched"],
-  ])("warns when the sensor is silent (%s)", async (last, silent, text) => {
+    [null, null, 0, "not being watched"],
+    ["2026-12-24T09:00:00Z", 3600, 0, "may not be watched"],
+    ["2026-12-24T09:00:00Z", 1, 600, "The detector is 10 minutes behind"],
+  ])("warns when nobody is looking (%s)", async (last, silent, late, text) => {
     overview.mockResolvedValue(
-      node({ last_event_at: last, seconds_since_event: silent }),
+      node({
+        last_event_at: last,
+        seconds_since_event: silent,
+        detector_seconds_behind: late,
+      }),
     );
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent(text);

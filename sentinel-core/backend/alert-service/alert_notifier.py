@@ -14,6 +14,9 @@ then it is never skipped.
 An attack chain is sent when it is worse than every alert in it, so always if it
 was found without one, from steps that are each too ordinary to report. It is sent
 again only if it gets worse.
+
+Every integration is also told, whatever severity it asked for, when this host has
+stopped being watched and when that is over. See node_watch.py.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import redis
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import node_alerts  # noqa: E402
+import node_watch  # noqa: E402
 from _lib.db import connect  # noqa: E402
 from integrations import store  # noqa: E402
 from integrations.dispatcher import (  # noqa: E402
@@ -176,16 +180,23 @@ class AlertNotifier:
         db_connect: Callable[[], Any] = connect,
         clock: Callable[[], float] = time.monotonic,
         heartbeat_path: str = "/tmp/notifier-heartbeat",
+        silent_after: float = 300.0,
     ):
         self.redis = redis_client
         self.db_connect = db_connect
         self.clock = clock
         self.heartbeat_path = heartbeat_path
         # One thread each, so that a slow receiver holds up only itself.
-        self.pool = ThreadPoolExecutor(max_workers=store.MAX_INTEGRATIONS)
+        self.pool = ThreadPoolExecutor(max_workers=2 * store.MAX_INTEGRATIONS)
         self.running: dict[str, Future] = {}
         self.failures: dict[str, tuple[int, float]] = {}  # how many, retry when
         self.stuck: dict[str, tuple[Any, int]] = {}
+        self.watch = node_watch.NodeWatch(
+            redis_client,
+            silent_after,
+            clock,
+            stream=os.environ.get("NODE_EVENT_STREAM", "node:events"),
+        )
 
     def poll_once(self) -> None:
         # Before reading the cursors: a delivery that ends in between would
@@ -195,9 +206,16 @@ class AlertNotifier:
         store.forget_removed(self.redis, seen)
         if not seen.configs:
             return
-        with closing(self.db_connect()) as conn:
-            newest = node_alerts.newest_id(conn)
-            chains = node_alerts.open_chains(conn)
+        read = failed = None
+        try:
+            with closing(self.db_connect()) as conn:
+                read = node_alerts.newest_id(conn), node_alerts.open_chains(conn)
+        except Exception as exc:  # noqa: BLE001 - which is itself worth telling
+            failed = exc
+        self._tell_health(seen, self.watch.look(database_answers=failed is None))
+        if read is None:
+            raise failed
+        newest, chains = read
         for config in seen.configs:
             key = config["id"]
             cursor = seen.cursors.get(key)
@@ -221,6 +239,46 @@ class AlertNotifier:
                     (chains, news, told),
                     seen.statuses.get(key, {}),
                 )
+
+    def _tell_health(self, seen: store.Snapshot, states: dict) -> None:
+        for config in seen.configs:
+            told = seen.health.get(config["id"], {})
+            news = [
+                (what, told.get(what) or state.since.isoformat(), what in told)
+                for what, state in states.items()
+                if state.bad is (what not in told)
+            ]
+            key = f"health:{config['id']}"
+            if news and key not in self.running and self._due(key):
+                self.running[key] = self.pool.submit(
+                    self._send_health, key, config, news, dict(told)
+                )
+
+    def _send_health(self, key: str, config: dict, news: list, told: dict) -> None:
+        """Apart from the alerts, so that neither waits for the other."""
+        try:
+            adapter = build_adapter(config)
+            for what, since, over in news:
+                adapter.deliver(
+                    node_watch.event(what, since, over, self.watch.hostname)
+                )
+                if over:
+                    del told[what]
+                else:
+                    told[what] = since
+                store.set_health(self.redis, config["id"], told)
+            self.failures.pop(key, None)
+        except Exception as exc:  # noqa: BLE001 - its text may hold an address
+            problem = getattr(exc, "problem", type(exc).__name__)
+            self._try_later(key, problem)
+
+    def _try_later(self, key: str, problem: str) -> None:
+        count = self.failures.get(key, (0, 0.0))[0] + 1
+        wait = min(RETRY_LONGEST, RETRY_FIRST * 2 ** min(count - 1, 10))
+        self.failures[key] = (count, self.clock() + wait)
+        logger.warning(
+            "Integration %s failed: %s. Trying again in %ds", key, problem, wait
+        )
 
     def _due(self, key: str) -> bool:
         return self.clock() >= self.failures.get(key, (0, float("-inf")))[1]
@@ -247,12 +305,7 @@ class AlertNotifier:
         if problem:
             if delivery and delivery.progress:
                 self.failures.pop(key, None)  # it is there, so ask again soon
-            count = self.failures.get(key, (0, 0.0))[0] + 1
-            wait = min(RETRY_LONGEST, RETRY_FIRST * 2 ** min(count - 1, 10))
-            self.failures[key] = (count, self.clock() + wait)
-            logger.warning(
-                "Integration %s failed: %s. Trying again in %ds", key, problem, wait
-            )
+            self._try_later(key, problem)
             status.update(last_error=problem, last_error_at=_now())
         else:
             self.failures.pop(key, None)
@@ -340,5 +393,6 @@ if __name__ == "__main__":
             os.environ.get("REDIS_URL", "redis://localhost:6379"),
             socket_timeout=10,
             socket_connect_timeout=5,
-        )
+        ),
+        silent_after=float(os.environ.get("NODE_SILENT_AFTER_SECONDS", "300")),
     ).run(float(os.environ.get("NOTIFIER_POLL_SECONDS", "10")))

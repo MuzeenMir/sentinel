@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import redis
@@ -210,6 +211,7 @@ class NodeConsumer:
         self.ensure_group()
         while True:
             self.poll_cycle(conn)
+            Path("/tmp/consumer-heartbeat").touch()
 
 
 def main() -> None:  # pragma: no cover - process wiring; loop pieces unit-tested

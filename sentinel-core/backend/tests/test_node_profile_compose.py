@@ -145,6 +145,14 @@ def test_node_detection_does_not_carry_the_model_libraries():
     assert pinned == {"redis", "psycopg2-binary"}
 
 
+def test_every_service_of_the_node_can_be_seen_to_fail():
+    """doctor reports what is unhealthy, so nothing may opt out of being asked."""
+    with_own_check = {"db-migrate", "redis"}  # it exits; doctor asks for events
+    for name, service in _services().items():
+        if name in (NODE_DEFAULT | {"triage-worker", "exec-tap"}) - with_own_check:
+            assert not service.get("healthcheck", {}).get("disable"), name
+
+
 def test_nothing_can_fill_the_disk_with_logs_or_take_all_memory():
     for name, service in _services().items():
         assert service["logging"]["options"].keys() >= {"max-size", "max-file"}, name
