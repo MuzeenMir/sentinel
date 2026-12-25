@@ -166,11 +166,18 @@ unplugged() {
   guest '! timeout 5 bash -c "</dev/tcp/1.1.1.1/443" 2>/dev/null'
   echo "the machine has no network"
 }
+sent_by_containers() {
+  guest "sudo nft list counter inet unplugged containers | sed -n 's/.*packets \([0-9]*\).*/\1/p'"
+}
 nothing_sent() {
   local packets
-  packets=$(guest "sudo nft list counter inet unplugged containers | sed -n 's/.*packets \([0-9]*\).*/\1/p'")
+  packets=$(sent_by_containers)
   echo "packets that containers tried to send: $packets"
   [[ "$packets" == 0 ]] || { guest 'sudo journalctl -k --no-pager | grep "container: " | tail -20'; return 1; }
+  # And had one tried, it would have been counted.
+  guest 'sudo docker exec sentinel-api-gateway timeout 3 python -c "
+import socket; socket.create_connection((\"192.0.2.1\", 443), 2)" 2>/dev/null' || true
+  [[ $(sent_by_containers) -gt 0 ]] || { echo "the counter does not count"; return 1; }
 }
 
 show_logs() {
