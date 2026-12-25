@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.1](https://github.com/MuzeenMir/sentinel/compare/v2.5.0...v2.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* hidden arguments, unfinished events and unsafe restores ([#174](https://github.com/MuzeenMir/sentinel/issues/174)) ([0c98ebe](https://github.com/MuzeenMir/sentinel/commit/0c98ebe83b2cd5f723663aed6f30d7f9eb629c44))
+
 ## [2.5.0](https://github.com/MuzeenMir/sentinel/compare/v2.4.0...v2.5.0) (2026-12-25)
 
 
