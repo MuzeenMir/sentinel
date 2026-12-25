@@ -260,20 +260,4 @@ describe("API service", () => {
       postSpy.mockRestore();
     });
   });
-
-  describe("configApi", () => {
-    it("getConfig sends GET to /api/v1/config", () => {
-      const getSpy = vi.spyOn(api.api, "get").mockResolvedValue({ data: {} });
-      api.configApi.getConfig();
-      expect(getSpy).toHaveBeenCalledWith("/api/v1/config");
-      getSpy.mockRestore();
-    });
-
-    it("updateConfig sends PUT to /api/v1/config", () => {
-      const putSpy = vi.spyOn(api.api, "put").mockResolvedValue({ data: {} });
-      api.configApi.updateConfig({ key: "value" });
-      expect(putSpy).toHaveBeenCalledWith("/api/v1/config", { key: "value" });
-      putSpy.mockRestore();
-    });
-  });
 });

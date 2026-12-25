@@ -203,26 +203,6 @@ export const mockUserRoutes = async (page: Page) => {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Settings / config mocks                                           */
-/* ------------------------------------------------------------------ */
-
-export const mockSettingsRoutes = async (page: Page) => {
-  await page.route('**/api/v1/config', async (route) => {
-    const method = route.request().method()
-
-    if (method === 'PUT') {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
-    }
-
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ai_engine: { confidence_threshold: 0.85 }, monitoring: {} }),
-    })
-  })
-}
-
-/* ------------------------------------------------------------------ */
 /*  Audit log mocks                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -255,7 +235,6 @@ export const mockAllApiRoutes = async (page: Page) => {
   await mockServices(page, 'running')
   await mockComplianceRoutes(page)
   await mockUserRoutes(page)
-  await mockSettingsRoutes(page)
   await mockAuditRoutes(page)
 }
 

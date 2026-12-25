@@ -9,10 +9,8 @@ import {
   Eye,
   Users,
   ClipboardList,
-  Settings,
   Menu,
   X,
-  Search,
   LogOut,
   ChevronDown,
   Building2,
@@ -65,7 +63,6 @@ const navigation: NavItem[] = [
   { name: "Tenants", to: "/tenants", icon: Building2 },
   { name: "MFA Setup", to: "/mfa-setup", icon: ShieldCheck },
   { name: "SIEM / Integrations", to: "/siem", icon: Plug },
-  { name: "Settings", to: "/settings", icon: Settings },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -160,14 +157,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {activeNav.name}
               </span>
             )}
-            <div className="relative max-w-md flex-1">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                placeholder="Search threats, alerts…"
-                className="w-full rounded-lg border border-slate-700 bg-slate-800/50 py-2 pl-10 pr-4 text-sm text-slate-300 placeholder-slate-500 focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
-              />
-            </div>
           </div>
 
           <Link
@@ -211,15 +200,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     </p>
                     <p className="text-xs text-slate-400">{user?.role}</p>
                   </div>
-                  <Link
-                    to="/settings"
-                    role="menuitem"
-                    onClick={() => setUserMenuOpen(false)}
-                    className="flex w-full items-center gap-2 px-4 py-2 text-sm text-slate-200 hover:bg-slate-700"
-                  >
-                    <Settings className="h-4 w-4" />
-                    Settings
-                  </Link>
                   <button
                     onClick={handleLogout}
                     role="menuitem"

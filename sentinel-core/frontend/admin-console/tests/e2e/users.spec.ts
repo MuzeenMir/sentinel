@@ -14,7 +14,7 @@ test.describe('Users — management workflow', () => {
 
     await expect(page.getByRole('heading', { name: 'Users & RBAC' })).toBeVisible()
     await expect(page.getByText('Role Permissions')).toBeVisible()
-    await expect(page.getByText('Full access')).toBeVisible()
+    await expect(page.getByText('approve and undo containment')).toBeVisible()
   })
 
   test('displays all seeded users in the table', async ({ page }) => {

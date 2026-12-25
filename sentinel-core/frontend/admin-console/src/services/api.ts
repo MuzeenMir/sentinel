@@ -103,12 +103,6 @@ export const statsApi = {
   getTrafficStats: () => api.get("/api/v1/traffic"),
 };
 
-export const configApi = {
-  getConfig: () => api.get<Record<string, unknown>>("/api/v1/config"),
-  updateConfig: (data: Record<string, unknown>) =>
-    api.put("/api/v1/config", data),
-};
-
 export const hardeningApi = {
   getScan: () => api.get("/api/v1/hardening/scan"),
   triggerScan: () => api.post("/api/v1/hardening/scan"),

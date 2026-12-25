@@ -62,9 +62,6 @@ const MfaSetup = lazy(() =>
 const SiemConfig = lazy(() =>
   import("./pages/SiemConfig").then((m) => ({ default: m.SiemConfig })),
 );
-const Settings = lazy(() =>
-  import("./pages/Settings").then((m) => ({ default: m.Settings })),
-);
 
 function App() {
   const { isAuthenticated } = useAuthStore();
@@ -174,7 +171,6 @@ function App() {
           <Route path="/tenants" element={<Tenants />} />
           <Route path="/mfa-setup" element={<MfaSetup />} />
           <Route path="/siem" element={<SiemConfig />} />
-          <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

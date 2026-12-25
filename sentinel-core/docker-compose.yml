@@ -450,6 +450,9 @@ services:
       context: ./backend
       dockerfile: data-collector/Dockerfile
     container_name: sentinel-node-collector
+    # Shares only the host's name, which every alert and chain is shown under.
+    # Otherwise that is this container's id, a new one after each update.
+    uts: host
     command: ["python", "node_collector.py"]
     environment:
       - REDIS_URL=redis://redis:6379
