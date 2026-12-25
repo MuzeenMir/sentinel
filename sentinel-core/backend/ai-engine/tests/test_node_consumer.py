@@ -1,8 +1,17 @@
 import json
+
 import fakeredis
+import pytest
 import redis
+from expected import Expected
 from node_consumer import NodeConsumer
 from node_scoring import RuleScorer
+
+
+@pytest.fixture(autouse=True)
+def nothing_expected(monkeypatch):
+    """The fakes below have no such table; test_expected_pg.py has the real one."""
+    monkeypatch.setattr(Expected, "refresh", lambda _self, _conn: None)
 
 
 class FakeCursor:

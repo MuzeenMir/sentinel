@@ -18,7 +18,7 @@ NOW = datetime(2026, 12, 25, tzinfo=timezone.utc)
 USER = {"id": 4, "username": "ana", "role": "security_analyst", "tenant_id": 1}
 ROW = (
     9, NOW, "high", "nc", "web-01", "offensive tool 'nc'", "5-0", None,
-    "new", None, None,
+    "new", None, None, 1000, "/usr/bin/nc", ["nc"],
 )  # fmt: skip
 
 

@@ -19,6 +19,7 @@ http://localhost:8080/docs. Send `Authorization: Bearer <token>` from
 | `/api/v1/copilot/*` | Analyst copilot, proposals and triage |
 | `/api/v1/enforcement`, `/api/v1/containment` | [Containment](enforcement.md) |
 | `/api/v1/policies` | Rules for a firewall named in `vendors`. Without one, a policy is only stored |
+| `/api/v1/node/expected` | Activity that raises no alert. Admins add with `POST` (`path`, `uid`, `reason`, `days`) and end with `POST /{id}/end` |
 | `/api/v1/integrations` | Where alerts are sent. Admins add with `POST`, remove with `DELETE /{id}` and try with `POST /{id}/test`. Secrets are never returned |
 | `/api/v1/audit/*` | Audit log |
 

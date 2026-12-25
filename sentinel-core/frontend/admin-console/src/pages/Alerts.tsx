@@ -13,6 +13,8 @@ import {
   type NodeAlert,
 } from "../services/alerts";
 import { failureReason } from "../services/containment";
+import { ExpectedActivity, MarkExpected } from "../components/ExpectedActivity";
+import { useIsAdmin } from "../store/authStore";
 
 const PAGE_SIZE = 25;
 
@@ -138,6 +140,8 @@ export function Alerts() {
           </button>
         </nav>
       )}
+
+      {!isError && data && <ExpectedActivity />}
     </div>
   );
 }
@@ -180,6 +184,8 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
     onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
   });
   const { label, tone } = STATUS[alert.status];
+  const isAdmin = useIsAdmin();
+  const [marking, setMarking] = useState(false);
 
   return (
     <li className="px-5 py-4">
@@ -222,7 +228,16 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
           </Link>
         )}
         {alert.status !== "resolved" && (
-          <span className="ml-auto flex gap-2">
+          <span className="ml-auto flex flex-wrap gap-2">
+            {isAdmin && alert.could_be_expected && !marking && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setMarking(true)}
+              >
+                This is expected…
+              </button>
+            )}
             {alert.status === "new" && (
               <button
                 type="button"
@@ -244,6 +259,12 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
           </span>
         )}
       </div>
+      {marking && alert.could_be_expected && (
+        <MarkExpected
+          found={alert.could_be_expected}
+          onDone={() => setMarking(false)}
+        />
+      )}
       {change.isError && (
         <p role="alert" className="mt-1 text-sm text-red-400">
           Not saved: {failureReason(change.error)}
