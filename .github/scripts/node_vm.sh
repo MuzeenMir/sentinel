@@ -293,6 +293,11 @@ if [[ "${BACKUP:-}" == yes ]]; then
   tool 'add_integration; remember'
   guest 'sudo sentinel-node backup saved.tar'
   guest 'test "$(sudo stat -c "%U %a" saved.tar)" = "root 600"'
+  # Half a backup must cost nothing.
+  guest 'mkdir half && sudo tar -C half -xf saved.tar && sudo truncate -s $(($(sudo stat -c %s half/database.dump) * 6 / 10)) half/database.dump && sudo tar -C half -cf half.tar .'
+  if guest 'sudo sentinel-node restore half.tar'; then echo "a damaged backup was accepted"; exit 1; fi
+  guest 'sudo sentinel-node doctor'
+  tool 'nothing_lost; integration_kept'
   guest 'sudo sentinel-node uninstall --purge && sudo rm -r /opt/sentinel'
   guest 'sudo current/sentinel-core/deploy/node/sentinel-node install'
   guest 'sudo sentinel-node restore saved.tar'

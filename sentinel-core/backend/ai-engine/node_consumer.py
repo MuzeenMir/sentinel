@@ -48,10 +48,11 @@ def storable(value: Any) -> Any:
 
 
 _MAX_COMMAND = 1000
-# Events read at a time: at first, and at most while they come to few bytes.
-_FIRST = 10
+# A batch is read in steps, until it holds this many events or bytes. One command
+# line can hold megabytes, and that is only known once it has been read.
+_STEP = 20
 _LARGEST = 500
-_SMALL = 2**20
+_ENOUGH = 8 * 2**20
 
 
 # Printable by the book, but nothing is seen.
@@ -111,7 +112,6 @@ class NodeConsumer:
         self.group = group
         self.consumer = consumer
         self.expected = Expected()
-        self.batch = _FIRST
 
     def ensure_group(self) -> None:
         try:
@@ -192,7 +192,6 @@ class NodeConsumer:
         self.expected.refresh(conn)
         alerts: list[tuple] = []
         uses: Counter = Counter()
-        size = 0
         for msg_id, fields in entries:
             try:
                 raw = fields.get("event") or fields.get(b"event")
@@ -200,7 +199,6 @@ class NodeConsumer:
                     raw = raw.decode()
                 if raw is None:
                     raise ValueError("missing 'event' field")
-                size += len(raw)
                 event = storable(json.loads(raw))
                 match = self.expected.match(event)
                 verdict = self.scorer.score(event, match)
@@ -215,23 +213,29 @@ class NodeConsumer:
         written = self._store(conn, alerts)
         self.redis.xack(self.stream, self.group, *(msg_id for msg_id, _ in entries))
         count_uses(conn, uses)
-        # Large batches are what keeps up with a flood. But one command line can
-        # hold megabytes, so only while events are small.
-        self.batch = min(2 * self.batch, _LARGEST) if size < _SMALL else _FIRST
         return written
 
     def process_once(self, conn, block_ms: int = 5000, count: int | None = None) -> int:
-        resp = self.redis.xreadgroup(
-            self.group,
-            self.consumer,
-            {self.stream: ">"},
-            count=count or self.batch,
-            block=block_ms,
-        )
-        written = 0
-        for _stream, entries in resp or []:
-            written += self._handle_entries(conn, entries)
-        return written
+        entries: list = []
+        size = 0
+        while True:
+            step = min(count or _LARGEST, _STEP)
+            resp = self.redis.xreadgroup(
+                self.group,
+                self.consumer,
+                {self.stream: ">"},
+                count=step,
+                block=None if entries else block_ms,
+            )
+            new = [entry for _stream, found in resp or [] for entry in found]
+            entries += new
+            size += sum(len(v) for _, fields in new for v in fields.values())
+            if (
+                len(new) < step
+                or len(entries) >= (count or _LARGEST)
+                or size >= _ENOUGH
+            ):
+                return self._handle_entries(conn, entries)
 
     def reclaim_once(
         self, conn, min_idle_ms: int | None = None, count: int | None = None
@@ -250,7 +254,7 @@ class NodeConsumer:
             self.consumer,
             min_idle_time=min_idle_ms,
             start_id="0-0",
-            count=count or _FIRST,
+            count=count or _STEP,
         )
         # redis-py returns (next_id, entries) on Redis 6.2 and adds a third
         # deleted-ids element on Redis 7.

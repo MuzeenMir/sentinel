@@ -158,6 +158,7 @@ def parse_event(lines: list[str]) -> dict | None:
         "cwd": cwd,
         # Part of the command line is missing, or exec-tap could not verify it.
         "args_partial": args_missing
+        or (not execve_lines and syscall_kv_info.get("success", ("",))[0] == "yes")
         or syscall_kv_info.get("args_partial", ("", False))[0] == "1",
         "success": syscall_kv_info.get("success", ("yes", False))[0] != "no",
         "raw": "\n".join(lines)[:_MAX_RAW],

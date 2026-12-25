@@ -53,8 +53,10 @@ Old files are not deleted for you.
 sudo sentinel-node restore /mnt/x.tar
 ```
 
-This lifts all containment and replaces the database and the integrations, after
-saving what is there now. On a new machine, run `install` first. You then sign in
+The backup is first loaded beside what is there now, so a damaged one or a full
+disk changes nothing. For a while that takes twice the space. Then what is there
+now is saved, all containment is lifted, and the database and the integrations are
+replaced. On a new machine, run `install` first. You then sign in
 with the password from the backup, which is also put in `/opt/sentinel/.env`. A
 backup from an older version is brought up to date; one from a newer version is
 not supported.
@@ -146,8 +148,9 @@ If alerts wait without an error, check
 Every integration is told within about five minutes when the sensor has gone
 silent, the detector stands still or the database is away, whatever severity it
 asked for, and again when that is over. So it is when commands went unchecked,
-because the audit log was overwritten before it was read or the detector could not
-keep up. The dashboard shows a silent sensor and a late detector too. A quiet host
+because the audit log was overwritten before it was read, or the detector or the
+exec-tap sensor could not keep up. If the kernel's own audit queue overflows, only
+`sudo auditctl -s` tells (`lost`); Ubuntu makes programs wait instead. The dashboard shows a silent sensor and a late detector too. A quiet host
 is not mistaken for this: Sentinel's own health checks run a command every 30
 seconds. `NODE_SILENT_AFTER_SECONDS` changes the five minutes.
 

@@ -7,125 +7,130 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from auditd_source import parse_event
-from exec_tap import Launch, Log, Pairing, probe_source, render
+from exec_tap import Assembler, Launch, Log, probe_source, render
 
 
 class Host:
-    def __init__(self, exe="/usr/bin/curl", argv=()):
-        self.exe, self.args = exe, list(argv)
+    def __init__(self, exe="/usr/bin/curl", own=b""):
+        self.exe, self.own = exe, own
 
     def link(self, pid, name):
         return {"exe": self.exe, "cwd": "/srv"}[name]
 
-    def argv(self, pid):
-        return self.args, False
+    def cmdline(self, pid):
+        return self.own
 
 
-def _feed(tap, *records):
-    out = [tap.feed(json.dumps({"type": k, "data": d})) for k, d in records]
-    return out[-1]
+def _raw(*argv):
+    return b"".join(a.encode() + b"\0" for a in argv)
 
 
-def _enter(tid, path, *argv):
-    return ("printf", f"E {tid} {path}"), ("join", "\x1f".join(argv))
+def _pieces(pid, raw, most=200, shown=2000):
+    for at in range(0, min(len(raw), shown), most):
+        text = "".join(f"\\x{byte:02x}" for byte in raw[at : at + most])
+        yield f"A {pid} {at} {text}"
 
 
-def _return(tid, ret, comm, pid=7, uid=33):
-    return ("printf", f"X {tid} {ret} {pid} 5 3 {uid} {comm}")
+def _messages(raw, comm="curl", path="/usr/bin/curl", pid=7, local=7, size=None):
+    return [
+        *_pieces(pid, raw),
+        f"P {pid} {path}",
+        f"X {pid} {len(raw) if size is None else size} {local} 5 3 33 {comm}",
+    ]
 
 
-def test_only_successful_launches_are_reported():
-    """A PATH search enters execve once per directory and fails all but once."""
-    tap = Pairing(Host())
-    for directory in ("/usr/local/bin", "/tmp/node_modules/.bin"):
-        assert (
-            _feed(tap, *_enter(9, f"{directory}/curl", "curl"), _return(9, -2, "sh"))
-            is None
-        )
-    launch = _feed(
-        tap, *_enter(9, "/usr/bin/curl", "curl", "-T", "a b"), _return(9, 0, "curl")
-    )
-    assert launch.argv == ["curl", "-T", "a b"]
+def _feed(tap, messages):
+    out = [tap.feed(json.dumps({"type": "printf", "data": m})) for m in messages]
+    return [launch for launch in out if launch]
+
+
+def _launch(*argv, host=None, **fields):
+    (launch,) = _feed(Assembler(host or Host()), _messages(_raw(*argv), **fields))
+    return launch
+
+
+def test_a_launch_is_put_together():
+    launch = _launch("curl", "-o", "/tmp/a b", "https://x")
+    assert launch.argv == ["curl", "-o", "/tmp/a b", "https://x"]
     assert (launch.pid, launch.ppid, launch.ses, launch.uid) == (7, 5, 3, 33)
+    assert (launch.exe, launch.cwd, launch.partial) == ("/usr/bin/curl", "/srv", False)
 
 
-def test_scripts_are_reported_as_auditd_reports_them():
-    tap = Pairing(Host(exe="/usr/bin/dash"))
-    launch = _feed(tap, *_enter(9, "/tmp/x", "/tmp/x", "arg"), _return(9, 0, "x"))
-    assert launch.exe == "/usr/bin/dash"
-    assert launch.argv == ["/usr/bin/dash", "/tmp/x", "arg"]
+def test_an_empty_argument_hides_nothing_after_it():
+    argv = ["nc", "", "-e", "/bin/sh", ""]
+    launch = _launch(*argv)
+    assert (launch.argv, launch.partial) == (argv, False)
 
 
-def test_arguments_cannot_forge_a_record():
-    tap = Pairing(Host())
-    forged = "x\nX 9 0 1 1 1 0 init"
-    launch = _feed(
-        tap, *_enter(9, "/usr/bin/curl", "curl", forged), _return(9, 0, "curl")
-    )
-    assert launch.pid == 7 and launch.argv == ["curl", forged]
+def test_text_that_looks_like_the_encoding_or_a_message_is_only_text():
+    argv = ["echo", "\\x00", 'X 7 1 1 1 1 1 "x"', "a\nA 7 0 \\x41", "\u00fc"]
+    assert _launch(*argv).argv == argv
 
 
-def test_a_launch_without_a_path_is_still_reported():
-    """Running from a file descriptor is how code avoids touching disk."""
-    tap = Pairing(Host(exe="/memfd:x (deleted)", argv=["kworker", "-c"]))
-    launch = _feed(tap, _enter(9, "")[0], _return(9, 0, "3"))
-    assert launch.exe == "/memfd:x (deleted)" and launch.argv == ["kworker", "-c"]
-    assert _feed(tap, _return(44, 0, "late")).comm == "late"  # entry lost
+def test_a_script_is_reported_with_its_interpreter_and_whole_path():
+    path = "/tmp/" + "d" * 240 + "/x.sh"
+    host = Host("/usr/bin/dash")
+    launch = _launch("/bin/sh", path, "one", host=host, comm="x.sh", path=path[:199])
+    assert launch.argv == ["/bin/sh", path, "one"]
+    assert (launch.exe, launch.partial) == ("/usr/bin/dash", False)
 
 
-def test_a_stray_argument_list_is_not_attached():
-    tap = Pairing(Host(argv=["curl", "real"]))
-    header, _ = _enter(9, "/usr/bin/curl")
-    launch = _feed(
-        tap, header, _return(8, -2, "sh"), ("join", "other"), _return(9, 0, "curl")
-    )
-    assert launch.argv == ["curl", "real"]
-
-
-def test_padding_cannot_hide_the_end_of_a_command():
-    padded = ["curl", *["-v"] * 15]
-    whole = [*padded, "-T", "/etc/shadow"]
-    alive = Pairing(Host(argv=whole))
-    launch = _feed(alive, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
-    assert launch.argv == whole and launch.partial
-    gone = Pairing(Host())
-    launch = _feed(gone, *_enter(9, "/usr/bin/curl", *padded), _return(9, 0, "curl"))
-    assert launch.argv == padded and launch.partial
+def test_what_does_not_fit_comes_from_the_process_and_is_flagged():
+    raw = _raw("sh", "-c", "x" * 2500, "the end")
+    (launch,) = _feed(Assembler(Host(own=raw)), _messages(raw))
+    assert launch.argv[-1] == "the end" and launch.partial
 
 
 def test_a_process_cannot_rewrite_what_the_kernel_saw():
-    seen = ["curl", *["-v"] * 14, "-T"]
-    tap = Pairing(Host(argv=["curl", *["harmless"] * 20]))
-    launch = _feed(tap, *_enter(9, "/usr/bin/curl", *seen), _return(9, 0, "curl"))
-    assert launch.argv == seen and launch.partial
+    raw = _raw("sh", "-c", "x" * 2500)
+    (launch,) = _feed(Assembler(Host(own=_raw("sleep", "1"))), _messages(raw))
+    assert launch.argv[:2] == ["sh", "-c"] and launch.partial
 
 
-def test_a_bounded_read_cannot_end_looking_complete(monkeypatch, tmp_path):
-    """Argument sizes are the attacker's, so one can end exactly at the bound."""
-    import exec_tap
-
-    monkeypatch.setattr(exec_tap, "_MAX_CMDLINE", 8)
-    real = open
-    path = tmp_path / "cmdline"
-    monkeypatch.setattr("builtins.open", lambda *a, **k: real(path, "rb"))
-    path.write_bytes(b"sh\0aaaa\0rest\0")
-    assert exec_tap.Proc().argv(1) == (["sh", "aaaa"], True)
-    path.write_bytes(b"sh\0aaaa\0")
-    assert exec_tap.Proc().argv(1) == (["sh", "aaaa"], False)
-
-
-def test_length_is_measured_in_bytes():
-    padding = "é" * 600  # 1200 bytes
-    launch = _feed(
-        Pairing(Host()), *_enter(9, "/bin/sh", "sh", padding), _return(9, 0, "sh")
-    )
+def test_a_lost_piece_is_noticed():
+    messages = _messages(_raw("nc", "a" * 300, "-e"))
+    (launch,) = _feed(Assembler(Host()), messages[1:])
     assert launch.partial
 
 
+def test_launches_whose_messages_mix_are_told_apart():
+    one = _messages(_raw("ls", "-l"), "ls", pid=1, local=1)
+    two = _messages(_raw("nc", "-e", "x"), "nc", pid=2, local=2)
+    mixed = [m for pair in zip(one, two) for m in pair]
+    assert [x.argv for x in _feed(Assembler(Host()), mixed)] == [
+        ["ls", "-l"],
+        ["nc", "-e", "x"],
+    ]
+
+
+def test_what_is_left_of_a_launch_is_not_added_to_the_next():
+    tap = Assembler(Host())
+    assert _feed(tap, _messages(_raw("ls", "-l"))[:-1]) == []
+    (launch,) = _feed(tap, _messages(_raw("nc", "-e")))
+    assert (launch.argv, launch.partial) == (["nc", "-e"], False)
+
+
+def test_a_launch_without_a_path_is_still_reported():
+    """From a file descriptor, which is how code is run without touching disk."""
+    launch = _launch("x", host=Host(exe=""), comm="3", path="/dev/fd/3")
+    assert launch.exe == "[3]"
+    (launch,) = _feed(Assembler(Host(exe="")), _messages(b"", "odd", "/dev/fd/3"))
+    assert launch.argv == ["odd"]
+
+
 def test_processes_outside_our_namespace_are_skipped():
-    assert (
-        _feed(Pairing(Host()), *_enter(9, "/x", "x"), _return(9, 0, "x", pid=0)) is None
-    )
+    assert _feed(Assembler(Host()), _messages(_raw("ls"), local=0)) == []
+
+
+def test_lost_messages_are_counted():
+    tap = Assembler(Host())
+    tap.feed(json.dumps({"type": "lost_events", "data": {"events": 12}}))
+    assert tap.lost == 12
+
+
+def test_the_probe_asks_the_scheduler_only():
+    probe = probe_source(0)
+    assert "syscalls" not in probe and probe.count("sched_process_exec") == 12
 
 
 def test_records_survive_the_real_parser():
@@ -154,41 +159,3 @@ def test_log_rotates_and_is_private(tmp_path):
     assert path.stat().st_size <= 200
     assert (tmp_path / "audit" / "audit.log.1").exists()
     assert path.stat().st_mode & 0o777 == 0o600
-
-
-def test_a_launch_by_a_32_bit_program_is_reported():
-    """Its system calls raise no event, so there is neither entry nor argument."""
-    tap = Pairing(Host("/usr/bin/chmod", ["chmod", "u+s", "/x"]))
-    launch = _feed(tap, ("printf", "P 7 /usr/bin/chmod"), _return(7, 0, "chmod"))
-    assert launch.argv == ["chmod", "u+s", "/x"]
-    assert (launch.exe, launch.partial) == ("/usr/bin/chmod", True)
-
-
-def test_the_path_the_kernel_used_replaces_what_was_read_on_entry():
-    for on_entry in ("", "/usr/bin/harmless"):
-        launch = _feed(
-            Pairing(Host("/usr/bin/dash")),
-            *_enter(7, on_entry, "x.sh"),
-            ("printf", "P 7 /tmp/x.sh"),
-            _return(7, 0, "x.sh"),
-        )
-        assert launch.argv == ["/usr/bin/dash", "/tmp/x.sh"]
-
-
-def test_a_script_deep_down_is_still_known_by_its_path():
-    path = "/tmp/" + "d" * 240 + "/x.sh"
-    for argv, own_copy in (([path], []), (["x.sh"], ["/bin/sh", path])):
-        launch = _feed(
-            Pairing(Host("/usr/bin/dash", own_copy)),
-            *_enter(7, path[:199], *argv),
-            ("printf", f"P 7 {path[:199]}"),
-            _return(7, 0, "x.sh"),
-        )
-        assert launch.argv == ["/usr/bin/dash", path]
-
-
-def test_each_launch_has_one_success_and_failures_come_from_the_call():
-    success, failure = (
-        probe_source(0).split("sched_process_exec {")[1].split("sys_exit_execveat")
-    )
-    assert success.count('"X ') == 1 and "/args->ret != 0/" in failure

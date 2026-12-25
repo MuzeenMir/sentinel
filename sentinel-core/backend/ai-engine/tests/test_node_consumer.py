@@ -395,15 +395,20 @@ def test_a_batch_is_stored_and_acknowledged_as_one():
     assert r.xpending("node:events", "node-detector")["pending"] == 0
 
 
-def test_batches_grow_only_while_events_are_small():
+def test_a_batch_ends_at_a_number_of_events_or_of_bytes():
     r, c = _consumer()
-    conn, sizes = StrictConn(), []
-    for _ in range(9):
+    for _ in range(700):
         r.xadd("node:events", {"event": json.dumps({"comm": "ls"})})
-        c.process_once(conn, block_ms=1)
-        sizes.append(c.batch)
-    assert sizes[:3] == [20, 40, 80] and sizes[-1] == 500
-    huge = {"comm": "ls", "args": ["x" * 2**20]}
-    r.xadd("node:events", {"event": json.dumps(huge)})
-    c.process_once(conn, block_ms=1)
-    assert c.batch == 10
+    taken = []
+    handle = c._handle_entries
+    c._handle_entries = lambda conn, entries: taken.append(len(entries)) or handle(
+        conn, entries
+    )
+    c.process_once(StrictConn(), block_ms=1)
+    c.process_once(StrictConn(), block_ms=1)
+    assert taken == [500, 200]
+    huge = json.dumps({"comm": "ls", "args": ["x" * 2**20]})
+    for _ in range(60):
+        r.xadd("node:events", {"event": huge})
+    c.process_once(StrictConn(), block_ms=1)
+    assert taken[-1] == 20  # and no more than that is ever held at once

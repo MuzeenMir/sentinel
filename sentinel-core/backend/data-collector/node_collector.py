@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from pathlib import Path
 from typing import BinaryIO, Iterable
 
@@ -39,24 +40,43 @@ _LOST_KEY = "node:events:lost"
 logger = logging.getLogger("node_collector")
 
 
+# Our rule's key on a program start that succeeded.
+_STARTED_RE = re.compile(r"success=yes .*key=\"?sentinel_exec")
+_STILL_NEAR = 300  # lines
 _MAX_BUFFER = 1000  # lines held before emitting without an end of file
+
+
+def _id_key(event_id: str) -> tuple[int, int]:
+    millis, _, number = event_id.partition("-")
+    return int(millis), int(number or 0)
 
 
 def _split_last_event(lines: list[str]) -> tuple[list[str], list[str]]:
     """Split ``lines`` into (complete events, records of the newest event).
 
-    One audit event spans several records, and a read can land between them.
-    The newest event may still be missing records, so the caller holds it back.
+    One audit event spans several records, and a read can land between them. The
+    newest event may still be missing records, and so may any that started a program
+    and has no arguments yet: records of events at the same time are interleaved.
+    The caller holds those back.
     """
-    serial = next(
-        (m.group(1) for ln in reversed(lines) if (m := _SERIAL_RE.search(ln))), None
-    )
-    if serial is None:
+    serials = [m.group(1) if (m := _SERIAL_RE.search(ln)) else None for ln in lines]
+    newest = next((serial for serial in reversed(serials) if serial), None)
+    if newest is None:
         return lines, []
+    started, told, last = set(), set(), {}
+    for i, (line, serial) in enumerate(zip(lines, serials)):
+        last[serial] = i
+        if line.startswith("type=EXECVE"):
+            told.add(serial)
+        elif line.startswith("type=SYSCALL") and _STARTED_RE.search(line):
+            started.add(serial)
+    # Not for ever: on a busy host the log may never come to rest.
+    waiting = {
+        s for s in started - told if s and last[s] >= len(lines) - _STILL_NEAR
+    } | {newest}
     ready, held = [], []
-    for line in lines:
-        m = _SERIAL_RE.search(line)
-        (held if m and m.group(1) == serial else ready).append(line)
+    for line, serial in zip(lines, serials):
+        (held if serial in waiting else ready).append(line)
     return ready, held
 
 
@@ -93,6 +113,8 @@ class NodeCollector:
         self._bytes_since_trim = 0
         self._started = False
         self._next_beat = 0.0
+        # The newest event at each of the last trims, so [0] is maxlen events old.
+        self._marks: deque[str] = deque(maxlen=max(1, maxlen // _TRIM_EVERY) + 1)
 
     def _lost(self, why: str) -> None:
         now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -130,7 +152,9 @@ class NodeCollector:
         delay = 0.5
         while True:
             try:
-                # All or none, so that trying again repeats nothing.
+                if delay > 0.5 and (known := self._arrived(payloads[-1])):
+                    return known  # only the answer was lost
+                # All or none, and this is the only writer.
                 pipe = self.redis.pipeline(transaction=True)
                 for payload in payloads:
                     pipe.xadd(self.stream, {"event": payload})
@@ -140,64 +164,73 @@ class NodeCollector:
             time.sleep(delay)
             delay = min(delay * 2, 10.0)
 
+    def _arrived(self, payload: str) -> list[str] | None:
+        for event_id, fields in self.redis.xrevrange(self.stream, count=1):
+            if fields.get("event") == payload:
+                return [event_id]
+        return None
+
     def trim(self) -> None:
         """Bound the stream without discarding events the detector has not read.
 
         Trimming blindly would let anyone who can run many commands flush out
         the one that matters while the detector is slow or down.
         """
-        length = self.redis.xlen(self.stream)
+        needed = self._needed()
+        newest = self.redis.xrevrange(self.stream, count=1)
+        if newest:
+            self._marks.append(newest[0][0])
         if self._bytes() > self.max_bytes:
-            unread = self._unread()
-            if unread < length:
-                self.redis.xtrim(self.stream, maxlen=int(unread), approximate=False)
+            if needed:
+                self.redis.xtrim(self.stream, minid=needed, approximate=False)
             if (used := self._bytes()) > self.max_bytes:
                 length = self.redis.xlen(self.stream)
-                keep = int(length * self.max_bytes / used * 0.9)
-                logger.error(
-                    "EVENTS DROPPED: stream %s takes %d bytes and the detector is "
-                    "not keeping up; keeping the newest %d of %d events",
-                    self.stream,
-                    used,
-                    keep,
-                    length,
-                )
-                self.redis.xtrim(self.stream, maxlen=keep, approximate=False)
-                self._lost("the detector did not keep up")
+                self._drop(int(length * self.max_bytes / used * 0.9), length)
             return
-        if length <= self.maxlen:
-            return
-        if self._unread() <= self.maxlen:
-            self.redis.xtrim(self.stream, maxlen=self.maxlen, approximate=True)
-        elif length > self.hard_maxlen:
-            logger.error(
-                "EVENTS DROPPED: stream %s holds %d events and the detector is "
-                "not keeping up; discarding the oldest beyond %d",
-                self.stream,
-                length,
-                self.hard_maxlen,
-            )
-            self.redis.xtrim(self.stream, maxlen=self.hard_maxlen, approximate=True)
-            self._lost("the detector did not keep up")
+        if needed and len(self._marks) == self._marks.maxlen:
+            # The newest ``maxlen`` stay, for the chain worker to start from.
+            oldest = min(needed, self._marks[0], key=_id_key)
+            self.redis.xtrim(self.stream, minid=oldest, approximate=False)
+        if (length := self.redis.xlen(self.stream)) > self.hard_maxlen:
+            self._drop(self.hard_maxlen, length)
+
+    def _drop(self, keep: int, length: int) -> None:
+        logger.error(
+            "EVENTS DROPPED: the detector is not keeping up; keeping the newest %d "
+            "of %d events in %s",
+            keep,
+            length,
+            self.stream,
+        )
+        self.redis.xtrim(self.stream, maxlen=keep, approximate=False)
+        self._lost("the detector did not keep up")
 
     def _bytes(self) -> int:
         return self.redis.memory_usage(self.stream, samples=0) or 0
 
-    def _unread(self) -> float:
-        """Most events any consumer group still has to finish. Infinite when no
-        group exists yet or Redis cannot tell."""
-        groups = self.redis.xinfo_groups(self.stream)
-        if not groups:
-            return float("inf")
-        return max(
-            float("inf") if g.get("lag") is None else g["lag"] + g["pending"]
-            for g in groups
-        )
+    def _needed(self) -> str | None:
+        """The oldest event that some reader has not finished with, or the last one
+        that all have. None if there is no reader yet.
+
+        Not a count: after a crash, what a reader took and did not finish is older
+        than much of what it has done since.
+        """
+        ids = [
+            self.redis.xpending(self.stream, group["name"])["min"]
+            if group["pending"]
+            else group["last-delivered-id"]
+            for group in self.redis.xinfo_groups(self.stream)
+        ]
+        return min(ids, key=_id_key) if ids else None
 
     def feed_lines(self, lines: Iterable[str]) -> int:
         count = size = 0
         ready: list[str] = []
         for group in _group_by_serial(lines):
+            if group[0].startswith("type=SENTINEL_LOST "):
+                logger.error("EVENTS MISSED: the sensor could not keep up")
+                self._lost("the sensor could not keep up")
+                continue
             try:
                 event = parse_event(group)
             except Exception as exc:  # noqa: BLE001 - must not stop the rest

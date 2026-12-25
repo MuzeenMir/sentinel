@@ -252,7 +252,7 @@ class AlertNotifier:
                 for what, state in states.items()
                 if state.bad is (what not in told)
             ]
-            if lost and node_watch.is_news(lost[0], told["lost"]):
+            if lost and node_watch.is_news(lost[0], told):
                 news.append(("lost", *lost))
             key = f"health:{config['id']}"
             if news and key not in self.running and self._due(key):
@@ -269,6 +269,7 @@ class AlertNotifier:
                     event = node_watch.lost_event(since, over, self.watch.hostname)
                     adapter.deliver(event)
                     told["lost"] = since
+                    told["lost_sent"] = datetime.now(timezone.utc).isoformat()
                     store.set_health(self.redis, config["id"], told)
                     continue
                 adapter.deliver(
