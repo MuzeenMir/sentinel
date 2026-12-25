@@ -64,6 +64,9 @@ it sends one message, or opens one ticket.
 
 - An integration gets alerts raised after it was added, from its minimum
   severity up (high unless you change it).
+- An attack chain is sent too if it is worse than every alert in it, for example
+  when it was found from steps too ordinary to raise one. It is sent again only
+  if it gets worse.
 - Syslog, Splunk and Elastic get every alert. The others get at most 10 single
   messages at a time, then one summary with counts and the worst examples.
 - If a receiver is down, its alerts wait and are tried again, at first after 10
@@ -78,7 +81,7 @@ it sends one message, or opens one ticket.
 - Syslog over UDP cannot tell whether anything arrived. Use TCP if you can.
 - Mail needs STARTTLS or TLS with a certificate the system trusts.
 - Messages hold the summary, program, path, host and attack chain title, never
-  command arguments. The chain is often found after the alert was sent.
+  command arguments. An alert names its chain only if that was already found.
 - A webhook with a secret is signed: `X-Sentinel-Signature` is the hex
   HMAC-SHA256 of the request body.
 - Only the node's own tenant (`DEFAULT_TENANT_ID`) can see or change integrations.

@@ -31,6 +31,8 @@ class Database:
 
     def __init__(self):
         self.alerts = []
+        self.chains = {}
+        self.alerted = {}
         self.connections = 0
 
     def close(self):
@@ -56,6 +58,28 @@ class Database:
                     **fields,
                 }
             )
+
+    def chain(self, name, severity, *merged, alerts=()):
+        """A new or changed chain, and how severe the alerts in it are."""
+        for other in merged:
+            del self.chains[other]
+        self.alerted[name] = set(alerts)
+        self.chains[name] = {
+            "type": "attack_chain",
+            "id": name,
+            "severity": severity,
+            "description": "Execution → Persistence",
+            "hostname": "from the host",
+            "timestamp": "2026-12-24T10:00:00+00:00",
+            "steps": 3,
+            "merged": list(merged),
+        }
+
+    def open_chains(self, _conn):
+        return list(self.chains.values())
+
+    def alert_severities(self, _conn, chain_ids):
+        return {chain_id: self.alerted[chain_id] for chain_id in chain_ids}
 
     def newest_id(self, _conn):
         return self.alerts[-1]["id"] if self.alerts else 0
@@ -88,7 +112,13 @@ class Node:
         self.down = set()
         self.refuses = lambda event: False
         self.stumbles = lambda event: False
-        for name in ("newest_id", "fetch", "digest"):
+        for name in (
+            "newest_id",
+            "fetch",
+            "digest",
+            "open_chains",
+            "alert_severities",
+        ):
             monkeypatch.setattr(
                 alert_notifier.node_alerts, name, getattr(self.database, name)
             )
@@ -388,7 +418,7 @@ def test_a_removed_integration_leaves_nothing_behind(node):
     store.remove(node.redis, key)
     store.set_cursor(node.redis, key, 1)  # by a delivery that was still running
     node.cycle()
-    assert store.snapshot(node.redis) == store.Snapshot([], {}, {})
+    assert store.snapshot(node.redis) == store.Snapshot([], {}, {}, {})
 
 
 def test_an_unknown_type_is_reported(node, monkeypatch):
@@ -414,3 +444,104 @@ def test_the_worker_beats_while_the_stores_are_away(node, tmp_path):
 def test_the_database_is_left_alone_without_integrations(node):
     node.cycle()
     assert node.database.connections == 0
+
+
+# --- attack chains --------------------------------------------------------------
+
+
+def told(node, key=IDS[0]):
+    return [(e["id"], e["severity"]) for e in node.received.get(key, [])]
+
+
+@pytest.fixture
+def watched(node):
+    """A node with one integration that has seen what there is so far."""
+    node.database.chain("old", "critical")
+    node.add()
+    node.cycle()
+    assert told(node) == []
+    return node
+
+
+def test_a_chain_found_without_an_alert_is_sent_once(watched, tmp_path):
+    watched.database.chain("a", "high")
+    watched.cycle()
+    watched.start(tmp_path)
+    watched.cycle()
+    assert told(watched) == [("a", "high")]
+    (event,) = watched.received[IDS[0]]
+    assert (event["type"], event["steps"]) == ("attack_chain", 3)
+    assert "merged" not in event
+
+
+def test_a_chain_is_sent_again_only_when_it_gets_worse(watched):
+    for severity in ("medium", "high", "high", "critical", "high"):
+        watched.database.chain("a", severity)
+        watched.cycle()
+    assert told(watched) == [("a", "high"), ("a", "critical")]
+    first, second = watched.received[IDS[0]]
+    assert first["alert_id"] != second["alert_id"]  # or mail would drop it
+
+
+def test_a_chain_no_worse_than_its_alerts_is_not_sent_as_well(watched):
+    watched.database.chain("a", "high", alerts=["high"])
+    watched.cycle()
+    assert told(watched) == []
+    watched.database.chain("a", "critical", alerts=["high", "medium"])
+    watched.cycle()
+    assert told(watched) == [("a", "critical")]
+
+
+def test_chains_that_turn_out_to_be_one_are_not_news(watched):
+    watched.database.chain("a", "high")
+    watched.cycle()
+    watched.database.chain("b", "high", "a")
+    watched.cycle()
+    assert told(watched) == [("a", "high")]
+    watched.database.chain("b", "critical")
+    watched.cycle()
+    assert told(watched)[1:] == [("b", "critical")]
+
+
+def test_a_chain_waits_for_a_receiver_that_is_down(watched):
+    watched.down.add(IDS[0])
+    watched.database.chain("a", "high")
+    watched.cycle()
+    assert watched.status()["last_error"]
+    watched.down.clear()
+    watched.cycle(60)
+    assert told(watched) == [("a", "high")]
+    assert "last_error" not in watched.status()
+
+
+def test_many_chains_become_ten_messages_and_a_summary(watched):
+    watched.add(1, kind="syslog", cursor=0)
+    watched.cycle()
+    for number in range(13):
+        watched.database.chain(f"h{number}", "high")
+    watched.database.chain("worst", "critical")
+    watched.cycle()
+    watched.cycle()
+    *singles, digest = watched.received[IDS[0]]
+    assert len(singles) == 10 and singles[0]["id"] == "worst"
+    assert digest["description"] == "4 more attack chains: 4 high"
+    assert len(digest["examples"]) == 4
+    assert len(watched.received[IDS[1]]) == 14
+
+
+def test_a_refused_chain_is_sent_without_text_from_the_host(watched):
+    watched.refuses = lambda event: "hostname" in event
+    watched.database.chain("a", "high")
+    watched.cycle()
+    (event,) = watched.received[IDS[0]]
+    assert event["id"] == "a" and "from the host" not in json.dumps(event)
+    assert watched.status()["reduced"] == 1
+
+
+def test_chains_that_ended_are_forgotten(watched):
+    watched.database.chain("a", "high")
+    watched.cycle()
+    del watched.database.chains["old"]
+    watched.database.chain("b", "high")
+    watched.cycle()
+    assert store.snapshot(watched.redis).chains[IDS[0]] == {"a": "high", "b": "high"}
