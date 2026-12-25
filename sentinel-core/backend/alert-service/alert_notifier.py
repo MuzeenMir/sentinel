@@ -206,16 +206,16 @@ class AlertNotifier:
         store.forget_removed(self.redis, seen)
         if not seen.configs:
             return
-        read = failed = None
+        failed: Exception | None = None
         try:
             with closing(self.db_connect()) as conn:
-                read = node_alerts.newest_id(conn), node_alerts.open_chains(conn)
+                newest = node_alerts.newest_id(conn)
+                chains = node_alerts.open_chains(conn)
         except Exception as exc:  # noqa: BLE001 - which is itself worth telling
             failed = exc
         self._tell_health(seen, self.watch.look(database_answers=failed is None))
-        if read is None:
+        if failed is not None:
             raise failed
-        newest, chains = read
         for config in seen.configs:
             key = config["id"]
             cursor = seen.cursors.get(key)
