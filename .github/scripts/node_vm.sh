@@ -110,6 +110,17 @@ PY
   echo "integration still there, and it can be decrypted"
 }
 
+# On x86, a 32-bit program starts others by call numbers of its own.
+alert_from_32_bit() {
+  file=$(mktemp)
+  python3 ~/elf32.py ~/start32 "$(command -v chmod)" u+s "$file"
+  ~/start32
+  [[ -u "$file" ]] || { echo "this kernel runs no 32-bit programs"; return 0; }
+  noticed32() { [[ $(query "select count(*) from node_alerts where summary like '%setuid%' and detail::text like '%$file%'") -ge 1 ]]; }
+  patiently 45 noticed32 || { echo "what a 32-bit program started went unseen"; return 1; }
+  echo "seen, although a 32-bit program started it"
+}
+
 block() {
   as_admin <<'PY'
 status, body = call("POST", "/api/v1/containment/address", {
@@ -251,7 +262,8 @@ guest 'sudo current/sentinel-core/deploy/node/sentinel-node install'
 if [[ -n "$previous" ]]; then tool nothing_lost; fi
 if [[ "$had_block" ]]; then tool still_blocked; else tool block; fi
 guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'
-tool 'alert; remember'
+guest 'cat > elf32.py' <.github/scripts/elf32.py
+tool 'alert; alert_from_32_bit; remember'
 
 if [[ "${OFFLINE:-}" == yes ]]; then
   step "Add a language model and take the network away"

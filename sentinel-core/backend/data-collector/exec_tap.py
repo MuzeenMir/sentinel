@@ -27,18 +27,31 @@ OUT_PATH = os.environ.get("AUDIT_LOG_PATH", "/host/audit/audit.log")
 MAX_LOG_BYTES = int(os.environ.get("EXEC_TAP_MAX_LOG_BYTES", str(64 * 1024 * 1024)))
 _SEP = "\x1f"
 _JOIN_MAX_ARGS, _JOIN_MAX_BYTES = 16, 1000  # what bpftrace's join() keeps
+_MAX_PATH = 200  # the longest string this bpftrace can take; 64 unless told
 _MAX_CMDLINE = 65_536  # so that one command cannot flush the log
 _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 
 # Strings from the process come last in each message, and bpftrace emits every
 # message as one JSON record, so no argument can pass for a field or a record.
+#
+# The scheduler reports every success, whoever started what. The syscall
+# tracepoints do not: they are silent while a process is a 32-bit one, on entry or
+# on return. They add the arguments, and say when a launch failed.
 _PROBE = r"""
 tracepoint:syscalls:sys_enter_execve, tracepoint:syscalls:sys_enter_execveat {
   printf("E %%d %%s", tid, str(args->filename)); join(args->argv, "\x1f");
 }
-tracepoint:syscalls:sys_exit_execve, tracepoint:syscalls:sys_exit_execveat {
-  printf("X %%d %%d %%d %%d %%d %%d %%s", tid, args->ret, %(pid)s, %(ppid)s,
+tracepoint:sched:sched_process_exec {
+  // The thread that asked; it has the pid of the whole process by now. Read once,
+  // because the kernel rejects what two reads are compiled into.
+  $asked = args->old_pid;
+  printf("P %%d %%s", $asked, str(args->filename));
+  printf("X %%d %%d %%d %%d %%d %%d %%s", $asked, 0, %(pid)s, %(ppid)s,
          curtask->sessionid, uid, comm);
+}
+tracepoint:syscalls:sys_exit_execve, tracepoint:syscalls:sys_exit_execveat
+/args->ret != 0/ {
+  printf("X %%d %%d %%d %%d %%d %%d %%s", tid, args->ret, 0, 0, 0, uid, comm);
 }
 """
 
@@ -139,6 +152,14 @@ class Pairing:
                 self._entered.clear()
             self._entered[int(tid)] = (path, [])
             self._awaiting = int(tid)
+        elif kind == "printf" and data.startswith("P "):
+            # The kernel's own copy of the path. What was read on entry may be
+            # empty, and the process could have changed it since. A launch from a
+            # file descriptor has none, only a made-up name.
+            _, tid, path = data.split(" ", 2)
+            seen, argv = self._entered.get(int(tid), ("", []))
+            made_up = path.startswith("/dev/fd/")
+            self._entered[int(tid)] = (seen if made_up else path, argv)
         elif kind == "printf" and data.startswith("X "):
             return self._returned(data)
         elif kind == "lost_events":
@@ -157,6 +178,17 @@ class Pairing:
         full, _ = self._proc.argv(pid)
         return (full if full and _extends(full, argv) else argv), True
 
+    def _whole(self, path: str, pid: int, argv: list[str]) -> str:
+        """``path``, completed if it was too long to be reported in full.
+
+        A script's is found again as its first argument, or after the interpreter
+        in the process's own copy.
+        """
+        if _size(path) < _MAX_PATH - 1:
+            return path
+        candidates = argv[:1] + self._proc.argv(pid)[0][1:3]
+        return next((c for c in candidates if c.startswith(path)), path)
+
     def _returned(self, data: str) -> Launch | None:
         fields = data.split(" ", 7)
         tid, ret, pid, ppid, ses, uid = (int(f) for f in fields[1:7])
@@ -169,6 +201,7 @@ class Pairing:
         exe = self._proc.link(pid, "exe") or path or f"[{name}]"
         argv, partial = self._complete(pid, argv)
         argv = argv or [path or name]
+        path = self._whole(path, pid, argv)
         base = os.path.basename
         # For a "#!" script the kernel runs the interpreter with the script as
         # its argument, but names the process after the script.
@@ -244,6 +277,7 @@ class Probe:  # pragma: no cover - needs bpftrace and privileges
             encoding="utf-8",
             errors="surrogateescape",
             bufsize=1,
+            env={**os.environ, "BPFTRACE_STRLEN": str(_MAX_PATH)},
         )
 
     def launches(self) -> Iterator[Launch]:

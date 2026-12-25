@@ -1,9 +1,8 @@
 # Sentinel Dragon-Scale — auditd ruleset for the offline node detection spine.
 #
 # Scope: process-execution telemetry only. node_collector tails audit.log and
-# auditd_source.parse_event consumes execve/execveat records exclusively
-# (_EXECVE_SYSCALLS = {59, 322, execve, execveat}); rules for other syscalls
-# would emit records the pipeline silently drops.
+# auditd_source.parse_event takes every record with this key for the start of a
+# program, so do not use the key in rules for anything else.
 #
 # Install: copy to /etc/audit/rules.d/sentinel.rules, then `augenrules --load`
 # (or restart auditd). Verify with: auditctl -l | grep sentinel_exec

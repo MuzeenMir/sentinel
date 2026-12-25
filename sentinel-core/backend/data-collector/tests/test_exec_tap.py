@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from auditd_source import parse_event
-from exec_tap import Launch, Log, Pairing, render
+from exec_tap import Launch, Log, Pairing, probe_source, render
 
 
 class Host:
@@ -154,3 +154,41 @@ def test_log_rotates_and_is_private(tmp_path):
     assert path.stat().st_size <= 200
     assert (tmp_path / "audit" / "audit.log.1").exists()
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_launch_by_a_32_bit_program_is_reported():
+    """Its system calls raise no event, so there is neither entry nor argument."""
+    tap = Pairing(Host("/usr/bin/chmod", ["chmod", "u+s", "/x"]))
+    launch = _feed(tap, ("printf", "P 7 /usr/bin/chmod"), _return(7, 0, "chmod"))
+    assert launch.argv == ["chmod", "u+s", "/x"]
+    assert (launch.exe, launch.partial) == ("/usr/bin/chmod", True)
+
+
+def test_the_path_the_kernel_used_replaces_what_was_read_on_entry():
+    for on_entry in ("", "/usr/bin/harmless"):
+        launch = _feed(
+            Pairing(Host("/usr/bin/dash")),
+            *_enter(7, on_entry, "x.sh"),
+            ("printf", "P 7 /tmp/x.sh"),
+            _return(7, 0, "x.sh"),
+        )
+        assert launch.argv == ["/usr/bin/dash", "/tmp/x.sh"]
+
+
+def test_a_script_deep_down_is_still_known_by_its_path():
+    path = "/tmp/" + "d" * 240 + "/x.sh"
+    for argv, own_copy in (([path], []), (["x.sh"], ["/bin/sh", path])):
+        launch = _feed(
+            Pairing(Host("/usr/bin/dash", own_copy)),
+            *_enter(7, path[:199], *argv),
+            ("printf", f"P 7 {path[:199]}"),
+            _return(7, 0, "x.sh"),
+        )
+        assert launch.argv == ["/usr/bin/dash", path]
+
+
+def test_each_launch_has_one_success_and_failures_come_from_the_call():
+    success, failure = (
+        probe_source(0).split("sched_process_exec {")[1].split("sys_exit_execveat")
+    )
+    assert success.count('"X ') == 1 and "/args->ret != 0/" in failure

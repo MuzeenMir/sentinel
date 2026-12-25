@@ -11,6 +11,8 @@ on:
     paths:
       - .github/scripts/node_vm.sh
       - .github/scripts/offline_check.py
+      - .github/scripts/elf32.py
+      - sentinel-core/backend/data-collector/**
       - .github/workflows/node-hosts.yml
       - sentinel-core/deploy/**
       - sentinel-core/docker-compose.yml
