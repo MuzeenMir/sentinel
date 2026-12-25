@@ -1,0 +1,65 @@
+name: node-hosts
+
+# node-acceptance runs on GitHub's own Ubuntu image, which already has Docker
+# and cannot be rebooted. This starts from the systems people really have.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/scripts/node_vm.sh
+      - .github/workflows/node-hosts.yml
+      - sentinel-core/deploy/**
+      - sentinel-core/docker-compose.yml
+      - sentinel-core/scripts/generate_env.sh
+      - sentinel-core/backend/migrations/**
+  workflow_dispatch:
+
+concurrency:
+  group: node-hosts-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  node-hosts:
+    name: ${{ matrix.host }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: ubuntu-24.04, upgraded from the last release
+            image: https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
+            upgrade: true
+          - host: ubuntu-22.04
+            image: https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img
+          - host: ubuntu-26.04
+            image: https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
+          - host: debian-13
+            image: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare for virtual machines
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          sudo chmod 666 /dev/kvm
+      - name: Install, reboot, uninstall
+        env:
+          IMAGE: ${{ matrix.image }}
+          UPGRADE: ${{ matrix.upgrade }}
+        run: |
+          previous=""
+          if [ "$UPGRADE" = true ]; then
+            # On a release commit itself, the tag before it.
+            previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
+          fi
+          .github/scripts/node_vm.sh "$IMAGE" "$previous"
