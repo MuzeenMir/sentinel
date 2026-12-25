@@ -125,7 +125,7 @@ export function AuditLog() {
                   Audit Statistics
                 </h2>
                 <span className="text-sm text-slate-400">
-                  Retention: {statsQuery.data.retention_days} days
+                  Entries are never deleted
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

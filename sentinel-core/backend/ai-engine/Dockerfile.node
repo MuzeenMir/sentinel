@@ -10,7 +10,7 @@ COPY ai-engine/requirements-node.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements-node.lock
 
 COPY ai-engine/node_scoring.py ai-engine/node_consumer.py ai-engine/chain_worker.py \
-     ai-engine/expected.py ./
+     ai-engine/expected.py ai-engine/retention.py ./
 COPY ai-engine/chains/ chains/
 
 USER sentinel

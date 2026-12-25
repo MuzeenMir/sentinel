@@ -93,6 +93,18 @@ is expected" on its alert and give a reason and an end date.
 
 If you can, let the job use a directory of its own instead.
 
+## Delete old alerts
+
+Alerts and attack chains are kept until you say otherwise. To delete them after a
+while, put a number of days, 30 or more, in `/opt/sentinel/.env`:
+
+```
+NODE_RETENTION_DAYS=365
+```
+
+Then run `sudo sentinel-node start`. They are deleted for good, handled or not, so
+take a backup first if you may need them. The audit log is never deleted.
+
 ## Send alerts elsewhere
 
 In the console, open "SIEM / Integrations" and add Slack, email, a webhook,

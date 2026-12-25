@@ -16,6 +16,7 @@ import redis
 from chains.redact import redact_args
 from expected import Expected, count as count_uses
 from node_scoring import HostEventScorer
+from retention import Retention, days_from
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +242,10 @@ class NodeConsumer:
 
     def run(self, conn) -> None:  # pragma: no cover - long-running loop
         self.ensure_group()
+        retention = Retention(days_from(os.environ.get("NODE_RETENTION_DAYS", "")))
         while True:
             self.poll_cycle(conn)
+            retention.step(conn)
             Path("/tmp/consumer-heartbeat").touch()
 
 
