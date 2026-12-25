@@ -5,6 +5,9 @@
 #   node_vm.sh IMAGE_URL [PREVIOUS_TAG]
 #
 # With PREVIOUS_TAG, that release is installed first and then upgraded to HEAD.
+# With OFFLINE=yes in the environment, a language model is added, and from the
+# reboot on the machine has no network. Alerts have to be explained there, and
+# no container may have tried to reach anything.
 # Needs KVM, qemu-system-x86, qemu-utils and cloud-image-utils.
 set -euo pipefail
 
@@ -119,9 +122,62 @@ TOOL
 }
 tool() { guest "$(guest_tool); $*"; }
 
+# Drops and counts whatever would leave the machine, except our own ssh. The
+# counters tell apart Sentinel's containers and the names Docker looks up for
+# them, as root, from what Ubuntu itself wants, such as the time.
+unplug_at_boot() {
+  guest 'sudo bash -s' <<'UNPLUG'
+set -euo pipefail
+card=$(ip -o route get 1.1.1.1 | sed 's/.* dev \([^ ]*\).*/\1/')
+cat >/etc/unplugged.nft <<NFT
+table inet unplugged {
+  counter containers { }
+  counter others { }
+  chain forward {
+    type filter hook forward priority -300;
+    oifname "$card" counter name containers log prefix "container: " drop
+  }
+  chain output {
+    type filter hook output priority -300;
+    oifname "$card" ip daddr 10.0.2.2 tcp sport 22 accept
+    oifname "$card" meta skuid 0 udp dport 53 counter name containers log prefix "container: " drop
+    oifname "$card" counter name others drop
+  }
+}
+NFT
+cat >/etc/systemd/system/unplugged.service <<'UNIT'
+[Unit]
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/unplugged.nft
+[Install]
+WantedBy=multi-user.target
+UNIT
+nft -c -f /etc/unplugged.nft
+systemctl enable unplugged
+UNPLUG
+}
+unplugged() {
+  guest '! timeout 5 bash -c "</dev/tcp/1.1.1.1/443" 2>/dev/null'
+  echo "the machine has no network"
+}
+nothing_sent() {
+  local packets
+  packets=$(guest "sudo nft list counter inet unplugged containers | sed -n 's/.*packets \([0-9]*\).*/\1/p'")
+  echo "packets that containers tried to send: $packets"
+  [[ "$packets" == 0 ]] || { guest 'sudo journalctl -k --no-pager | grep "container: " | tail -20'; return 1; }
+}
+
 show_logs() {
   guest 'sudo docker compose --project-directory /opt/sentinel ps -a
          sudo docker compose --project-directory /opt/sentinel logs --tail 40
+         sudo docker logs --tail 60 sentinel-triage-worker
+         sudo docker logs --tail 60 sentinel-local-llm
          sudo journalctl -u sentinel -u docker -u auditd --no-pager -n 60' || true
 }
 finish() {
@@ -157,6 +213,12 @@ if [[ "$had_block" ]]; then tool still_blocked; else tool block; fi
 guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'
 tool 'alert; remember'
 
+if [[ "${OFFLINE:-}" == yes ]]; then
+  step "Add a language model and take the network away"
+  guest 'sudo sentinel-node add-model' 2>&1 | grep -v 'Downloading\|Extracting'
+  unplug_at_boot
+fi
+
 step "Reboot"
 before=$(guest cat /proc/sys/kernel/random/boot_id)
 guest 'sudo systemctl reboot' || true
@@ -166,6 +228,13 @@ wait_for 300 rebooted
 guest 'sudo sentinel-node doctor'
 tool 'nothing_lost; still_blocked; alert'
 guest 'sudo python3 /opt/sentinel/deploy/node/containment_check.py'
+
+if [[ "${OFFLINE:-}" == yes ]]; then
+  step "Explain and act on an alert without a network"
+  unplugged
+  guest 'sudo python3 -' <.github/scripts/offline_check.py
+  nothing_sent
+fi
 
 step "Uninstall"
 guest 'sudo sentinel-node uninstall --purge'

@@ -57,7 +57,8 @@ ALERT_COLS = (
 #              capped) so an outage of any length never permanently abandons
 #              the alerts raised during it.
 # Fresh (untriaged) alerts sort before retries so erroring rows can never
-# starve new detections out of the batch.
+# starve new detections out of the batch. Among those the worst and newest come
+# first: without a GPU a backlog can take hours, and nobody waits for the oldest.
 _SELECT_SQL = (
     "SELECT "
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
@@ -68,7 +69,8 @@ _SELECT_SQL = (
     + " OR (t.status = 'error' AND t.updated_at <"
     + " CURRENT_TIMESTAMP - make_interval(secs =>"
     + " LEAST(%s, %s * POWER(2, t.attempts))))"
-    + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE, a.id LIMIT %s"
+    + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE,"
+    + " (a.severity <> 'critical'), a.id DESC LIMIT %s"
 )
 
 # Alerts that warrant containment and have nothing to approve yet. Not limited
@@ -129,6 +131,7 @@ _UPSERT_SQL = """
 """
 
 _RATIONALE_MAX = 500
+_ANSWER_TOKENS = 400  # several times what the few sentences asked for take
 
 
 def _inference_enabled() -> bool:
@@ -191,7 +194,7 @@ class TriageWorker:
     ):
         self.db_connect = db_connect or _default_db_connect
         self.context_factory = context_factory or _default_context
-        self.batch_size = batch_size or int(os.environ.get("TRIAGE_BATCH_SIZE", "5"))
+        self.batch_size = batch_size or int(os.environ.get("TRIAGE_BATCH_SIZE", "1"))
         self.max_attempts = max_attempts or int(
             os.environ.get("TRIAGE_MAX_ATTEMPTS", "3")
         )
@@ -269,7 +272,7 @@ class TriageWorker:
             }
         ]
         result = ctx.copilot.run(
-            system=render("system"),
+            system=render("triage_system"),
             user_message=render(
                 "triage",
                 record_id=record_id,
@@ -280,6 +283,8 @@ class TriageWorker:
                 summary=alert.get("summary") or "n/a",
             ),
             prefetched=prefetched,
+            use_tools=False,
+            max_tokens=_ANSWER_TOKENS,
         )
         if not result.grounded:
             return {
@@ -415,6 +420,7 @@ class TriageWorker:
         ctx = self.context_factory() if explain else offers
         triaged = 0
         for alert in alerts:
+            started = time.monotonic()
             try:
                 triage = self.triage_alert if explain else self.unexplained
                 outcome = triage(ctx, alert)
@@ -434,6 +440,14 @@ class TriageWorker:
             # Beat inside the batch: one slow local-inference call must not
             # push the heartbeat past the healthcheck's stale threshold.
             self._heartbeat()
+            if explain:
+                logger.info(
+                    "alert %s: %s after %.0fs%s",
+                    alert["id"],
+                    "explained" if outcome["grounded"] else "NOT explained",
+                    time.monotonic() - started,
+                    f" ({outcome['error']})" if outcome["error"] else "",
+                )
             if outcome["status"] == "triaged":
                 triaged += 1
         return triaged
@@ -466,8 +480,8 @@ class TriageWorker:
             interval,
         )
         while True:
-            self.cycle()
-            time.sleep(interval)
+            if not self.cycle():
+                time.sleep(interval)
 
 
 if __name__ == "__main__":

@@ -98,7 +98,13 @@ class Copilot:
         system: str,
         user_message: str,
         prefetched: Optional[list[dict]] = None,
+        use_tools: bool = True,
+        max_tokens: Optional[int] = None,
     ) -> CopilotResult:
+        """``use_tools=False`` is for when ``prefetched`` is all there is to say.
+        Describing the tools is most of the prompt, which a CPU has to read again
+        for every question.
+        """
         valid_ids: set[str] = set()
         proposals: list[dict] = []
         tool_results: list[dict] = []
@@ -133,7 +139,8 @@ class Copilot:
                 resp = self.client.complete(
                     system=system,
                     messages=messages,
-                    tools=self.registry.definitions(),
+                    tools=self.registry.definitions() if use_tools else None,
+                    max_tokens=max_tokens,
                 )
             for key in usage_total:
                 usage_total[key] += resp.usage.get(key, 0)

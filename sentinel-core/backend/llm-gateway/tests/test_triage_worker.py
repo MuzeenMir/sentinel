@@ -103,9 +103,14 @@ class FakeCopilot:
         self._results = list(results)
         self.runs = []
 
-    def run(self, system, user_message, prefetched=None):
+    def run(self, system, user_message, prefetched=None, **limits):
         self.runs.append(
-            {"system": system, "user_message": user_message, "prefetched": prefetched}
+            {
+                "system": system,
+                "user_message": user_message,
+                "prefetched": prefetched,
+                **limits,
+            }
         )
         out = self._results.pop(0)
         if isinstance(out, Exception):
@@ -197,6 +202,9 @@ def test_poll_once_stores_grounded_triage_with_citations_and_proposal():
     prefetched = copilot.runs[0]["prefetched"]
     assert prefetched[0]["record_ids"] == ["node_alert:2"]
     assert prefetched[0]["ok"] is True
+    # All it needs is in the prompt: tools would only make it longer.
+    assert copilot.runs[0]["use_tools"] is False
+    assert copilot.runs[0]["max_tokens"] <= 500
     # The stored row carries the cited triage.
     (sql, params) = _upserts(conn)[0]
     row = dict(zip(worker.upsert_cols, params))
@@ -341,7 +349,10 @@ def test_fetch_orders_fresh_alerts_before_retries():
     worker.fetch_untriaged(conn)
 
     sql, _params = conn.executed[0]
-    assert "ORDER BY (t.status IN ('failed', 'error')) IS TRUE, a.id" in sql
+    assert (
+        "ORDER BY (t.status IN ('failed', 'error')) IS TRUE,"
+        " (a.severity <> 'critical'), a.id DESC" in sql
+    )
 
 
 def test_poll_once_heartbeats_after_each_alert(tmp_path):

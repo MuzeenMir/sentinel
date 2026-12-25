@@ -699,7 +699,7 @@ services:
       # default tenant), same as the gateway.
       - DEFAULT_TENANT_ID=${DEFAULT_TENANT_ID:-1}
       - TRIAGE_POLL_SECONDS=${TRIAGE_POLL_SECONDS:-10}
-      - TRIAGE_BATCH_SIZE=${TRIAGE_BATCH_SIZE:-5}
+      - TRIAGE_BATCH_SIZE=${TRIAGE_BATCH_SIZE:-1}
       # Transient-error retry backoff (base * 2^attempts, capped): an LLM
       # outage delays triage instead of permanently abandoning it.
       - TRIAGE_RETRY_BASE_SECONDS=${TRIAGE_RETRY_BASE_SECONDS:-30}

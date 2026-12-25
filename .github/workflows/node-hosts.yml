@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - .github/scripts/node_vm.sh
+      - .github/scripts/offline_check.py
       - .github/workflows/node-hosts.yml
       - sentinel-core/deploy/**
       - sentinel-core/docker-compose.yml
@@ -39,6 +40,9 @@ jobs:
           - host: ubuntu-22.04, upgraded from 2.0.0
             image: https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img
             upgrade: v2.0.0
+          - host: ubuntu-24.04, offline with a language model
+            image: https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
+            offline: 'yes'
           - host: ubuntu-26.04
             image: https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
           - host: debian-13
@@ -57,6 +61,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           UPGRADE: ${{ matrix.upgrade }}
+          OFFLINE: ${{ matrix.offline }}
         run: |
           if [ "$UPGRADE" = last ]; then
             # On a release commit itself, the tag before it.

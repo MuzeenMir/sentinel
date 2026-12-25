@@ -10,7 +10,13 @@ class FakeClient:
         self.calls = []
 
     def complete(self, system, messages, tools=None, model=None, max_tokens=None):
-        self.calls.append({"messages": [dict(m) for m in messages]})
+        self.calls.append(
+            {
+                "messages": [dict(m) for m in messages],
+                "tools": tools,
+                "max_tokens": max_tokens,
+            }
+        )
         return self._responses.pop(0)
 
 
@@ -48,6 +54,16 @@ def test_single_turn_without_tools_is_grounded():
     assert result.grounded is True
     assert result.text == "How can I help with this incident?"
     assert result.iterations == 1
+
+
+def test_tools_can_be_left_out():
+    client = FakeClient([_resp(text="Seen [a:1]."), _resp(text="Seen [a:1].")])
+    cop = Copilot(client=client, registry=FakeRegistry({"look": {}}))
+    known = [{"tool": "t", "ok": True, "result": {}, "record_ids": ["a:1"]}]
+    cop.run("s", "hi", prefetched=known)
+    cop.run("s", "hi", prefetched=known, use_tools=False, max_tokens=9)
+    assert [t["name"] for t in client.calls[0]["tools"]] == ["look"]
+    assert (client.calls[1]["tools"], client.calls[1]["max_tokens"]) == (None, 9)
 
 
 def test_tool_use_then_grounded_answer():
