@@ -1,7 +1,8 @@
 import os
 import re
 
-from auditd_source import _EXECVE_SYSCALLS, parse_event, _parse_kv, _parse_msg_ts
+import pytest
+from auditd_source import _EXECVE_NAMES, parse_event, _parse_kv, _parse_msg_ts
 
 _RULES = os.path.abspath(
     os.path.join(
@@ -86,7 +87,7 @@ def test_unparseable_timestamp_is_empty_not_fabricated():
 
 def test_rules_artifact_only_arms_syscalls_the_parser_consumes():
     """deploy/audit/sentinel.rules and parse_event are a contract: rules for
-    syscalls outside _EXECVE_SYSCALLS emit records the pipeline silently
+    syscalls outside _EXECVE_NAMES emit records the pipeline silently
     drops. Adding a syscall to the ruleset requires teaching the parser first.
     """
     with open(_RULES) as fh:
@@ -97,7 +98,7 @@ def test_rules_artifact_only_arms_syscalls_the_parser_consumes():
         assert m, f"audit rule without a syscall filter: {rule}"
         for syscall in m.group(1).split(","):
             assert (
-                syscall in _EXECVE_SYSCALLS
+                syscall in _EXECVE_NAMES
             ), f"{syscall!r} armed in sentinel.rules but parse_event drops it"
         assert "-k sentinel_exec" in rule, rule
 
@@ -186,3 +187,28 @@ def test_an_argument_cannot_pass_for_another():
         [_SYSCALL, f'type=EXECVE {_EXEC} argc=2 a0="nc" a1="a0=ls,a2=x"']
     )
     assert event["args"] == ["nc", "a0=ls,a2=x"]
+
+
+@pytest.mark.parametrize(
+    "arch, number, key, seen",
+    [
+        ("c000003e", 59, "", True),
+        ("c000003e", 322, "", True),
+        ("40000003", 11, "", True),  # by a 32-bit program on the same host
+        ("40000003", 358, "", True),
+        ("c00000b7", 221, "", True),
+        ("C00000B7", 281, "", True),
+        ("c000003e", 11, "", False),  # there it is munmap
+        ("40000003", 59, "", False),
+        ("c00000b7", 59, "", False),
+        ("c00000f3", 221, "sentinel_exec", True),  # an architecture not listed
+        ("c000003e", 90, "other", False),
+    ],
+)
+def test_program_starts_are_known_by_architecture(arch, number, key, seen):
+    line = (
+        f"type=SYSCALL msg=audit(1.0:1): arch={arch} syscall={number} success=yes "
+        f'pid=2 uid=0 comm="nc" exe="/usr/bin/nc" key="{key}"'
+    )
+    execve = 'type=EXECVE msg=audit(1.0:1): argc=1 a0="nc"'
+    assert (parse_event([line, execve]) is not None) is seen

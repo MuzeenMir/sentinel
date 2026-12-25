@@ -12,8 +12,17 @@ _MSG_TS_RE = re.compile(r"audit\((\d+)\.(\d+):(\d+)\)")
 _ARG_RE = re.compile(r'(?:^|\s)a(\d+)(?:\[(\d+)\])?=(?:"([^"]*)"|(\S+))')
 _ARGC_RE = re.compile(r"\sargc=(\d+)")
 _HEX_RE = re.compile(r"^(?:[0-9a-fA-F]{2})+$")
-# x86_64 execve=59, execveat=322; auditd may also render the name when interpreted.
-_EXECVE_SYSCALLS = {"59", "322", "execve", "execveat"}
+# The numbers of execve and execveat differ by architecture, and a 64-bit kernel
+# also runs 32-bit programs, which use theirs. Without ``arch``: from exec-tap.
+_EXECVE_SYSCALLS = {
+    "": {"59", "322"},
+    "c000003e": {"59", "322"},  # x86-64
+    "40000003": {"11", "358"},  # 32-bit x86
+    "c00000b7": {"221", "281"},  # 64-bit ARM
+    "40000028": {"11", "387"},  # 32-bit ARM
+}
+_EXECVE_NAMES = {"execve", "execveat"}  # as auditd may write them
+_RULE_KEY = "sentinel_exec"  # of deploy/audit/sentinel.rules
 _MAX_RAW = 16384  # for reading by people; args are always kept whole
 _UNSET_SESSION = 4294967295
 _HOSTNAME = socket.gethostname()
@@ -100,6 +109,19 @@ def _decode_args(execve_lines: list[str]) -> tuple[list[str], bool]:
     return args, argc is not None and not whole
 
 
+def _is_exec(record: dict[str, tuple[str, bool]]) -> bool:
+    def value(name: str) -> str:
+        return record.get(name, ("", False))[0]
+
+    # Our rule records nothing else. The numbers are for hosts with a rule of
+    # their own that comes first.
+    return (
+        value("key") == _RULE_KEY
+        or value("syscall") in _EXECVE_NAMES
+        or value("syscall") in _EXECVE_SYSCALLS.get(value("arch").lower(), set())
+    )
+
+
 def parse_event(lines: list[str]) -> dict | None:
     syscall_kv_info: dict[str, tuple[str, bool]] = {}
     execve_lines: list[str] = []
@@ -112,7 +134,7 @@ def parse_event(lines: list[str]) -> dict | None:
         elif line.startswith("type=CWD"):
             cwd_val, cwd_quoted = _parse_kv_with_quote_info(line).get("cwd", ("", True))
             cwd = _maybe_hex_decode(cwd_val, cwd_quoted) or None
-    if syscall_kv_info.get("syscall", ("", False))[0] not in _EXECVE_SYSCALLS:
+    if not _is_exec(syscall_kv_info):
         return None
     msg = next((ln for ln in lines if "msg=audit(" in ln), "")
     comm_val, comm_quoted = syscall_kv_info.get("comm", ("", True))
