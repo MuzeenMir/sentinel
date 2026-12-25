@@ -55,6 +55,24 @@ jobs:
             sleep 2
           done
           exit 1
+      - name: Replace only the gateway, as an upgrade may
+        # Another container takes its old address, so it has to get a new one.
+        run: |
+          compose() { sudo docker compose --project-directory /opt/sentinel "$@"; }
+          network=$(sudo docker inspect sentinel-redis \
+            -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}')
+          address() {
+            sudo docker inspect sentinel-api-gateway \
+              -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'
+          }
+          before=$(address)
+          compose rm -sf api-gateway
+          sudo docker run -d --rm --name squatter --network "$network" \
+            "$(sudo docker inspect sentinel-redis -f '{{.Config.Image}}')" sleep 600
+          compose up -d
+          test "$(address)" != "$before"
+          sudo sentinel-node doctor
+          sudo docker rm -f squatter
       - name: Restart Docker, as a reboot would
         run: |
           sudo systemctl restart docker

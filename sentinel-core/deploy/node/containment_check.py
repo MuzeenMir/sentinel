@@ -48,7 +48,11 @@ def call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         with urllib.request.urlopen(request, timeout=30) as reply:
             return reply.status, json.loads(reply.read() or b"{}")
     except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read() or b"{}")
+        text = error.read()
+        try:
+            return error.code, json.loads(text or b"{}")
+        except ValueError:  # from the console's web server, not from the API
+            return error.code, {"error": f"{error.code} {text[:200]!r}"}
 
 
 def expect(what: str, condition: object, detail: object = "") -> None:
