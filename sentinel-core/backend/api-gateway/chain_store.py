@@ -36,11 +36,12 @@ _SUMMARY_COLS = (
     "first_alert_at",
 )
 # An explanation says what a kind of alert means, so the triage worker writes one
-# for all of them. Its own comes first, for alerts from before that.
+# for all of them. Alerts from before that may have their own.
 EXPLANATION = (
-    "(SELECT x.triage_text FROM node_alerts b JOIN node_alert_triage x "
-    "ON x.alert_id = b.id AND x.grounded WHERE b.kind = a.kind "
-    "ORDER BY b.id = a.id DESC, b.id DESC LIMIT 1)"
+    "COALESCE((SELECT x.triage_text FROM node_alert_triage x "
+    "WHERE x.alert_id = a.id AND x.grounded), "
+    "(SELECT x.triage_text FROM node_alert_triage x "
+    "WHERE x.kind = a.kind AND x.grounded ORDER BY x.alert_id DESC LIMIT 1))"
 )
 _ALERT_COLS = ("id", "source_event_id", "severity", "summary", "triage_text")
 

@@ -7,8 +7,15 @@ readable length. Alerts from before have none. ``detail`` keeps the original.
 finding, severity, program, user and host, but not the command. The database
 works it out, so no writer can get it wrong.
 
-``sentinel_app`` reads both through its SELECT on the table. Adding ``kind``
-rewrites the table, which takes well under a second per 100,000 alerts.
+``argv_hash`` tells different commands of one kind apart. It is taken from the
+whole original, because ``command`` is masked and cut, and could look the same.
+
+``node_alert_triage`` gets the kind as well, with an index, to find the one
+explanation that all alerts of a kind share.
+
+``sentinel_app`` reads the new columns through its rights on the tables. Adding
+the generated ones rewrites ``node_alerts`` and blocks it meanwhile, for a few
+seconds per 100,000 alerts.
 
 Revision ID: 20261226_001_node_alert_kind
 Revises: 20261225_002_node_expected
@@ -36,6 +43,7 @@ _KIND = (
     )
     + ")"
 )
+_ARGV = "md5(coalesce(detail->>'args', '') || chr(31) || coalesce(detail->>'cwd', ''))"
 
 
 def upgrade() -> None:
@@ -44,10 +52,32 @@ def upgrade() -> None:
         "node_alerts",
         sa.Column("kind", sa.String(32), sa.Computed(_KIND, persisted=True)),
     )
+    op.add_column(
+        "node_alerts",
+        sa.Column("argv_hash", sa.String(32), sa.Computed(_ARGV, persisted=True)),
+    )
     op.create_index("idx_node_alerts_kind", "node_alerts", ["kind", "id"])
+    op.add_column("node_alert_triage", sa.Column("kind", sa.String(32)))
+    op.execute(
+        "UPDATE node_alert_triage t SET kind = a.kind "
+        "FROM node_alerts a WHERE a.id = t.alert_id"
+    )
+    op.create_index(
+        "idx_node_alert_triage_kind", "node_alert_triage", ["kind", "alert_id"]
+    )
+    op.create_index(
+        "idx_node_alert_triage_explained",
+        "node_alert_triage",
+        ["kind", "alert_id"],
+        postgresql_where=sa.text("grounded"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("idx_node_alert_triage_explained", "node_alert_triage")
+    op.drop_index("idx_node_alert_triage_kind", "node_alert_triage")
+    op.drop_column("node_alert_triage", "kind")
     op.drop_index("idx_node_alerts_kind", "node_alerts")
+    op.drop_column("node_alerts", "argv_hash")
     op.drop_column("node_alerts", "kind")
     op.drop_column("node_alerts", "command")

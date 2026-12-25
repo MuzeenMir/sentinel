@@ -32,6 +32,8 @@ PENDING_COLS = (
     "created_at",
     "command",
     "kind",
+    "times",
+    "explained_for",
 )
 
 _PENDING_MAX = 200
@@ -47,7 +49,8 @@ _SELECT_SQL = (
     "WITH waiting AS ("
     "SELECT t.alert_id, a.severity, a.comm, a.exe, a.hostname, a.summary, "
     "t.proposal, t.created_at, a.command, a.kind, "
-    "row_number() OVER (PARTITION BY a.kind ORDER BY a.id DESC) > 1 AS repeat "
+    "row_number() OVER (PARTITION BY a.kind ORDER BY a.id DESC) > 1 AS repeat, "
+    "count(*) OVER (PARTITION BY a.kind) AS times "
     "FROM node_alert_triage t "
     "JOIN node_alerts a ON a.id = t.alert_id "
     "WHERE t.proposal IS NOT NULL "
@@ -58,19 +61,23 @@ _SELECT_SQL = (
     "AND COALESCE((t.proposal->>'approve_by')::numeric, "
     "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
     " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)), "
-    # The newest of every kind before any repeats, so that hundreds of the same
-    # cannot push another out of the list.
+    # The newest of every kind before any repeats, however severe, so that hundreds
+    # of the same cannot push another out of the list.
     "listed AS (SELECT * FROM waiting "
-    "ORDER BY (severity <> 'critical'), repeat, alert_id DESC LIMIT %s) "
+    "ORDER BY repeat, (severity <> 'critical'), alert_id DESC LIMIT %s) "
     # An explanation says what the kind of alert means, so one does for all.
     "SELECT l.alert_id, l.severity, l.comm, l.exe, l.hostname, l.summary, "
-    "e.triage_text, e.citations, l.proposal, l.created_at, l.command, l.kind "
+    "e.triage_text, e.citations, l.proposal, l.created_at, l.command, l.kind, "
+    "l.times, e.alert_id "
     "FROM listed l "
-    "LEFT JOIN LATERAL (SELECT x.triage_text, x.citations FROM node_alerts b "
-    "JOIN node_alert_triage x ON x.alert_id = b.id AND x.grounded "
-    "WHERE b.kind = l.kind "
-    "ORDER BY b.id = l.alert_id DESC, b.id DESC LIMIT 1) e ON true "
-    "ORDER BY (l.severity <> 'critical'), l.repeat, l.alert_id DESC"
+    "LEFT JOIN LATERAL (SELECT x.triage_text, x.citations, x.alert_id "
+    "FROM node_alert_triage x WHERE x.grounded AND x.alert_id = COALESCE("
+    "(SELECT o.alert_id FROM node_alert_triage o "
+    "WHERE o.alert_id = l.alert_id AND o.grounded), "
+    "(SELECT o.alert_id FROM node_alert_triage o "
+    "WHERE o.kind = l.kind AND o.grounded ORDER BY o.alert_id DESC LIMIT 1)"
+    ")) e ON true "
+    "ORDER BY l.repeat, (l.severity <> 'critical'), l.alert_id DESC"
 )
 
 

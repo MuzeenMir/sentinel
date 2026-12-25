@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+import unicodedata
 from collections import Counter
 from typing import Any
 
@@ -47,14 +48,28 @@ def storable(value: Any) -> Any:
 _MAX_COMMAND = 1000
 
 
+# Printable by the book, but nothing is seen.
+_BLANK = set("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def _plain_to_see(text: str) -> str:
+    """Without line breaks, codes and marks that make it read as something else."""
+    out, marks = [], 0
+    for char in text:
+        marks = marks + 1 if unicodedata.category(char) in ("Mn", "Me") else 0
+        hidden = not char.isprintable() or char in _BLANK or marks > 2
+        out.append("\N{REPLACEMENT CHARACTER}" if hidden else char)
+    return "".join(out)
+
+
 def _command(event: dict) -> str | None:
     """What was run, on one line, for people to read."""
     args = event.get("args")
     if not isinstance(args, list) or not args:
         return None
     text = shlex.join(redact_args([str(a) for a in args]))
-    # A name can hold line breaks or codes that make it read as something else.
-    text = "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in text)
+    # Cut first, since argv can be long and what follows looks at each character.
+    text = _plain_to_see(text[: _MAX_COMMAND + 1])
     return text if len(text) <= _MAX_COMMAND else text[:_MAX_COMMAND] + "…"
 
 

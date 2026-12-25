@@ -143,29 +143,50 @@ describe("Alerts", () => {
     const row = await screen.findByRole("listitem");
     expect(within(row).getByText("nc -h")).toBeVisible();
     expect(row).toHaveTextContent(
-      /latest of 57 since .*, with 3 different commands\./,
+      /latest of 57 since .*, with 3 different commands\. Show each to handle/,
     );
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Resolve all 57" }),
-    );
-    expect(change).toHaveBeenCalledWith(9, "resolve", true);
+    // Not before what differs has been on screen.
+    expect(within(row).queryByRole("button", { name: /Resolve/ })).toBeNull();
 
     list.mockResolvedValue(page([alert(), alert({ id: 8 })]));
     await userEvent.click(screen.getByRole("button", { name: "Show each" }));
     await waitFor(() =>
       expect(list).toHaveBeenLastCalledWith(
-        expect.objectContaining({ kind: latest.kind, offset: 0 }),
+        expect.objectContaining({
+          kind: latest.kind,
+          status: "new",
+          offset: 0,
+        }),
       ),
     );
     expect(list.mock.lastCall![0]).not.toHaveProperty("grouped");
     await userEvent.click(
-      screen.getByRole("button", { name: "Back to all alerts" }),
+      screen.getByRole("button", { name: "Resolve all 57" }),
     );
+    expect(change).toHaveBeenCalledWith(9, "resolve", "new");
     await waitFor(() =>
       expect(list).toHaveBeenLastCalledWith(
         expect.objectContaining({ grouped: true }),
       ),
     );
+  });
+
+  it("handles repeats of one command where they are", async () => {
+    list.mockResolvedValue(
+      page([
+        alert({
+          status: "acknowledged",
+          times: 4,
+          first_at: "2026-12-25T08:00:00Z",
+          commands: 1,
+        }),
+      ]),
+    );
+    show();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resolve all 4" }),
+    );
+    expect(change).toHaveBeenCalledWith(9, "resolve", "acknowledged");
   });
 
   it.each([
@@ -174,7 +195,7 @@ describe("Alerts", () => {
   ])("%s saves the decision and reloads", async (name, verb) => {
     show();
     await userEvent.click(await screen.findByRole("button", { name }));
-    expect(change).toHaveBeenCalledWith(9, verb, false);
+    expect(change).toHaveBeenCalledWith(9, verb, undefined);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   });
 

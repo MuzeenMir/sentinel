@@ -179,6 +179,8 @@ describe("Approvals", () => {
       hostname: "host-9",
       command: `/tmp/job/run ${id}`,
       kind,
+      times: kind === "a" ? 5 : 1,
+      explained_for: 3,
       triage_text: `Text for ${kind}.`,
       citations: [],
       proposal: { ...PROPOSAL, proposal_id: `proposal:${id}` },
@@ -187,8 +189,10 @@ describe("Approvals", () => {
       data: { proposals: [item(9, "a"), item(7, "b"), item(8, "a")] },
     });
     renderPage();
-    const more = await screen.findByText("1 earlier like this");
+    const more = await screen.findByText(/^4 earlier like this, of/);
+    expect(more).toHaveTextContent("of which 1 are listed");
     expect(screen.getAllByText("Text for a.")).toHaveLength(1);
+    expect(screen.getAllByText(/Written for alert 3/)).toHaveLength(2);
     expect(screen.getByText("/tmp/job/run 9")).toBeVisible();
     expect(screen.getByText("/tmp/job/run 7")).toBeVisible();
     const hidden = screen.getByText("/tmp/job/run 8");

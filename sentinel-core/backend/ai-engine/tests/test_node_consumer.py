@@ -92,6 +92,8 @@ def test_threat_event_inserts_alert_and_acks():
         (["chmod", "u+s", "/opt/a b"], "chmod u+s '/opt/a b'"),
         (["mysql", "--password=hunter2"], "mysql '--password=[redacted]'"),
         (["nc", "a\n\u202eb"], "nc 'a\ufffd\ufffdb'"),
+        (["ls", "a\u3164b\u2800"], "ls 'a\ufffdb\ufffd'"),
+        (["ls", "e" + "\u0301" * 5], "ls 'e\u0301\u0301\ufffd\ufffd\ufffd'"),
         ([], None),
         (None, None),
         ("nc -e", None),

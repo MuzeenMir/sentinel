@@ -11,6 +11,7 @@ import {
   alertsApi,
   type AlertStatus,
   type NodeAlert,
+  type Verb,
 } from "../services/alerts";
 import { failureReason } from "../services/containment";
 import { ExpectedActivity, MarkExpected } from "../components/ExpectedActivity";
@@ -37,11 +38,11 @@ export function Alerts() {
   const [severity, setSeverity] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
-  // Set while looking at the single alerts of one kind.
-  const [kind, setKind] = useState<string>();
+  // Set while looking at the single alerts of one entry.
+  const [group, setGroup] = useState<NodeAlert>();
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["node-alerts", severity, status, page, kind],
+    queryKey: ["node-alerts", severity, status, page, group?.kind],
     queryFn: () =>
       alertsApi
         .list({
@@ -49,7 +50,7 @@ export function Alerts() {
           status: status || undefined,
           limit: PAGE_SIZE,
           offset: page * PAGE_SIZE,
-          ...(kind ? { kind } : { grouped: true }),
+          ...(group ? { kind: group.kind } : { grouped: true }),
         })
         .then((r) => r.data),
     placeholderData: keepPreviousData,
@@ -57,8 +58,9 @@ export function Alerts() {
   });
 
   const forbidden = isAxiosError(error) && error.response?.status === 403;
-  const showKind = (value?: string) => {
-    setKind(value);
+  const showEach = (value?: NodeAlert) => {
+    setGroup(value);
+    setStatus(value?.status ?? "");
     setPage(0);
   };
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
@@ -99,14 +101,17 @@ export function Alerts() {
         />
       </div>
 
-      {kind && (
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => showKind()}
-        >
-          Back to all alerts
-        </button>
+      {group && (
+        <div className="flex flex-wrap items-start gap-3">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => showEach()}
+          >
+            Back to all alerts
+          </button>
+          <Handle alert={group} many onDone={() => showEach()} />
+        </div>
       )}
 
       {isLoading && <p className="text-sm text-slate-400">Loading alerts…</p>}
@@ -132,7 +137,7 @@ export function Alerts() {
             <AlertRow
               key={alert.id}
               alert={alert}
-              onShowEach={() => showKind(alert.kind)}
+              onShowEach={() => showEach(alert)}
             />
           ))}
         </ul>
@@ -204,14 +209,9 @@ function AlertRow({
   alert: NodeAlert;
   onShowEach: () => void;
 }) {
-  const client = useQueryClient();
   const times = alert.times ?? 1;
-  const all = times > 1 ? ` all ${times}` : "";
-  const change = useMutation({
-    mutationFn: (verb: "acknowledge" | "resolve") =>
-      alertsApi.change(alert.id, verb, times > 1),
-    onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
-  });
+  // Different commands are not waved through together without being seen.
+  const differ = (alert.commands ?? 1) > 1;
   const { label, tone } = STATUS[alert.status];
   const isAdmin = useIsAdmin();
   const [marking, setMarking] = useState(false);
@@ -254,6 +254,7 @@ function AlertRow({
           >
             Show each
           </button>
+          {differ && alert.status !== "resolved" && " to handle them."}
         </p>
       )}
       {alert.triage_text && (
@@ -288,24 +289,7 @@ function AlertRow({
                 This is expected…
               </button>
             )}
-            {alert.status === "new" && (
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={change.isPending}
-                onClick={() => change.mutate("acknowledge")}
-              >
-                Acknowledge{all}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={change.isPending}
-              onClick={() => change.mutate("resolve")}
-            >
-              Resolve{all}
-            </button>
+            {!differ && <Handle alert={alert} many={times > 1} />}
           </span>
         )}
       </div>
@@ -315,11 +299,54 @@ function AlertRow({
           onDone={() => setMarking(false)}
         />
       )}
+    </li>
+  );
+}
+
+/** Buttons for one alert, or for ``many``: all that a grouped entry stands for. */
+function Handle({
+  alert,
+  many,
+  onDone,
+}: {
+  alert: NodeAlert;
+  many: boolean;
+  onDone?: () => void;
+}) {
+  const client = useQueryClient();
+  const change = useMutation({
+    mutationFn: (verb: Verb) =>
+      alertsApi.change(alert.id, verb, many ? alert.status : undefined),
+    onSuccess: onDone,
+    onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
+  });
+  const all = many ? ` all ${alert.times}` : "";
+  if (alert.status === "resolved") return null;
+  return (
+    <>
+      {alert.status === "new" && (
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={change.isPending}
+          onClick={() => change.mutate("acknowledge")}
+        >
+          Acknowledge{all}
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={change.isPending}
+        onClick={() => change.mutate("resolve")}
+      >
+        Resolve{all}
+      </button>
       {change.isError && (
-        <p role="alert" className="mt-1 text-sm text-red-400">
+        <p role="alert" className="w-full text-sm text-red-400">
           Not saved: {failureReason(change.error)}
         </p>
       )}
-    </li>
+    </>
   );
 }

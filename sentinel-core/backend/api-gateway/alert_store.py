@@ -63,14 +63,15 @@ _LIST_SQL = (
 # many there are. Handling one of them takes it out of its group.
 _GROUPS = (
     "SELECT max(a.id) AS id, count(*) AS times, min(a.created_at) AS first_at, "
-    "count(DISTINCT a.command) AS commands "
+    "count(DISTINCT a.argv_hash) AS commands, "
+    "(array_agg(a.source_event_id ORDER BY a.id DESC))[1:200] AS events "
     f"{_FROM}"
     "AND (%(status)s IS NULL OR COALESCE(s.status, 'new') = %(status)s) "
     "GROUP BY a.kind, COALESCE(s.status, 'new')"
 )
 _GROUPED_SQL = (
     f"WITH g AS ({_GROUPS} ORDER BY 1 DESC LIMIT %(limit)s OFFSET %(offset)s) "
-    f"SELECT {_SELECT}, g.times, g.first_at, g.commands "
+    f"SELECT {_SELECT}, g.times, g.first_at, g.commands, g.events "
     "FROM g JOIN node_alerts a ON a.id = g.id "
     "LEFT JOIN node_alert_status s ON s.alert_id = a.id ORDER BY a.id DESC"
 )
@@ -116,14 +117,19 @@ def list_alerts(
         "limit": max(1, min(limit, _MAX_LIMIT)),
         "offset": max(0, min(offset, 2**31)),
     }
-    columns = _COLS + (("times", "first_at", "commands") if grouped else ())
+    columns = _COLS + (("times", "first_at", "commands", "events") if grouped else ())
     alerts = [
         {col: _plain(value) for col, value in zip(columns, row)}
         for row in _query(_GROUPED_SQL if grouped else _LIST_SQL, params)
     ]
-    chains = _chains_for([a["source_event_id"] for a in alerts])
     for alert in alerts:
-        alert["chain"] = chains.get(alert.pop("source_event_id"))
+        # Of a group, any member may be the one that belongs to a chain.
+        alert["events"] = alert.pop("events", None) or [alert["source_event_id"]]
+        del alert["source_event_id"]
+    chains = _chains_for([event for a in alerts for event in a["events"]])
+    for alert in alerts:
+        linked = (chains[e] for e in alert.pop("events") if e in chains)
+        alert["chain"] = next(linked, None)
         alert["could_be_expected"] = _could_be_expected(
             alert["summary"],
             alert.pop("uid"),
@@ -199,7 +205,7 @@ _LIKE_SQL = (
 
 
 def count_like(alert_id: int, was: str) -> int:
-    """This alert and the earlier ones of its kind that stand as it does."""
+    """How many alerts up to this one, of its kind, have the status ``was``."""
     return _query(f"SELECT count(*) {_LIKE_SQL}", {"id": alert_id, "was": was})[0][0]
 
 

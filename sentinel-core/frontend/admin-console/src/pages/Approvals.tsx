@@ -90,6 +90,13 @@ export function Approvals() {
           <p className="whitespace-pre-wrap text-sm text-slate-200">
             {item.triage_text}
           </p>
+          {item.explained_for != null &&
+            item.explained_for !== item.alert_id && (
+              <p className="mt-2 text-xs text-slate-400">
+                Written for alert {item.explained_for}, which was of the same
+                kind.
+              </p>
+            )}
           {item.citations.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
               {item.citations.map((c) => (
@@ -186,7 +193,9 @@ export function Approvals() {
             {earlier.length > 0 && (
               <details className="text-sm text-slate-400">
                 <summary className="cursor-pointer text-slate-300">
-                  {earlier.length} earlier like this
+                  {(latest.times ?? 1) - 1} earlier like this
+                  {earlier.length < (latest.times ?? 1) - 1 &&
+                    `, of which ${earlier.length} are listed`}
                 </summary>
                 <div className="mt-3 space-y-4 border-l border-slate-700 pl-4">
                   {earlier.map((item) => entry(item, false))}

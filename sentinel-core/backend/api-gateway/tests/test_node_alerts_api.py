@@ -100,12 +100,15 @@ def test_paging_is_bounded(client, query, limit, offset):
 
 
 def test_repeats_can_be_listed_as_one(client):
-    results = [[ROW + (57, NOW, 3)], [], [("new", 60)], [(4,)]]
+    chains = [("c-1", "Discovery", ["2-0"])]  # not the newest one's
+    group = ROW + (57, NOW, 3, ["5-0", "2-0"])
+    results = [[group], chains, [("new", 60)], [(4,)]]
     with patch.object(alert_store, "_query", side_effect=results):
         body = client.get("/api/v1/node/alerts?grouped=true").json()
     (alert,) = body["alerts"]
     assert (alert["times"], alert["commands"], alert["command"]) == (57, 3, "nc -h")
     assert (body["total"], body["by_status"]["new"]) == (4, 60)
+    assert alert["chain"]["chain_id"] == "c-1" and "events" not in alert
 
 
 @pytest.mark.parametrize(
@@ -134,15 +137,34 @@ def test_change_is_audited_before_it_is_made(client, writes):
 
 
 def test_a_group_is_handled_as_one_and_the_record_says_how_many(client, writes):
-    assert client.post("/api/v1/node/alerts/9/resolve?like=true").status_code == 200
+    assert client.post("/api/v1/node/alerts/9/resolve?like=new").status_code == 200
     assert [c[0] for c in writes.mock_calls] == [
         "current", "count", "audit", "save_like",
     ]  # fmt: skip
     writes.save_like.assert_called_once_with(9, "new", "resolved", "ana")
-    assert writes.audit.call_args.kwargs["detail"]["alerts"] == 57
+    assert writes.audit.call_args.kwargs["detail"]["at_most"] == 57
 
 
-@pytest.mark.parametrize("query", ["", "?like=true"])
+def test_a_group_that_someone_else_handled_is_left_alone(client, writes):
+    """The page showed new ones. That the latest is acknowledged by now must not
+    turn this into resolving whatever else is acknowledged."""
+    writes.current.return_value = "acknowledged"
+    client.post("/api/v1/node/alerts/9/resolve?like=new")
+    writes.save_like.assert_called_once_with(9, "new", "resolved", "ana")
+    writes.count.return_value = 0
+    rv = client.post("/api/v1/node/alerts/9/resolve?like=new")
+    assert rv.status_code == 409
+    assert writes.save_like.call_count == writes.audit.call_count == 1
+
+
+@pytest.mark.parametrize("like", ["true", "resolved", ""])
+def test_a_group_has_to_be_named_by_a_status(client, writes, like):
+    rv = client.post(f"/api/v1/node/alerts/9/resolve?like={like}")
+    assert rv.status_code == 400
+    writes.audit.assert_not_called()
+
+
+@pytest.mark.parametrize("query", ["", "?like=new"])
 def test_nothing_changes_without_an_audit_record(client, writes, query):
     writes.audit.side_effect = asgi_app.core.AuditLogError("down")
     assert client.post(f"/api/v1/node/alerts/9/resolve{query}").status_code == 503

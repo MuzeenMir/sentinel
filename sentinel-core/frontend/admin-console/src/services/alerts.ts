@@ -2,6 +2,8 @@ import { api } from "./api";
 
 export type AlertStatus = "new" | "acknowledged" | "resolved";
 
+export type Verb = "acknowledge" | "resolve";
+
 export interface NodeAlert {
   id: number;
   created_at: string;
@@ -50,8 +52,8 @@ export interface AlertQuery {
 export const alertsApi = {
   list: (params: AlertQuery) =>
     api.get<AlertPage>("/api/v1/node/alerts", { params }),
-  /** ``like`` includes the earlier ones a grouped entry stands for. */
-  change: (id: number, verb: "acknowledge" | "resolve", like = false) =>
+  /** ``like`` is the status of a grouped entry, to change all it stands for. */
+  change: (id: number, verb: Verb, like?: AlertStatus) =>
     api.post(
       `/api/v1/node/alerts/${id}/${verb}`,
       undefined,

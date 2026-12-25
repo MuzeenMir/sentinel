@@ -1139,9 +1139,13 @@ def get_node_alerts(request: Request) -> JSONResponse:
 def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONResponse:
     """Record that someone has taken on or finished with an alert.
 
-    With ``?like=true``, also with the earlier ones of its kind that stand as it
-    does, which is what a grouped list shows as one.
+    With ``?like=new`` or ``?like=acknowledged``, with every alert up to this one
+    that is of its kind and has that status. That is what a grouped list shows as
+    one, and the page says which status it showed.
     """
+    like = request.query_params.get("like")
+    if like is not None and like not in ("new", "acknowledged"):
+        return JSONResponse({"error": "Unknown status"}, status_code=400)
     status = {"acknowledge": "acknowledged", "resolve": "resolved"}.get(verb)
     if status is None:
         return JSONResponse({"error": "Endpoint not found"}, status_code=404)
@@ -1156,10 +1160,16 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
         previous = alert_store.current_status(alert_id)
         if previous is None:
             return JSONResponse({"error": "Alert not found"}, status_code=404)
-        if previous == "resolved":
+        many = {}
+        if like:
+            previous = like
+            many = {"at_most": alert_store.count_like(alert_id, like)}
+            if not many["at_most"]:
+                return JSONResponse(
+                    {"error": "Someone has handled these meanwhile"}, status_code=409
+                )
+        elif previous == "resolved":
             return resolved
-        alike = request.query_params.get("like") == "true"
-        many = {"alerts": alert_store.count_like(alert_id, previous)} if alike else {}
         # Audited first, so no change can exist without a record of it.
         core.audit_log(
             core.AuditCategory.ALERT,
@@ -1170,7 +1180,7 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
             detail={"alert_id": alert_id, "from": previous, "to": status, **many},
         )
         name = str(current_user.get("username") or actor)[:255]
-        if alike:
+        if like:
             changed = alert_store.set_status_like(alert_id, previous, status, name)
         else:
             changed = alert_store.set_status(alert_id, status, name)

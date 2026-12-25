@@ -43,6 +43,8 @@ def _row(
         created_at or datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc),
         "nc -e /bin/sh",
         "ab" * 16,
+        1,
+        alert_id,
     )
 
 
@@ -107,7 +109,7 @@ def test_query_lists_every_proposal_but_only_grounded_text():
     # Not only explained ones: making the model fail must not hide a proposal,
     # but text it failed to ground must not be shown either.
     assert "status = 'triaged'" not in flat
-    assert "AND x.grounded" in flat and "t.triage_text" not in flat
+    assert "x.grounded AND" in flat and "t.triage_text" not in flat
     assert flat.endswith("l.alert_id DESC")
     assert params == (10,)
 
