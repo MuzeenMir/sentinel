@@ -9,6 +9,11 @@ from unittest.mock import MagicMock, patch
 import fakeredis
 import pytest
 
+# Any 32 bytes; stored integrations are encrypted with it.
+os.environ.setdefault(
+    "SENTINEL_SECRET_KEK", "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="
+)
+
 _BACKEND = os.path.join(os.path.dirname(__file__), "..")
 _SERVICE = os.path.join(_BACKEND, "alert-service")
 sys.path.insert(0, _BACKEND)
@@ -225,3 +230,22 @@ def test_posted_alerts_of_another_tenant_stay_here(api, monkeypatch, tenant, sen
     assert api("POST", "/api/v1/alerts", json=alert).status_code == 201
     names = [task.__name__ for task, *_ in submitted]
     assert names.count("_send_to_integrations") == sent
+
+
+def test_an_integration_is_refused_when_its_secrets_could_not_be_stored(
+    api, monkeypatch
+):
+    monkeypatch.delenv("SENTINEL_SECRET_KEK")
+    refused = api("POST", json=SLACK)
+    assert refused.status_code == 503
+    assert "SENTINEL_SECRET_KEK" in refused.json["error"]
+    assert api.audited == []
+
+
+def test_entries_that_cannot_be_read_are_counted(api, monkeypatch):
+    api.add()
+    monkeypatch.setenv(
+        "SENTINEL_SECRET_KEK", "b29vb29vb29vb29vb29vb29vb29vb29vb29vb29vb28="
+    )
+    listed = api("GET").json
+    assert (listed["integrations"], listed["unreadable"]) == ([], 1)

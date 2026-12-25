@@ -37,6 +37,7 @@ from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, ALERTS_CREATED  # noqa: E402
 from audit_logger import AuditCategory, AuditLogError, audit_log  # noqa: E402
 from integrations import settings, store  # noqa: E402
+from secret_crypto import SecretCryptoError  # noqa: E402
 from integrations.dispatcher import (  # noqa: E402
     DeliveryError,
     build_adapter,
@@ -723,7 +724,8 @@ def redis_unavailable(_error):
 @require_installation_tenant
 def list_integrations():
     """Integrations and how delivery to each is going, without their secrets."""
-    configs, cursors, statuses = store.snapshot(redis_client)
+    seen = store.snapshot(redis_client)
+    configs, cursors, statuses = seen.configs, seen.cursors, seen.statuses
     listed = [
         {
             **settings.public(config),
@@ -750,7 +752,13 @@ def list_integrations():
                     )
     except Exception as exc:
         logger.warning("Could not count waiting alerts: %s", type(exc).__name__)
-    return jsonify({"integrations": listed, "available_types": list(settings.TYPES)})
+    return jsonify(
+        {
+            "integrations": listed,
+            "available_types": list(settings.TYPES),
+            "unreadable": seen.unreadable,
+        }
+    )
 
 
 @app.route("/api/v1/integrations", methods=["POST"])
@@ -766,6 +774,13 @@ def create_integration():
         return jsonify(
             {"error": f"There can be at most {store.MAX_INTEGRATIONS} integrations"}
         ), 409
+    try:
+        store.check_key()
+    except SecretCryptoError as exc:
+        logger.error("Cannot store an integration: %s", exc)
+        return jsonify(
+            {"error": "SENTINEL_SECRET_KEK is not set up, so secrets cannot be stored"}
+        ), 503
     config["id"] = str(uuid.uuid4())
     try:
         with closing(connect()) as conn:

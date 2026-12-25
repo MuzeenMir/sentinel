@@ -17,7 +17,7 @@ export function SiemConfig() {
   const isAdmin = useAuthStore((s) => s.user?.role === "admin");
   const { data, isLoading, error } = useQuery({
     queryKey: ["integrations"],
-    queryFn: () => integrationsApi.list().then((r) => r.data.integrations),
+    queryFn: () => integrationsApi.list().then((r) => r.data),
     refetchInterval: 15_000,
   });
 
@@ -40,18 +40,30 @@ export function SiemConfig() {
         </p>
       )}
 
+      {!!data?.unreadable && (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200"
+        >
+          {data.unreadable} stored integration
+          {data.unreadable === 1 ? "" : "s"} cannot be read, so no alerts are
+          sent there. This happens when SENTINEL_SECRET_KEK has changed. Restore
+          the old key, or set them up again.
+        </p>
+      )}
+
       {data && isAdmin && <AddIntegrationForm />}
 
       {data && (
         <section aria-label="Integrations" className="space-y-3">
           <h2 className="text-sm font-semibold text-slate-200">Integrations</h2>
-          {data.length === 0 ? (
+          {data.integrations.length === 0 ? (
             <p className="card p-6 text-sm text-slate-400">
               Alerts are not sent anywhere. They are only shown in this console.
             </p>
           ) : (
             <ul className="card divide-y divide-slate-700/50">
-              {data.map((one) => (
+              {data.integrations.map((one) => (
                 <Row key={one.id} integration={one} canAct={isAdmin} />
               ))}
             </ul>
