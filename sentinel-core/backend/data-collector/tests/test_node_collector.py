@@ -1,10 +1,13 @@
 import json
+import os
 import time
 from unittest.mock import MagicMock
 
 import fakeredis
 import pytest
 import redis
+
+import node_collector
 from node_collector import NodeCollector, _group_by_serial
 
 LOG = """\
@@ -35,13 +38,13 @@ def test_feed_lines_emits_each_event_to_stream():
     assert second["args"] == ["nc", "-e", "/bin/sh"]
 
 
-def _tail(path, collector, from_start=False):
+def _tail(path, collector):
     import threading
 
     thread = threading.Thread(
         target=collector.tail,
         args=(str(path),),
-        kwargs={"poll": 0.05, "from_start": from_start},
+        kwargs={"poll": 0.05},
         daemon=True,
     )
     thread.start()
@@ -82,7 +85,7 @@ def test_events_written_around_a_rotation_are_not_lost(tmp_path):
         fh.write("\n".join(LOG[:2]) + "\n")
     path.write_text("\n".join(LOG[2:]) + "\n")
     thread.join(timeout=5)
-    _tail(path, collector, from_start=True)
+    _tail(path, collector)
     time.sleep(0.3)
     assert [e["comm"] for e in _events(client)] == ["bash", "nc"]
 
@@ -90,8 +93,12 @@ def test_events_written_around_a_rotation_are_not_lost(tmp_path):
 class _Stream:
     """Just enough of Redis to observe trimming decisions."""
 
-    def __init__(self, length, groups):
+    def __init__(self, length, groups, event_bytes=1):
         self.length, self.groups, self.trimmed_to = length, groups, None
+        self.event_bytes = event_bytes
+
+    def memory_usage(self, _name, samples):
+        return self.length * self.event_bytes
 
     def xlen(self, _name):
         return self.length
@@ -100,12 +107,12 @@ class _Stream:
         return self.groups
 
     def xtrim(self, _name, maxlen, approximate):
-        self.trimmed_to = maxlen
+        self.length = self.trimmed_to = maxlen
 
 
-def _trimmed(length, groups):
-    stream = _Stream(length, groups)
-    NodeCollector(stream, maxlen=100, hard_maxlen=300).trim()
+def _trimmed(length, groups, event_bytes=1):
+    stream = _Stream(length, groups, event_bytes)
+    NodeCollector(stream, maxlen=100, hard_maxlen=300, max_bytes=1000).trim()
     return stream.trimmed_to
 
 
@@ -173,10 +180,121 @@ def test_an_unreadable_record_does_not_hide_the_next(tmp_path):
     log = tmp_path / "audit.log"
     bad = LOG[0].replace("1700000000.1:10", "99999999999999999.1:9")
     text = "\n".join([bad, *LOG]).encode() + b"\n"
-    log.write_bytes(b"type=USER_CMD msg=audit(1700000000.0:8): cmd=\xff\xfe\n" + text)
+    log.write_bytes(b"")
     r = fakeredis.FakeStrictRedis(decode_responses=True)
-    _tail(log, NodeCollector(r, stream="node:events"), from_start=True)
+    _tail(log, NodeCollector(r, stream="node:events"))
+    log.write_bytes(b"type=USER_CMD msg=audit(1700000000.0:8): cmd=\xff\xfe\n" + text)
     deadline = time.time() + 5
     while len(_events(r)) < 2 and time.time() < deadline:
         time.sleep(0.05)
     assert [e["comm"] for e in _events(r)] == ["bash", "nc"]
+
+
+def test_huge_events_are_bounded_by_size(caplog):
+    # What was read goes first, silently.
+    assert _trimmed(80, [{"lag": 20, "pending": 0}], event_bytes=50) == 20
+    assert "EVENTS DROPPED" not in caplog.text
+    assert _trimmed(80, [{"lag": 80, "pending": 0}], event_bytes=50) == 18
+    assert "EVENTS DROPPED" in caplog.text
+
+
+# --- starting again where the last run stopped --------------------------------
+
+
+def _record(serial, comm):
+    stamp = f"msg=audit(17000000{serial:02d}.0:{serial}):"
+    return (
+        f'type=SYSCALL {stamp} syscall=59 success=yes pid={serial} uid=0 comm="{comm}" '
+        f'exe="/bin/{comm}"\ntype=EXECVE {stamp} argc=1 a0="{comm}"\n'
+    )
+
+
+def _run(path, client):
+    """One life of the collector: read what there is, then be killed."""
+    collector = NodeCollector(client)
+
+    class Killed(Exception):
+        pass
+
+    idle = iter([None, None])
+
+    def sleep(_seconds):
+        if next(idle, Killed) is Killed:
+            raise Killed
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(node_collector.time, "sleep", sleep)
+        with pytest.raises(Killed):
+            while True:
+                collector.tail(str(path))
+    return [e["comm"] for e in _events(client)]
+
+
+@pytest.fixture
+def client():
+    return fakeredis.FakeStrictRedis(decode_responses=True)
+
+
+def _append(path, *records):
+    with path.open("a") as fh:
+        fh.write("".join(records))
+
+
+def test_the_first_run_ignores_history_and_later_runs_miss_nothing(tmp_path, client):
+    log = tmp_path / "audit.log"
+    _append(log, _record(1, "old"))
+    assert _run(log, client) == []
+    _append(log, _record(2, "two"))
+    assert _run(log, client) == ["two"]
+    assert _run(log, client) == ["two"]
+
+
+def test_what_was_rotated_away_meanwhile_is_read(tmp_path, client):
+    log = tmp_path / "audit.log"
+    _append(log, _record(1, "old"))
+    _run(log, client)
+    _append(log, _record(2, "two"))
+    log.rename(tmp_path / "audit.log.2")
+    _append(tmp_path / "audit.log.1", _record(3, "three"))
+    _append(log, _record(4, "four"))
+    assert _run(log, client) == ["two", "three", "four"]
+
+
+def test_a_position_that_no_longer_exists_is_reported(tmp_path, client, caplog):
+    log = tmp_path / "audit.log"
+    _append(log, _record(1, "old"))
+    _run(log, client)
+    _append(tmp_path / "audit.log.2", _record(0, "ancient"))
+    os.utime(tmp_path / "audit.log.2", (1, 1))
+    log.rename(tmp_path / "audit.log.1")
+    (tmp_path / "audit.log.1").write_text(_record(5, "five"))
+    _append(log, _record(6, "six"))
+    assert _run(log, client) == ["five", "six"]
+    assert "EVENTS MISSED" in caplog.text
+
+
+def test_an_event_cut_off_by_the_restart_is_read_whole(tmp_path, client):
+    log = tmp_path / "audit.log"
+    _append(log, _record(1, "old"))
+    _run(log, client)
+    first, second = _record(2, "two").splitlines(keepends=True)
+    _append(log, first, second[:20])
+
+    class Dies(NodeCollector):
+        def feed_lines(self, lines):
+            raise SystemExit
+
+    with pytest.raises(SystemExit):
+        Dies(client).tail(str(log), poll=0)
+    _append(log, second[20:])
+    assert _run(log, client) == ["two"]
+
+
+def test_a_log_that_was_empty_at_first_is_read_from_its_start(tmp_path, client):
+    log = tmp_path / "audit.log"
+    log.touch()
+    assert _run(log, client) == []
+    _append(log, _record(1, "one"))
+    assert _run(log, client) == ["one"]
+    _append(log, _record(2, "two"))
+    assert _run(log, client) == ["one", "two"]

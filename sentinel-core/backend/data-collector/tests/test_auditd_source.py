@@ -135,3 +135,54 @@ def test_missing_or_unset_lineage_is_none_not_a_guess():
     bare = 'type=SYSCALL msg=audit(1.1:1): syscall=59 pid=5 uid=0 comm="x" exe="/x"'
     ev = parse_event([bare])
     assert (ev["ppid"], ev["ses"], ev["cwd"]) == (None, None, None)
+
+
+_EXEC = "msg=audit(1700000000.1:10):"
+_SYSCALL = (
+    f'type=SYSCALL {_EXEC} syscall=59 success=yes pid=2 uid=0 comm="nc" exe="/bin/nc"'
+)
+
+
+def test_a_command_line_spread_over_records_is_read_whole():
+    """The kernel starts a new record every 7500 bytes, so padding a command
+    must not push its other arguments out of sight."""
+    event = parse_event(
+        [
+            _SYSCALL,
+            f'type=EXECVE {_EXEC} argc=4 a0="nc" a1="-e" a2="/bin/sh"',
+            f'type=EXECVE {_EXEC} a3="{"x" * 7000}"',
+        ]
+    )
+    assert event["args"] == ["nc", "-e", "/bin/sh", "x" * 7000]
+    assert event["args_partial"] is False
+
+
+def test_a_long_argument_is_joined_from_its_pieces():
+    text = "é" * 3000 + "/dev/tcp/"
+    encoded = text.encode().hex().upper()
+    event = parse_event(
+        [
+            _SYSCALL,
+            f'type=EXECVE {_EXEC} argc=3 a0="nc" a1_len={len(encoded)} a1[0]={encoded[:5002]}',
+            f'type=EXECVE {_EXEC} a1[1]={encoded[5002:]} a2="/bin/sh"',
+        ]
+    )
+    assert event["args"] == ["nc", text, "/bin/sh"]
+    assert event["args_partial"] is False
+
+
+def test_a_lost_record_is_reported_and_the_rest_still_judged():
+    event = parse_event([_SYSCALL, f'type=EXECVE {_EXEC} argc=3 a0="nc" a2="/bin/sh"'])
+    assert event["args"] == ["nc", "/bin/sh"]
+    assert event["args_partial"] is True
+    event = parse_event(
+        [_SYSCALL, f'type=EXECVE {_EXEC} argc=2 a0="nc" a1_len=9000 a1[1]="tail"']
+    )
+    assert event["args_partial"] is True
+
+
+def test_an_argument_cannot_pass_for_another():
+    event = parse_event(
+        [_SYSCALL, f'type=EXECVE {_EXEC} argc=2 a0="nc" a1="a0=ls,a2=x"']
+    )
+    assert event["args"] == ["nc", "a0=ls,a2=x"]
