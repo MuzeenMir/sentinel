@@ -62,8 +62,6 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # All of them at once fetch the same files, and GitHub then refuses some.
-      max-parallel: 6
       matrix:
         service:
           - ai-engine
@@ -91,27 +89,24 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install cosign (attempt 1)
-        id: cosign-install-1
-        continue-on-error: true
-        uses: sigstore/cosign-installer@v3
-        with:
-          cosign-release: v2.4.0
-      - name: Install cosign (attempt 2 — retry on transient CDN failure)
-        if: steps.cosign-install-1.outcome == 'failure'
-        id: cosign-install-2
-        continue-on-error: true
-        uses: sigstore/cosign-installer@v3
-        with:
-          cosign-release: v2.4.0
-      - name: Wait before the last attempt
-        if: steps.cosign-install-1.outcome == 'failure' && steps.cosign-install-2.outcome == 'failure'
-        run: sleep 90
-      - name: Install cosign (attempt 3 — final)
-        if: steps.cosign-install-1.outcome == 'failure' && steps.cosign-install-2.outcome == 'failure'
-        uses: sigstore/cosign-installer@v3
-        with:
-          cosign-release: v2.4.0
+      - name: Install cosign and Syft
+        # From their releases, by checksum. The official installers also need
+        # raw.githubusercontent.com, which refuses some runners altogether.
+        env:
+          COSIGN: https://github.com/sigstore/cosign/releases/download/v2.4.0/cosign-linux-amd64
+          COSIGN_SHA256: cd7636b3586a3bdac2d9c8f3b421ed119edcb20499107887fd929211110e8418
+          SYFT: https://github.com/anchore/syft/releases/download/v1.14.0/syft_1.14.0_linux_amd64.tar.gz
+          SYFT_SHA256: 21653debfeccb278576ffdd85b5dbe8cd44fcb820cae71e887a6ac2efb399d37
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 5 --retry-all-errors -o cosign "$COSIGN"
+          curl -sSfL --retry 5 --retry-all-errors -o syft.tar.gz "$SYFT"
+          echo "$COSIGN_SHA256  cosign" | sha256sum -c -
+          echo "$SYFT_SHA256  syft.tar.gz" | sha256sum -c -
+          tar -xzf syft.tar.gz syft
+          sudo install -m 0755 cosign syft /usr/local/bin/
+          cosign version
+          syft version
       - name: Download image digest
         uses: actions/download-artifact@v4
         with:
@@ -135,21 +130,6 @@ jobs:
           echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "image_plain=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-      - name: Install Syft
-        # Pin the installer to the immutable release tag (not the mutable main
-        # branch) and download-then-run instead of piping curl into a shell, so a
-        # hijacked URL/server cannot stream arbitrary code into CI. install.sh
-        # still checksum-verifies the syft binary it downloads.
-        run: |
-          curl -sSfL --retry 5 --retry-all-errors \
-            https://raw.githubusercontent.com/anchore/syft/v1.14.0/install.sh \
-            -o "${RUNNER_TEMP}/syft-install.sh"
-          # It downloads more itself, without retrying.
-          for wait in 10 30 60 0; do
-            sh "${RUNNER_TEMP}/syft-install.sh" -b /usr/local/bin v1.14.0 && break
-            sleep "$wait"
-          done
-          syft version
       - name: Syft SBOM (SPDX JSON)
         # Invoke syft directly. The anchore/sbom-action@v0 does not reliably
         # pick up the docker/login-action credentials for ghcr.io pulls of
