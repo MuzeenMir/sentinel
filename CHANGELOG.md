@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.4.0](https://github.com/MuzeenMir/sentinel/compare/v2.3.0...v2.4.0) (2026-12-25)
+
+
+### Features
+
+* **ai-engine:** delete old alerts after a time, if asked to ([#168](https://github.com/MuzeenMir/sentinel/issues/168)) ([9a8c323](https://github.com/MuzeenMir/sentinel/commit/9a8c323666f1d675e5bcf6f10040a4e34ece2497))
+* **alert-service:** tell people when the host is no longer being watched ([#165](https://github.com/MuzeenMir/sentinel/issues/165)) ([8b831ed](https://github.com/MuzeenMir/sentinel/commit/8b831edf6e75f446519605943baebb132e50b337))
+* **deploy:** back up and restore the node with one command each ([#166](https://github.com/MuzeenMir/sentinel/issues/166)) ([79ea5f8](https://github.com/MuzeenMir/sentinel/commit/79ea5f8bf1d6ee526a73d5f2302826b14ac66131))
+* show what was run, and repeated alerts as one ([#164](https://github.com/MuzeenMir/sentinel/issues/164)) ([ad1e205](https://github.com/MuzeenMir/sentinel/commit/ad1e205bf0ec69e5878dd68af19da616e46113cf))
+
 ## [2.3.0](https://github.com/MuzeenMir/sentinel/compare/v2.2.0...v2.3.0) (2026-12-25)
 
 
