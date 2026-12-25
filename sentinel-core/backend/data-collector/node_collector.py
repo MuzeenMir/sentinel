@@ -24,6 +24,9 @@ DEFAULT_STREAM_MAXLEN = int(os.environ.get("NODE_STREAM_MAXLEN", "100000"))
 DEFAULT_STREAM_HARD_MAXLEN = int(os.environ.get("NODE_STREAM_HARD_MAXLEN", "300000"))
 _TRIM_EVERY = 1000  # events between trims
 _TRIM_EVERY_BYTES = 64 * 2**20
+# Events sent to Redis at once.
+_TOGETHER = 200
+_TOGETHER_BYTES = 4 * 2**20
 # One command line can hold megabytes, so counting events alone is no limit.
 DEFAULT_STREAM_MAX_BYTES = int(
     os.environ.get("NODE_STREAM_MAX_BYTES", str(512 * 2**20))
@@ -95,10 +98,12 @@ class NodeCollector:
         self._next_beat = time.monotonic() + 5
 
     def emit(self, event: dict) -> str:
-        payload = json.dumps(event)
-        event_id = self._add(payload)
-        self._since_trim += 1
-        self._bytes_since_trim += len(payload)
+        return self._emit_all([json.dumps(event)])[-1]
+
+    def _emit_all(self, payloads: list[str]) -> list[str]:
+        event_ids = self._add(payloads)
+        self._since_trim += len(payloads)
+        self._bytes_since_trim += sum(map(len, payloads))
         if (
             self._since_trim >= _TRIM_EVERY
             or self._bytes_since_trim >= _TRIM_EVERY_BYTES
@@ -108,15 +113,19 @@ class NodeCollector:
                 self.trim()
             except redis.exceptions.RedisError as exc:
                 logger.warning("could not trim %s: %r", self.stream, exc)
-        return event_id
+        return event_ids
 
-    def _add(self, event: str) -> str:
+    def _add(self, payloads: list[str]) -> list[str]:
         """Add to the stream, waiting for as long as Redis is away. The audit log
         keeps what arrives meanwhile."""
         delay = 0.5
         while True:
             try:
-                return self.redis.xadd(self.stream, {"event": event})
+                # All or none, so that trying again repeats nothing.
+                pipe = self.redis.pipeline(transaction=True)
+                for payload in payloads:
+                    pipe.xadd(self.stream, {"event": payload})
+                return pipe.execute()
             except redis.exceptions.RedisError as exc:
                 logger.error("Redis unavailable, retrying in %.1fs: %r", delay, exc)
             time.sleep(delay)
@@ -175,16 +184,24 @@ class NodeCollector:
         )
 
     def feed_lines(self, lines: Iterable[str]) -> int:
-        count = 0
+        count = size = 0
+        ready: list[str] = []
         for group in _group_by_serial(lines):
             try:
                 event = parse_event(group)
             except Exception as exc:  # noqa: BLE001 - must not stop the rest
                 logger.warning("Skipping unreadable audit event: %r", exc)
                 continue
-            if event is not None:
-                self.emit(event)
-                count += 1
+            if event is None:
+                continue
+            count += 1
+            ready.append(json.dumps(event))
+            size += len(ready[-1])
+            if len(ready) >= _TOGETHER or size >= _TOGETHER_BYTES:
+                self._emit_all(ready)
+                ready, size = [], 0
+        if ready:
+            self._emit_all(ready)
         return count
 
     def tail(self, path: str = "/var/log/audit/audit.log", poll: float = 0.5) -> None:
