@@ -32,7 +32,10 @@ jobs:
         run: sudo "$NODE/sentinel-node" install
       - name: Nothing root runs can be changed by anyone else
         run: |
-          test -z "$(sudo find /opt/sentinel \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
+          sudo stat -c '%a %U %n' /opt/sentinel/.env
+          loose=$(sudo find /opt/sentinel \( ! -user root -o -perm /022 \) ! -type l -exec stat -c '%a %U %n' {} + | head -5)
+          echo "changeable by others: ${loose:-nothing}"
+          test -z "$loose"
           test "$(sudo stat -c %a /opt/sentinel/.env)" = 600
       - name: Contain a process and let it go
         run: sudo python3 /opt/sentinel/deploy/node/containment_check.py
