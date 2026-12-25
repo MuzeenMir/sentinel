@@ -375,6 +375,9 @@ cmd_restore() { # file
   fi
   local db new old
   db="$(setting POSTGRES_DB)" new="${db}_restoring" old="${db}_before"
+  # Longer ones Postgres would cut, and then two of these could be the same.
+  [[ "$db" =~ ^[A-Za-z0-9_-]{1,50}$ ]] ||
+    fail "restoring needs a database name of up to 50 letters, digits, _ or -"
   # Also when an earlier attempt or an operator has stopped them.
   compose up -d --wait postgres redis
 
@@ -395,15 +398,18 @@ cmd_restore() { # file
     fail "active containment could not be undone, so nothing was changed. Run doctor, then try again."
 
   say "Restoring"
+  # From here on, whatever ends this must not leave the node stopped.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'; compose up -d" EXIT
+  trap 'exit 1' INT TERM HUP
   compose stop
   compose up -d --wait postgres redis
   database dropdb --if-exists --force "$old"
-  rename_database "$db" "$old"
-  if ! { rename_database "$new" "$db" && integrations load <"$work/integrations.json"; }; then
+  if ! { rename_databases "$db" "$old" "$new" "$db" && integrations load <"$work/integrations.json"; }; then
     # Back to what was here. Its integrations are still in the backup just made.
-    database dropdb --if-exists --force "$db" || true
-    rename_database "$old" "$db"
-    compose up -d
+    if has_database "$old"; then
+      rename_databases "$db" "$new" "$old" "$db"
+    fi
     fail "the backup could not be put in place, so the database is as it was. What was here is also saved in $BACKUP_DIR"
   fi
   for name in $CARRIED; do
@@ -418,8 +424,14 @@ cmd_restore() { # file
   cmd_doctor
 }
 
-rename_database() { # from, to
-  database psql -d postgres -v ON_ERROR_STOP=1 -qc "ALTER DATABASE \"$1\" RENAME TO \"$2\""
+has_database() {
+  [[ "$(database psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$1'")" == 1 ]]
+}
+# Both or neither, so that there is always one with the name that is used.
+rename_databases() { # from, to, from, to
+  database psql -d postgres -v ON_ERROR_STOP=1 --single-transaction -q \
+    -c "ALTER DATABASE \"$1\" RENAME TO \"$2\"" \
+    -c "ALTER DATABASE \"$3\" RENAME TO \"$4\""
 }
 
 # --- the rest ----------------------------------------------------------------

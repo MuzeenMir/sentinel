@@ -187,3 +187,10 @@ def test_counting_never_stops_the_detector():
     conn = Rows()
     count(conn, Counter())
     assert conn.executed == []
+
+
+def test_the_path_it_was_launched_by_counts_as_well(expected):
+    happened = {**event("/usr/bin/sleep", ["x"]), "launched": "/tmp/evil/x"}
+    assert score_event(happened)["severity"] == "high"
+    assert alerts(expected, happened)
+    assert not alerts(expected, {**happened, "launched": "/tmp/build/x"})

@@ -139,6 +139,7 @@ def parse_event(lines: list[str]) -> dict | None:
     msg = next((ln for ln in lines if "msg=audit(" in ln), "")
     comm_val, comm_quoted = syscall_kv_info.get("comm", ("", True))
     exe_val, exe_quoted = syscall_kv_info.get("exe", ("", True))
+    launched, launched_quoted = syscall_kv_info.get("launched", ("", True))
     pid_val, _ = syscall_kv_info.get("pid", ("0", False))
     uid_val, _ = syscall_kv_info.get("uid", ("0", False))
     args, args_missing = _decode_args(execve_lines)
@@ -149,6 +150,9 @@ def parse_event(lines: list[str]) -> dict | None:
         "uid": _to_int(uid_val),
         "comm": _maybe_hex_decode(comm_val, comm_quoted),
         "exe": _maybe_hex_decode(exe_val, exe_quoted),
+        # From exec-tap only. A program can have replaced itself before ``exe`` was
+        # looked up. auditd reports the two as one.
+        "launched": _maybe_hex_decode(launched, launched_quoted) or None,
         "args": args,
         "hostname": _HOSTNAME,
         # Lineage context for attack chains (ai-engine/chains). None means the
