@@ -9,10 +9,13 @@ the authenticated gateway is the access boundary.
 from __future__ import annotations
 
 import logging
+import posixpath
+import re
 from typing import Any, Optional
 
 from _lib.db import connect
 from chain_store import ChainStoreError, _plain, _query
+from expected_store import is_shared_dir, prefix
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,9 @@ _COLS = (
     "status",
     "changed_by",
     "changed_at",
+    "uid",
+    "exe",
+    "argv",
 )
 _FROM = (
     "FROM node_alerts a LEFT JOIN node_alert_status s ON s.alert_id = a.id "
@@ -41,13 +47,18 @@ _FROM = (
 _LIST_SQL = (
     "SELECT a.id, a.created_at, a.severity, a.comm, a.hostname, a.summary, "
     "a.source_event_id, CASE WHEN t.grounded THEN t.triage_text END, "
-    "COALESCE(s.status, 'new'), s.changed_by, s.changed_at "
+    "COALESCE(s.status, 'new'), s.changed_by, s.changed_at, a.uid, a.exe, "
+    # Where a script's own path is, and no more: the rest can be megabytes.
+    "jsonb_path_query_array(a.detail, '$.args[0 to 2]') "
     f"{_FROM}"
     "AND (%(status)s IS NULL OR COALESCE(s.status, 'new') = %(status)s) "
     "ORDER BY a.id DESC LIMIT %(limit)s OFFSET %(offset)s"
 )
 _COUNT_SQL = f"SELECT COALESCE(s.status, 'new'), count(*) {_FROM}GROUP BY 1"
 _SEVERITY_SQL = "SELECT severity, count(*) FROM node_alerts GROUP BY severity"
+
+# The whole summary: an alert with any other finding in it is never "expected".
+_ONLY_STARTED_RE = re.compile(r"exec from world-writable path '([^']+)'")
 
 # One scan for the whole page. Open chains sort last so that they win over the
 # older rows they absorbed, which still list the same events.
@@ -88,12 +99,40 @@ def list_alerts(
     chains = _chains_for([a["source_event_id"] for a in alerts])
     for alert in alerts:
         alert["chain"] = chains.get(alert.pop("source_event_id"))
+        alert["could_be_expected"] = _could_be_expected(
+            alert["summary"],
+            alert.pop("uid"),
+            [alert.pop("exe"), *(alert.pop("argv") or [])],
+        )
     counts = {**dict.fromkeys(STATUSES, 0), **dict(_query(_COUNT_SQL, params))}
     return {
         "alerts": alerts,
         "total": counts[status] if status else sum(counts.values()),
         "by_status": counts,
     }
+
+
+def _could_be_expected(
+    summary: Optional[str], uid: Optional[int], paths: list[Any]
+) -> Optional[dict[str, Any]]:
+    """Where and as whom it ran, if an admin may call that normal.
+
+    The path is empty for a program right in /tmp, which is too much to cover.
+    """
+    found = _ONLY_STARTED_RE.fullmatch(summary or "")
+    if not found or uid is None:
+        return None
+    # The summary is in lower case. These are the paths as they were.
+    path = next((p for p in paths if str(p).lower() == found[1]), None)
+    if path is None:
+        return None
+    directory = posixpath.dirname(path)
+    if is_shared_dir(directory):
+        return {"path": "", "uid": uid}
+    try:
+        return {"path": prefix(directory), "uid": uid}
+    except ValueError:
+        return None
 
 
 def _chains_for(event_ids: list[Optional[str]]) -> dict[str, dict[str, str]]:

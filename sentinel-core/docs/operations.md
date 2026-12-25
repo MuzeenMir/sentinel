@@ -56,6 +56,28 @@ sudo sentinel-node doctor
 On a new machine, run `install` first: it creates the `sentinel_app` database
 role that the dump grants rights to.
 
+## Stop alerts about your own jobs
+
+A program started from `/tmp`, `/var/tmp` or `/dev/shm` raises an alert, because
+anyone can write there. If one of your jobs does that, an admin can choose "This
+is expected" on its alert and give a reason and an end date.
+
+- It covers one directory for one user id, from then on. A name that changes
+  every time can end with a `*`, as in `/tmp/pip-*`.
+- Only starting programs and making files executable there is covered. Another
+  finding in the same directory, such as a reverse shell, a setuid bit or a
+  program named like a known attack tool, still raises an alert with its own
+  severity. Attack chains still count the start as a weak step.
+- What that user runs there is no longer reported, whatever it is called. So
+  cover a directory only its owner can write to. If a job deletes the directory
+  afterwards, others can create one with the same name.
+- User ids are numbers, so a container that uses the same one is covered too. It
+  is the user who started a program, also if the program is setuid.
+- What is in force is listed below the alerts, with how often it was needed. An
+  admin can end it there. Both are in the audit log.
+
+If you can, let the job use a directory of its own instead.
+
 ## Send alerts elsewhere
 
 In the console, open "SIEM / Integrations" and add Slack, email, a webhook,

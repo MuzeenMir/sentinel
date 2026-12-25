@@ -8,7 +8,7 @@ can be dropped in without touching the consumer.
 from __future__ import annotations
 
 import re
-from typing import Protocol
+from typing import Callable, Protocol
 
 THREAT_COMMS = {"nc", "ncat", "socat", "msfconsole", "mimikatz"}
 SHELL_COMMS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -30,9 +30,30 @@ def _pipes_to_shell(args: str) -> bool:
     return bool(_PIPE_TO_SHELL_RE.search(args))
 
 
-def score_event(event: dict) -> dict:
+def started_from(event: dict) -> list[str]:
+    """The world-writable paths this ran from: the program, its script, or both."""
+    return [
+        path
+        for path in (event.get("exe") or "", script_path(event))
+        if path.lower().startswith(WORLD_WRITABLE_PREFIXES)
+    ]
+
+
+def _start_is_expected(event: dict, expected: Callable[[str], bool]) -> bool:
+    script = script_path(event)
+    if script and (not script.startswith("/") or ".." in script.split("/")):
+        return False  # it cannot be told which file that is
+    return all([expected(path) for path in started_from(event)])
+
+
+def _never(_path: str) -> bool:
+    return False
+
+
+def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
+    """``expected`` says of a path in a world-writable directory whether programs
+    there are normal. It cannot excuse any other finding."""
     comm = (event.get("comm") or "").lower()
-    exe = (event.get("exe") or "").lower()
     args = " ".join(event.get("args") or []).lower()
     score = 0.0
     reasons: list[str] = []
@@ -43,12 +64,10 @@ def score_event(event: dict) -> dict:
     if comm in THREAT_COMMS:
         score = max(score, 0.9)
         reasons.append(f"offensive tool '{comm}'")
-    launched = exe
-    if not exe.startswith(WORLD_WRITABLE_PREFIXES):
-        launched = script_path(event).lower()
-    if launched.startswith(WORLD_WRITABLE_PREFIXES):
+    launched = started_from(event)
+    if launched and not _start_is_expected(event, expected):
         score = max(score, 0.7)
-        reasons.append(f"exec from world-writable path '{launched}'")
+        reasons.append(f"exec from world-writable path '{launched[0].lower()}'")
     if comm in SHELL_COMMS and _is_interactive(event.get("args") or []):
         score = max(score, 0.6)
         reasons.append("interactive shell")
@@ -90,7 +109,7 @@ def score_event(event: dict) -> dict:
     if (
         comm == "chmod"
         and ("+x" in args or _exec_numeric(args))
-        and _targets_world_writable(args)
+        and _makes_executable_elsewhere(event.get("args") or [], expected)
     ):
         score = max(score, 0.65)
         reasons.append("made a world-writable file executable")
@@ -271,12 +290,24 @@ def _exec_numeric(args: str) -> bool:
     return False
 
 
-def _targets_world_writable(args: str) -> bool:
+def _makes_executable_elsewhere(
+    argv: list[str], expected: Callable[[str], bool]
+) -> bool:
+    """Whether a world-writable file is named that is not expected.
+
+    A word may hold spaces, and any part of it that looks like such a path counts.
+    Only the whole word can be expected, because that is the file's name.
+    """
     prefixes = tuple(p.rstrip("/") for p in WORLD_WRITABLE_PREFIXES)
-    return any(
-        token.startswith(WORLD_WRITABLE_PREFIXES) or token in prefixes
-        for token in args.split()
-    )
+    named = [
+        word
+        for word in map(str, argv)
+        if any(
+            part.startswith(WORLD_WRITABLE_PREFIXES) or part in prefixes
+            for part in word.lower().split()
+        )
+    ]
+    return any([not expected(word) for word in named])
 
 
 def _adds_privileged_group(args: str) -> bool:
@@ -285,11 +316,11 @@ def _adds_privileged_group(args: str) -> bool:
 
 
 class HostEventScorer(Protocol):
-    def score(self, event: dict) -> dict: ...
+    def score(self, event: dict, expected: Callable[[str], bool]) -> dict: ...
 
 
 class RuleScorer:
     """Default Month-1 scorer. Swap for the ML detector in Month-2."""
 
-    def score(self, event: dict) -> dict:
-        return score_event(event)
+    def score(self, event: dict, expected: Callable[[str], bool] = _never) -> dict:
+        return score_event(event, expected)

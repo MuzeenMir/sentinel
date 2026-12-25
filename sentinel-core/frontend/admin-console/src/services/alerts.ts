@@ -16,6 +16,8 @@ export interface NodeAlert {
   changed_by: string | null;
   changed_at: string | null;
   chain: { chain_id: string; title: string } | null;
+  /** Where and as whom it ran, if an admin may call that normal. */
+  could_be_expected: { path: string; uid: number } | null;
 }
 
 export interface AlertPage {

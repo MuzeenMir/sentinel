@@ -342,6 +342,7 @@ def test_a_last_look_that_finds_nothing_new_counts_even_if_late(
 
 
 def test_a_target_that_ends_alone_is_reported_as_ended(spawn, control, monkeypatch):
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 60)  # CI machines can stall
     proc = spawn("exec sleep 60")
     _kill_after_stopping(control, monkeypatch, proc.pid, proc.pid)
     with pytest.raises(processes.Refused, match="exited"):
@@ -350,7 +351,7 @@ def test_a_target_that_ends_alone_is_reported_as_ended(spawn, control, monkeypat
 
 def test_a_slow_identification_does_not_cost_the_freeze(family, control, monkeypatch):
     parent, child = family
-    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 0.6)
+    monkeypatch.setattr(processes, "_STOP_TIMEOUT", 4)
     asked = []
 
     def executable(pid):

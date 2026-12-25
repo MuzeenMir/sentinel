@@ -103,6 +103,9 @@ const ALERT_SEED = [
 export const mockAlertRoutes = async (page: Page) => {
   const alerts = ALERT_SEED.map((a) => ({ ...a }))
 
+  await page.route('**/api/v1/node/expected', async (route) => {
+    await route.fulfill({ json: { entries: [] } })
+  })
   await page.route(/\/api\/v1\/node\/alerts/, async (route) => {
     const url = new URL(route.request().url())
     const change = url.pathname.match(/alerts\/(\d+)\/(acknowledge|resolve)$/)

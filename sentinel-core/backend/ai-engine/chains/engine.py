@@ -108,7 +108,12 @@ class ChainEngine:
         # What identifies a stretch -> (when it became like that, its result)
         self._results: dict[tuple, tuple[float, Optional[Chain]]] = {}
 
-    def ingest(self, event_id: str, event: dict) -> list[Signal]:
+    def ingest(
+        self,
+        event_id: str,
+        event: dict,
+        expected: Callable[[str], bool] = lambda _path: False,
+    ) -> list[Signal]:
         # A failed exec left the process unchanged. Shells probing PATH produce
         # several per command.
         if event.get("event_type", "execve") != "execve" or not event.get(
@@ -116,7 +121,7 @@ class ChainEngine:
         ):
             return []
         proc = self.graph.add(event_id, event)
-        signals = tag_event(event)
+        signals = tag_event(event, expected)
         if signals and self._run_by_package_manager(proc):
             signals = [
                 s

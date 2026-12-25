@@ -6,6 +6,15 @@ import { MemoryRouter } from "react-router-dom";
 import { AxiosError, type AxiosResponse } from "axios";
 import { Alerts } from "./Alerts";
 import type { NodeAlert } from "../services/alerts";
+import { useAuthStore } from "../store/authStore";
+import type { User } from "../types";
+
+const expected = vi.hoisted(() => ({
+  list: vi.fn(),
+  add: vi.fn(),
+  end: vi.fn(),
+}));
+vi.mock("../services/expected", () => ({ expectedApi: expected }));
 
 const list = vi.fn();
 const change = vi.fn();
@@ -28,7 +37,12 @@ const alert = (over: Partial<NodeAlert> = {}): NodeAlert => ({
   changed_by: null,
   changed_at: null,
   chain: null,
+  could_be_expected: null,
   ...over,
+});
+
+beforeEach(() => {
+  expected.list.mockResolvedValue({ data: { entries: [] } });
 });
 
 const page = (alerts: NodeAlert[], total = alerts.length) => ({
@@ -161,5 +175,86 @@ describe("Alerts", () => {
     list.mockRejectedValue(refusal(403, "Insufficient permissions"));
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent("Your role");
+  });
+});
+
+describe("expected activity", () => {
+  const found = { path: "/tmp/build/", uid: 1000 };
+  const entry = {
+    id: 7,
+    ...found,
+    reason: "nightly build",
+    created_by: "ana",
+    created_at: "2026-12-25T10:00:00Z",
+    ends_at: "2027-01-25T10:00:00Z",
+    times_used: 3,
+    last_used_at: "2026-12-25T11:00:00Z",
+  };
+  const as = (role: string) =>
+    useAuthStore.setState({ user: { username: "ana", role } as User });
+
+  beforeEach(() => {
+    as("admin");
+    expected.list.mockResolvedValue({ data: { entries: [] } });
+    expected.add.mockReset().mockResolvedValue({ data: { id: 7 } });
+    expected.end.mockReset().mockResolvedValue({});
+  });
+
+  it("lets an admin say so, with where it ran filled in", async () => {
+    list.mockResolvedValue(page([alert({ could_be_expected: found })]));
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("This is expected…"));
+    expect(screen.getByLabelText("Directory")).toHaveValue("/tmp/build/");
+    await user.type(screen.getByLabelText(/Reason/), "nightly build");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(expected.add).toHaveBeenCalledWith({
+      ...found,
+      reason: "nightly build",
+      days: 30,
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Directory")).toBeNull(),
+    );
+  });
+
+  it("shows why it was refused and keeps what was typed", async () => {
+    expected.add.mockRejectedValue(refusal(400, "path must name a directory"));
+    list.mockResolvedValue(page([alert({ could_be_expected: found })]));
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("This is expected…"));
+    await user.type(screen.getByLabelText(/Reason/), "nightly build");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not saved: path must name a directory",
+    );
+    expect(screen.getByLabelText(/Reason/)).toHaveValue("nightly build");
+  });
+
+  it("is not offered for other findings, nor to anyone but an admin", async () => {
+    list.mockResolvedValue(page([alert()]));
+    const { unmount } = show();
+    await screen.findByText("Resolve");
+    expect(screen.queryByText("This is expected…")).toBeNull();
+    unmount();
+    as("operator");
+    expected.list.mockResolvedValue({ data: { entries: [entry] } });
+    list.mockResolvedValue(page([alert({ could_be_expected: found })]));
+    show();
+    expect(await screen.findByText(/nightly build/)).toBeVisible();
+    expect(screen.queryByText("This is expected…")).toBeNull();
+    expect(screen.queryByText("Alert again")).toBeNull();
+  });
+
+  it("lists what is in force and can end it", async () => {
+    expected.list.mockResolvedValue({ data: { entries: [entry] } });
+    list.mockResolvedValue(page([]));
+    show();
+    expect(await screen.findByText(/Used 3 times/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Alert again on /tmp/build/" }),
+    );
+    expect(expected.end.mock.calls[0][0]).toBe(7);
   });
 });

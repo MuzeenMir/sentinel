@@ -13,7 +13,13 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from node_scoring import THRESHOLD, score_event, script_path, sets_special_bits
+from node_scoring import (
+    THRESHOLD,
+    score_event,
+    script_path,
+    sets_special_bits,
+    started_from,
+)
 
 WEAK_CAP = 0.45
 
@@ -99,8 +105,8 @@ _DETECTOR_TECHNIQUES: tuple[tuple[str, str, str, str], ...] = (
 )  # fmt: skip
 
 
-def _alert_signals(event: dict) -> list[Signal]:
-    verdict = score_event(event)
+def _alert_signals(event: dict, expected: Callable[[str], bool]) -> list[Signal]:
+    verdict = score_event(event, expected)
     if not verdict["is_threat"]:
         return []
     out = []
@@ -312,7 +318,9 @@ ROUTINE_FOR_PACKAGES = frozenset(
 )
 
 
-def tag_event(event: dict) -> list[Signal]:
+def tag_event(
+    event: dict, expected: Callable[[str], bool] = lambda _path: False
+) -> list[Signal]:
     """Every technique this command suggests, at most one signal per technique."""
     argv = [str(a) for a in event.get("args") or []]
     args = argv[1:]
@@ -320,11 +328,15 @@ def tag_event(event: dict) -> list[Signal]:
         args = argv[argv.index(script) + 1 :]
     cmd = _Cmd(program_name(event), args, " ".join(args).lower())
 
-    best: dict[str, Signal] = {s.technique: s for s in _alert_signals(event)}
+    best: dict[str, Signal] = {s.technique: s for s in _alert_signals(event, expected)}
     for technique, name, tactic, weight, matches in _WEAK_RULES:
         if technique in best or not matches(cmd):
             continue
         best[technique] = Signal(technique, name, tactic, min(weight, WEAK_CAP), name)
+    if started_from(event):
+        # Normal on its own, but still a step if other things happen around it.
+        name = "Run from an expected directory"
+        best.setdefault("T1059", Signal("T1059", name, "execution", 0.2, name))
     if sets_special_bits(event) == (False, True):
         name = "Setgid bit added"
         best.setdefault(
