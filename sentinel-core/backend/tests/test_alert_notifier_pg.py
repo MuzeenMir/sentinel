@@ -16,6 +16,11 @@ from unittest.mock import patch
 import fakeredis
 import pytest
 
+# Any 32 bytes; stored integrations are encrypted with it.
+os.environ.setdefault(
+    "SENTINEL_SECRET_KEK", "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="
+)
+
 _BACKEND = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, _BACKEND)

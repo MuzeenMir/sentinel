@@ -9,6 +9,11 @@ from concurrent.futures import wait
 import fakeredis
 import pytest
 
+# Any 32 bytes; stored integrations are encrypted with it.
+os.environ.setdefault(
+    "SENTINEL_SECRET_KEK", "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="
+)
+
 _BACKEND = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _BACKEND)
 sys.path.append(os.path.join(_BACKEND, "alert-service"))
@@ -383,7 +388,7 @@ def test_a_removed_integration_leaves_nothing_behind(node):
     store.remove(node.redis, key)
     store.set_cursor(node.redis, key, 1)  # by a delivery that was still running
     node.cycle()
-    assert store.snapshot(node.redis) == ([], {}, {})
+    assert store.snapshot(node.redis) == store.Snapshot([], {}, {})
 
 
 def test_an_unknown_type_is_reported(node, monkeypatch):

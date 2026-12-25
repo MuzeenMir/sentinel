@@ -45,6 +45,14 @@ function show(role = "admin") {
   );
 }
 
+it("says so when stored integrations cannot be read", async () => {
+  calls.list.mockResolvedValue({ data: { integrations: [], unreadable: 2 } });
+  show();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "2 stored integrations cannot be read",
+  );
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   calls.list.mockResolvedValue(listed(CHAT));

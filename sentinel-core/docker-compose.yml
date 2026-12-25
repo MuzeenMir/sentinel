@@ -255,6 +255,8 @@ services:
       dockerfile: alert-service/Dockerfile
     container_name: sentinel-alert-service
     environment:
+      # Integrations are stored encrypted with it.
+      - SENTINEL_SECRET_KEK=${SENTINEL_SECRET_KEK:-}
       - REDIS_URL=redis://redis:6379
       - AUTH_SERVICE_URL=http://auth-service:5000
       - SMTP_HOST=${SMTP_HOST:-localhost}
@@ -283,6 +285,8 @@ services:
     container_name: sentinel-alert-notifier
     command: ["python", "alert_notifier.py"]
     environment:
+      # Integrations are stored encrypted with it.
+      - SENTINEL_SECRET_KEK=${SENTINEL_SECRET_KEK:-}
       - REDIS_URL=redis://redis:6379
       # Only reads node_alerts and node_chains, which is all sentinel_app may do.
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}

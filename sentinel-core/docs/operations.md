@@ -82,7 +82,9 @@ it sends one message, or opens one ticket.
 - A webhook with a secret is signed: `X-Sentinel-Signature` is the hex
   HMAC-SHA256 of the request body.
 - Only the node's own tenant (`DEFAULT_TENANT_ID`) can see or change integrations.
-- The settings, passwords included, are stored in Redis on this node.
+- The settings are stored in Redis on this node, encrypted with
+  `SENTINEL_SECRET_KEK`. If that key changes, integrations get no alerts until it
+  is back or they are set up again.
 
 If alerts wait without an error, check
 `sudo docker logs --tail 50 sentinel-alert-notifier`.

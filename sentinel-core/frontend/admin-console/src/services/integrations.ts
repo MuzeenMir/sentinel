@@ -25,7 +25,8 @@ const PATH = "/api/v1/integrations";
 
 /** Everything but the list needs an admin. */
 export const integrationsApi = {
-  list: () => api.get<{ integrations: Integration[] }>(PATH),
+  list: () =>
+    api.get<{ integrations: Integration[]; unreadable?: number }>(PATH),
   add: (settings: Record<string, string>) => api.post(PATH, settings),
   remove: (id: string) => api.delete(`${PATH}/${id}`),
   test: (id: string) =>
