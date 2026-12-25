@@ -248,6 +248,10 @@ all_running() {
 }
 none_unhealthy() { [[ ! "$(compose ps --format '{{.Health}}')" =~ unhealthy|starting ]]; }
 answers() { curl -fsS -m 5 "http://127.0.0.1:$1"; }
+# Being told to sign in is an answer from the API. nginx itself would say 502.
+console_reaches_api() {
+  [[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/v1/chains)" == 401 ]]
+}
 can_act_on_host() {
   compose exec -T policy-orchestrator python -c \
     'import sys; sys.path.insert(0, ".."); from _lib.responder_wire import call; call("status")'
@@ -273,6 +277,7 @@ cmd_doctor() {
   check "the database is up to date" schema_is_current
   check "the API answers" answers 8080/health
   check "the console answers" answers 3000/
+  check "the console reaches the API" console_reaches_api
   check "commands run on this host are seen" sees_commands
   check "approved actions can reach this host" can_act_on_host
   if ((problems)); then

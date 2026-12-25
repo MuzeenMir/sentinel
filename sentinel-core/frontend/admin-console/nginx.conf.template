@@ -33,7 +33,12 @@ server {
 
     # Proxy API calls to the gateway
     location /api/ {
-        proxy_pass         http://api-gateway:8080/api/;
+        # Through a variable, so that the name is looked up again. Otherwise nginx
+        # keeps the address it found at startup, and every request fails once
+        # the gateway has been replaced.
+        resolver           ${NGINX_LOCAL_RESOLVERS} valid=10s;
+        set                $gateway ${SENTINEL_API_PROXY};
+        proxy_pass         $gateway;
         proxy_http_version 1.1;
         proxy_set_header   Host              $host;
         proxy_set_header   X-Real-IP         $remote_addr;

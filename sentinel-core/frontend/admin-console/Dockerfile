@@ -20,7 +20,11 @@ LABEL maintainer="SENTINEL Team"
 LABEL description="SENTINEL admin console — security operations dashboard"
 
 RUN rm /etc/nginx/conf.d/default.conf
-COPY nginx.conf /etc/nginx/conf.d/sentinel.conf
+# Filled in when the container starts.
+COPY nginx.conf.template /etc/nginx/templates/sentinel.conf.template
+ENV SENTINEL_API_PROXY=http://api-gateway:8080 \
+    NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
+    NGINX_ENVSUBST_FILTER="^(NGINX_LOCAL_RESOLVERS|SENTINEL_API_PROXY)$"
 COPY --from=build /app/dist /usr/share/nginx/html
 
 RUN chown -R nginx:nginx /usr/share/nginx/html \
