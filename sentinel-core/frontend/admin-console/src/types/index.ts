@@ -148,12 +148,6 @@ export interface MfaStatus {
   has_backup_codes: boolean;
 }
 
-export interface Integration {
-  name: string;
-  type: string;
-  config_keys: string[];
-}
-
 export interface AuditStats {
   total_events: number;
   by_category: Record<string, number>;

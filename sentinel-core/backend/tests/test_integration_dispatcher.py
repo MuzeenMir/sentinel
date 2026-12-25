@@ -2,7 +2,7 @@
 Tests for the SENTINEL Integration Dispatcher (SIEM, SOAR, Ticketing, Webhooks).
 
 Validates:
-- Adapter registry and dispatcher routing
+- Adapter registry and dispatching by severity
 - CEF and LEEF format functions
 - Individual adapter send() with mocked HTTP
 - Webhook HMAC signatures
@@ -15,9 +15,12 @@ from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest
+
+from integrations import network
 from integrations.dispatcher import (
     ADAPTER_REGISTRY,
-    IntegrationDispatcher,
+    dispatch,
     WebhookAdapter,
     SplunkHECAdapter,
     ElasticSIEMAdapter,
@@ -29,6 +32,11 @@ from integrations.dispatcher import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _any_destination(monkeypatch):
+    monkeypatch.setattr(network, "allowed", lambda _host, _port: True)
+
+
 # ===================================================================
 # Adapter Registry
 # ===================================================================
@@ -37,6 +45,9 @@ from integrations.dispatcher import (
 class TestAdapterRegistry:
     def test_all_types_registered(self):
         expected = {
+            "slack",
+            "email",
+            "syslog",
             "webhook",
             "siem_splunk",
             "siem_elastic",
@@ -49,67 +60,32 @@ class TestAdapterRegistry:
     def test_registry_values_are_classes(self):
         for cls in ADAPTER_REGISTRY.values():
             assert hasattr(cls, "send")
-            assert hasattr(cls, "test_connection")
+            assert hasattr(cls, "deliver")
 
 
 # ===================================================================
-# IntegrationDispatcher
+# Dispatch
 # ===================================================================
 
 
-class TestDispatcher:
-    def test_register_known_type(self):
-        d = IntegrationDispatcher()
-        adapter = d.register(
-            {"type": "webhook", "name": "test-hook", "url": "http://x"}
-        )
-        assert adapter is not None
-        assert len(d.get_adapters()) == 1
+class TestDispatch:
+    HOOK = {"type": "webhook", "name": "a", "url": "http://x"}
 
-    def test_register_unknown_type_returns_none(self):
-        d = IntegrationDispatcher()
-        adapter = d.register({"type": "unknown_type", "name": "bad"})
-        assert adapter is None
-        assert len(d.get_adapters()) == 0
+    def _sent(self, configs, event):
+        with patch("integrations.dispatcher.requests.post") as post:
+            post.side_effect = [ConnectionError("refused"), MagicMock(status_code=200)]
+            dispatch(configs, event)
+            return post.call_count
 
-    def test_dispatch_calls_all_adapters(self):
-        d = IntegrationDispatcher()
-        mock_a = MagicMock()
-        mock_a.name = "a"
-        mock_a.send.return_value = True
-        mock_b = MagicMock()
-        mock_b.name = "b"
-        mock_b.send.return_value = False
-        d._adapters = [mock_a, mock_b]
+    def test_a_failing_or_unknown_one_does_not_stop_the_others(self):
+        configs = [{"type": "gone", "name": "old"}, self.HOOK, self.HOOK]
+        assert self._sent(configs, {"severity": "critical"}) == 2
 
-        event = {"type": "brute_force", "severity": "high"}
-        results = d.dispatch(event)
-        assert results == {"a": True, "b": False}
-        mock_a.send.assert_called_once_with(event)
-        mock_b.send.assert_called_once_with(event)
-
-    def test_dispatch_handles_adapter_exception(self):
-        d = IntegrationDispatcher()
-        mock_a = MagicMock()
-        mock_a.name = "exploder"
-        mock_a.send.side_effect = RuntimeError("boom")
-        d._adapters = [mock_a]
-
-        results = d.dispatch({"type": "test"})
-        assert results["exploder"] is False
-
-    def test_get_adapters_format(self):
-        d = IntegrationDispatcher()
-        d.register({"type": "webhook", "name": "hook1", "url": "http://x"})
-        adapters = d.get_adapters()
-        assert len(adapters) == 1
-        assert adapters[0]["name"] == "hook1"
-        assert adapters[0]["type"] == "webhook"
-        assert "config_keys" in adapters[0]
-
-    def test_dispatch_empty(self):
-        d = IntegrationDispatcher()
-        assert d.dispatch({"type": "test"}) == {}
+    def test_only_what_is_severe_enough_is_sent(self):
+        anything = {**self.HOOK, "min_severity": "low"}
+        assert self._sent([self.HOOK, anything], {"severity": "medium"}) == 1
+        assert self._sent([self.HOOK, anything], {"severity": "made up"}) == 1
+        assert self._sent([self.HOOK, anything], {}) == 1
 
 
 # ===================================================================

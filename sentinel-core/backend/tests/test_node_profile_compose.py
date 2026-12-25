@@ -46,6 +46,7 @@ NODE_DEFAULT = {
     "api-gateway",
     "admin-console",
     "alert-service",
+    "alert-notifier",
     "policy-orchestrator",
     "enforcement-reaper",
     "node-collector",
@@ -119,6 +120,16 @@ def test_gateway_can_read_what_it_serves():
     They must do so as sentinel_app, so row-level security applies."""
     env = dict(e.split("=", 1) for e in _services()["api-gateway"]["environment"])
     assert env["DATABASE_URL"].startswith("postgresql://sentinel_app:")
+
+
+def test_alert_notifier_only_reads_and_is_not_reachable():
+    services = _services()
+    svc = services["alert-notifier"]
+    assert svc["build"] == services["alert-service"]["build"]
+    env = dict(e.split("=", 1) for e in svc["environment"])
+    assert env["DATABASE_URL"].startswith("postgresql://sentinel_app:")
+    assert "ports" not in svc and svc["cap_drop"] == ["ALL"] and svc["read_only"]
+    assert "notifier-heartbeat" in svc["healthcheck"]["test"][1]
 
 
 def test_node_detection_does_not_carry_the_model_libraries():

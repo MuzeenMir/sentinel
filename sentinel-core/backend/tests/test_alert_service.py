@@ -103,6 +103,7 @@ with (
             "redis": MagicMock(
                 ConnectionPool=MagicMock(from_url=MagicMock(return_value=_fake_pool)),
                 Redis=MagicMock(return_value=_fake_redis_instance),
+                RedisError=type("RedisError", (Exception,), {}),
             ),
         },
     ),
@@ -746,6 +747,8 @@ class TestAlertEngineUnit:
         assert alert["tags"] == ["ssh", "external"]
 
 
-@pytest.mark.parametrize("view", ["create_integration", "test_integration"])
+@pytest.mark.parametrize(
+    "view", ["create_integration", "delete_integration", "test_integration"]
+)
 def test_only_admins_send_alerts_to_new_places(view):
     assert getattr(alert_app, view).allowed_roles == ("admin",)

@@ -77,6 +77,28 @@ def require_tenant(f):
     return decorated
 
 
+def is_installation_tenant() -> bool:
+    """Whether the request is from the tenant this node belongs to."""
+    return get_tenant_id() == _DEFAULT_TENANT_ID
+
+
+def require_installation_tenant(f):
+    """Decorator: like ``require_tenant``, for what belongs to the node itself.
+
+    The node's own tables have no tenant column. They belong to the tenant in
+    ``DEFAULT_TENANT_ID``, and nobody else's admin may act on them.
+    """
+
+    @wraps(f)
+    @require_tenant
+    def decorated(*args, **kwargs):
+        if not is_installation_tenant():
+            return jsonify({"error": "Only this node's own tenant can do this"}), 403
+        return f(*args, **kwargs)
+
+    return decorated
+
+
 class TenantScope:
     """Helper for building tenant-scoped SQL queries.
 

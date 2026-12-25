@@ -56,6 +56,37 @@ sudo sentinel-node doctor
 On a new machine, run `install` first: it creates the `sentinel_app` database
 role that the dump grants rights to.
 
+## Send alerts elsewhere
+
+In the console, open "SIEM / Integrations" and add Slack, email, a webhook,
+syslog (CEF), Splunk, Elastic, XSOAR, ServiceNow or Jira. Use Test afterwards:
+it sends one message, or opens one ticket.
+
+- An integration gets alerts raised after it was added, from its minimum
+  severity up (high unless you change it).
+- Syslog, Splunk and Elastic get every alert. The others get at most 10 single
+  messages at a time, then one summary with counts and the worst examples.
+- If a receiver is down, its alerts wait and are tried again, at first after 10
+  seconds and at most 10 minutes apart. The page shows the error and how many
+  are waiting. A receiver may get an alert twice; `alert_id` is the same.
+- An alert that a receiver refuses for good, or that fails there 5 times, is sent
+  with only its id, severity and time. If that is refused for good too, it is
+  skipped. The page shows both.
+- Receivers on your own network and on this host are fine, the latter by the
+  host's LAN address. Loopback, link-local and Sentinel's own container network
+  are refused.
+- Syslog over UDP cannot tell whether anything arrived. Use TCP if you can.
+- Mail needs STARTTLS or TLS with a certificate the system trusts.
+- Messages hold the summary, program, path, host and attack chain title, never
+  command arguments. The chain is often found after the alert was sent.
+- A webhook with a secret is signed: `X-Sentinel-Signature` is the hex
+  HMAC-SHA256 of the request body.
+- Only the node's own tenant (`DEFAULT_TENANT_ID`) can see or change integrations.
+- The settings, passwords included, are stored in Redis on this node.
+
+If alerts wait without an error, check
+`sudo docker logs --tail 50 sentinel-alert-notifier`.
+
 ## A sensor goes silent
 
 Do not rely on being told: run `doctor` on a schedule. The check "commands run

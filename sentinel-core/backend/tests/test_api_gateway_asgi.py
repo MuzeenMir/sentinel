@@ -982,10 +982,17 @@ def test_create_policy_rejects_non_json(mock_post, asgi_client):
         ),
         (
             "POST",
-            "/api/v1/integrations/test",
-            "http://alert-service:5002/api/v1/integrations/test",
+            "/api/v1/integrations/a-1/test",
+            "http://alert-service:5002/api/v1/integrations/a-1/test",
             200,
-            {"id": 1},
+            {},
+        ),
+        (
+            "DELETE",
+            "/api/v1/integrations/a-1",
+            "http://alert-service:5002/api/v1/integrations/a-1",
+            204,
+            None,
         ),
     ],
 )
@@ -1393,19 +1400,22 @@ def test_auth_proxy_passes_on_an_empty_reply(mock_delete, asgi_client):
 
 
 @pytest.mark.parametrize(
-    "path",
+    "method, path",
     [
-        "/api/v1/integrations",
-        "/api/v1/integrations/test",
+        ("POST", "/api/v1/integrations"),
+        ("POST", "/api/v1/integrations/a-1/test"),
+        ("DELETE", "/api/v1/integrations/a-1"),
     ],
 )
 @pytest.mark.parametrize("role", ["viewer", "security_analyst"])
 @patch("requests.post")
-def test_sending_alerts_elsewhere_needs_admin(mock_post, role, path, asgi_client):
+def test_sending_alerts_elsewhere_needs_admin(
+    mock_post, role, method, path, asgi_client
+):
     mock_post.return_value = _response(200, {"user": {"id": 3, "role": role}})
 
-    response = asgi_client.post(
-        path, headers={"Authorization": "Bearer valid-token"}, json={}
+    response = asgi_client.request(
+        method, path, headers={"Authorization": "Bearer valid-token"}, json={}
     )
 
     assert response.status_code == 403
