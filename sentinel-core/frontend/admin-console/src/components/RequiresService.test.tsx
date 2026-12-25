@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../services/api";
+import { useAuthStore } from "../store/authStore";
+import type { User } from "../types";
 import { Layout } from "./Layout";
 import { RequiresService } from "./RequiresService";
 
@@ -19,6 +21,9 @@ const show = () =>
     </QueryClientProvider>,
   );
 
+beforeEach(() =>
+  useAuthStore.setState({ user: { username: "u", role: "admin" } as User }),
+);
 afterEach(() => vi.restoreAllMocks());
 
 describe("optional services", () => {

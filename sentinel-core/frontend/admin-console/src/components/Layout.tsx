@@ -34,16 +34,27 @@ interface NavItem {
   icon: typeof Shield;
   /** Set when the page is empty without a service a node may not have. */
   service?: OptionalService;
+  /** Who the server answers, when that is not everyone. */
+  roles?: string[];
 }
+
+const ADMIN = ["admin"];
+const AUDIT = ["admin", "auditor"];
+const RESPONDERS = ["admin", "operator", "security_analyst"];
 
 const navigation: NavItem[] = [
   { name: "Dashboard", to: "/", icon: LayoutDashboard },
   { name: "Threats", to: "/threats", icon: Shield, service: "data-collector" },
-  { name: "Alerts", to: "/alerts", icon: Bell },
-  { name: "Attack Chains", to: "/chains", icon: Waypoints },
-  { name: "Containment", to: "/containment", icon: Snowflake },
-  { name: "Copilot", to: "/copilot", icon: Sparkles },
-  { name: "Approvals", to: "/approvals", icon: BadgeCheck },
+  { name: "Alerts", to: "/alerts", icon: Bell, roles: RESPONDERS },
+  { name: "Attack Chains", to: "/chains", icon: Waypoints, roles: RESPONDERS },
+  {
+    name: "Containment",
+    to: "/containment",
+    icon: Snowflake,
+    roles: RESPONDERS,
+  },
+  { name: "Copilot", to: "/copilot", icon: Sparkles, roles: RESPONDERS },
+  { name: "Approvals", to: "/approvals", icon: BadgeCheck, roles: RESPONDERS },
   {
     name: "Compliance",
     to: "/compliance",
@@ -57,25 +68,27 @@ const navigation: NavItem[] = [
     service: "hardening-service",
   },
   { name: "HIDS", to: "/hids", icon: Eye, service: "hids-agent" },
-  { name: "Users", to: "/users", icon: Users },
-  { name: "Audit Log", to: "/audit", icon: ClipboardList },
+  { name: "Users", to: "/users", icon: Users, roles: ADMIN },
+  { name: "Audit Log", to: "/audit", icon: ClipboardList, roles: AUDIT },
   { name: "Ledger Verify", to: "/audit-verify", icon: FileCheck },
-  { name: "Tenants", to: "/tenants", icon: Building2 },
+  { name: "Tenants", to: "/tenants", icon: Building2, roles: ADMIN },
   { name: "MFA Setup", to: "/mfa-setup", icon: ShieldCheck },
-  { name: "SIEM / Integrations", to: "/siem", icon: Plug },
+  { name: "SIEM / Integrations", to: "/siem", icon: Plug, roles: RESPONDERS },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const { user, logout } = useAuthStore();
+  const role = user?.role ?? "";
   const navigate = useNavigate();
   const location = useLocation();
   const services = useOptionalServices();
   // Optional entries wait for the answer, so that they never flash and vanish.
   const visible = navigation.filter(
     (n) =>
-      !n.service || (!services.isLoading && !services.isMissing(n.service)),
+      (!n.roles || n.roles.includes(role)) &&
+      (!n.service || (!services.isLoading && !services.isMissing(n.service))),
   );
   const activeNav = navigation.find((n) =>
     n.to === "/"
@@ -159,13 +172,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          <Link
-            to="/alerts"
-            aria-label="Alerts"
-            className="text-slate-400 hover:text-white"
-          >
-            <Bell className="h-5 w-5" />
-          </Link>
+          {RESPONDERS.includes(role) && (
+            <Link
+              to="/alerts"
+              aria-label="Alerts"
+              className="text-slate-400 hover:text-white"
+            >
+              <Bell className="h-5 w-5" />
+            </Link>
+          )}
 
           <div className="relative">
             <button

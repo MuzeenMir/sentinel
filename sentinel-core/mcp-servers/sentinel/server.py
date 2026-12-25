@@ -142,15 +142,6 @@ if FastMCP is not None:
             return json.dumps({"error": str(e)})
 
     @mcp.tool()
-    def get_config() -> str:
-        """Get current system configuration (platform settings)."""
-        try:
-            data = _get("/api/v1/config")
-            return json.dumps(data, indent=2)
-        except Exception as e:
-            return json.dumps({"error": str(e)})
-
-    @mcp.tool()
     def get_health() -> str:
         """Check API gateway health and status."""
         try:

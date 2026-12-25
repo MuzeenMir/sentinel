@@ -6,6 +6,9 @@ What the code does today. Reporting: [SECURITY.md](../../SECURITY.md).
 
 - JWT access and refresh tokens; passwords hashed with bcrypt.
 - Only an admin can create accounts. Roles are checked on the server.
+- Admins do everything, including containment. Operators and security analysts
+  read alerts, chains and containment, and triage alerts. Auditors read the audit
+  log. Everyone sees the dashboard totals.
 - Accounts lock after repeated failed logins (`LOCKOUT_THRESHOLD`, 5).
 - SSO sign-ins finish only in the browser that began them, once, within ten
   minutes. SAML sign-ins started at the provider are refused.

@@ -479,62 +479,6 @@ def test_get_alert_stats_proxy(mock_post, mock_get, asgi_client):
 
 
 @patch("requests.post")
-def test_get_config_returns_defaults(mock_post, asgi_client, _patch_redis_clients):
-    mock_post.return_value = _response(
-        200, {"user": {"username": "admin", "role": "admin"}}
-    )
-    _patch_redis_clients.get.return_value = None
-
-    response = asgi_client.get(
-        "/api/v1/config",
-        headers={"Authorization": "Bearer valid-token"},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["ai_engine"]["model_path"] == "/models/current_model.pkl"
-
-
-@patch("requests.post")
-def test_update_config_persists_admin_change(
-    mock_post, asgi_client, _patch_redis_clients
-):
-    mock_post.return_value = _response(
-        200, {"user": {"username": "admin", "role": "admin"}}
-    )
-    new_config = {
-        "ai_engine": {"model_path": "/custom"},
-        "firewall": {"max_rules": 100},
-        "monitoring": {"retention_days": 30},
-    }
-
-    response = asgi_client.put(
-        "/api/v1/config",
-        headers={"Authorization": "Bearer valid-token"},
-        json=new_config,
-    )
-
-    assert response.status_code == 200
-    assert "updated" in response.json()["message"].lower()
-    _patch_redis_clients.set.assert_called_once()
-
-
-@patch("requests.post")
-def test_update_config_requires_all_sections(mock_post, asgi_client):
-    mock_post.return_value = _response(
-        200, {"user": {"username": "admin", "role": "admin"}}
-    )
-
-    response = asgi_client.put(
-        "/api/v1/config",
-        headers={"Authorization": "Bearer valid-token"},
-        json={"ai_engine": {}, "firewall": {}},
-    )
-
-    assert response.status_code == 400
-    assert "monitoring" in response.json()["error"].lower()
-
-
-@patch("requests.post")
 def test_stats_aggregates_downstream(mock_post, asgi_client):
     mock_post.side_effect = _auth_verify_ok
     with patch.object(
@@ -1089,6 +1033,37 @@ def test_audit_events_reads_local_audit_log(mock_post, mock_query, asgi_client):
     assert mock_query.call_args.kwargs["limit"] == 1000
     assert mock_query.call_args.kwargs["offset"] == 2
     assert mock_query.call_args.kwargs["tenant_id"] == 7
+
+
+@pytest.mark.parametrize(
+    "role, status",
+    [("admin", 200), ("auditor", 200), ("operator", 403), ("viewer", 403)],
+)
+@patch.object(asgi_app.core, "get_audit_stats", return_value={})
+@patch.object(asgi_app.core, "query_audit_log", return_value=[])
+@patch("requests.post")
+def test_an_auditor_may_read_the_audit_log(
+    mock_post, _query, _stats, asgi_client, role, status
+):
+    mock_post.return_value = _response(200, {"user": {"username": "u", "role": role}})
+    headers = {"Authorization": "Bearer valid-token"}
+    for path in ("events", "stats", "categories"):
+        response = asgi_client.get(f"/api/v1/audit/{path}", headers=headers)
+        assert response.status_code == status
+    response = asgi_client.post("/api/v1/audit/verify", headers=headers, json={})
+    assert response.status_code == status
+
+
+@pytest.mark.parametrize("path", ["containment/address", "enforcement"])
+@patch("requests.post")
+def test_an_auditor_may_not_act(mock_post, asgi_client, path):
+    mock_post.return_value = _response(
+        200, {"user": {"username": "u", "role": "auditor"}}
+    )
+    response = asgi_client.post(
+        f"/api/v1/{path}", headers={"Authorization": "Bearer valid-token"}, json={}
+    )
+    assert response.status_code == 403
 
 
 @patch.object(asgi_app.core, "get_audit_stats", return_value={"total": 3})
