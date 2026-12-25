@@ -1118,12 +1118,17 @@ def get_node_alerts(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Unknown severity"}, status_code=400)
     if status and status not in alert_store.STATUSES:
         return JSONResponse({"error": "Unknown status"}, status_code=400)
+    kind = request.query_params.get("kind") or None
+    if kind and not re.fullmatch(r"[0-9a-f]{32}", kind):
+        return JSONResponse({"error": "Unknown kind"}, status_code=400)
     try:
         page = alert_store.list_alerts(
             severity=severity,
             status=status,
             limit=_query_int(request, "limit", 50),
             offset=_query_int(request, "offset", 0),
+            grouped=request.query_params.get("grouped") == "true",
+            kind=kind,
         )
     except chain_store.ChainStoreError:
         return JSONResponse({"error": "Alert store unavailable"}, status_code=503)
@@ -1132,7 +1137,11 @@ def get_node_alerts(request: Request) -> JSONResponse:
 
 @asgi.post("/api/v1/node/alerts/{alert_id}/{verb}")
 def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONResponse:
-    """Record that someone has taken on or finished with an alert."""
+    """Record that someone has taken on or finished with an alert.
+
+    With ``?like=true``, also with the earlier ones of its kind that stand as it
+    does, which is what a grouped list shows as one.
+    """
     status = {"acknowledge": "acknowledged", "resolve": "resolved"}.get(verb)
     if status is None:
         return JSONResponse({"error": "Endpoint not found"}, status_code=404)
@@ -1149,6 +1158,8 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
             return JSONResponse({"error": "Alert not found"}, status_code=404)
         if previous == "resolved":
             return resolved
+        alike = request.query_params.get("like") == "true"
+        many = {"alerts": alert_store.count_like(alert_id, previous)} if alike else {}
         # Audited first, so no change can exist without a record of it.
         core.audit_log(
             core.AuditCategory.ALERT,
@@ -1156,11 +1167,13 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
             actor=actor,
             resource=f"node_alert:{alert_id}",
             tenant_id=current_user.get("tenant_id"),
-            detail={"alert_id": alert_id, "from": previous, "to": status},
+            detail={"alert_id": alert_id, "from": previous, "to": status, **many},
         )
-        changed = alert_store.set_status(
-            alert_id, status, str(current_user.get("username") or actor)[:255]
-        )
+        name = str(current_user.get("username") or actor)[:255]
+        if alike:
+            changed = alert_store.set_status_like(alert_id, previous, status, name)
+        else:
+            changed = alert_store.set_status(alert_id, status, name)
     except (chain_store.ChainStoreError, core.AuditLogError):
         return JSONResponse({"error": "The change could not be saved"}, status_code=503)
     if not changed:

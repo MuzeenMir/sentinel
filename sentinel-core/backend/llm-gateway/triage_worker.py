@@ -64,11 +64,15 @@ _SELECT_SQL = (
     + ", ".join(f"a.{c}" for c in ALERT_COLS)
     + " FROM node_alerts a"
     + " LEFT JOIN node_alert_triage t ON t.alert_id = a.id"
-    + " WHERE t.id IS NULL OR t.status = 'pending'"
+    # Not again what has been explained: a job that alerts every minute would
+    # keep a CPU busy for good. The queue shows the same text for all of a kind.
+    + " WHERE NOT EXISTS (SELECT 1 FROM node_alerts b JOIN node_alert_triage x"
+    + " ON x.alert_id = b.id AND x.grounded WHERE b.kind = a.kind)"
+    + " AND (t.id IS NULL OR t.status = 'pending'"
     + " OR (t.status = 'failed' AND t.attempts < %s)"
     + " OR (t.status = 'error' AND t.updated_at <"
     + " CURRENT_TIMESTAMP - make_interval(secs =>"
-    + " LEAST(%s, %s * POWER(2, t.attempts))))"
+    + " LEAST(%s, %s * POWER(2, t.attempts)))))"
     + " ORDER BY (t.status IN ('failed', 'error')) IS TRUE,"
     + " (a.severity <> 'critical'), a.id DESC LIMIT %s"
 )

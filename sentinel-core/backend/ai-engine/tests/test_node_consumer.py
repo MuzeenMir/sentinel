@@ -4,7 +4,7 @@ import fakeredis
 import pytest
 import redis
 from expected import Expected
-from node_consumer import NodeConsumer
+from node_consumer import NodeConsumer, _command
 from node_scoring import RuleScorer
 
 
@@ -78,11 +78,31 @@ def test_threat_event_inserts_alert_and_acks():
     sql, params = conn.calls[0]
     assert "insert into node_alerts" in sql.lower()
     # comm is 6th param (index 5); status is 12th param (index 11)
-    assert len(params) == 12
+    assert len(params) == 13
     assert params[5] == "nc"
+    assert params[12] == "nc -e /bin/sh"
     # acked -> no pending
     pending = r.xpending("node:events", "node-detector")
     assert pending["pending"] == 0
+
+
+@pytest.mark.parametrize(
+    "args, shown",
+    [
+        (["chmod", "u+s", "/opt/a b"], "chmod u+s '/opt/a b'"),
+        (["mysql", "--password=hunter2"], "mysql '--password=[redacted]'"),
+        (["nc", "a\n\u202eb"], "nc 'a\ufffd\ufffdb'"),
+        ([], None),
+        (None, None),
+        ("nc -e", None),
+    ],
+)
+def test_the_command_is_made_readable_and_safe_to_show(args, shown):
+    assert _command({"args": args}) == shown
+
+
+def test_a_huge_command_is_cut():
+    assert len(_command({"args": ["nc", *["x" * 100_000] * 50]})) == 1001
 
 
 def test_benign_event_writes_no_alert_but_acks():

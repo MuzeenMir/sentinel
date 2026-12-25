@@ -30,6 +30,8 @@ PENDING_COLS = (
     "citations",
     "proposal",
     "created_at",
+    "command",
+    "kind",
 )
 
 _PENDING_MAX = 200
@@ -42,8 +44,10 @@ _PENDING_MAX = 200
 # signed timestamp fields are unverifiable and likewise excluded (NULL
 # arithmetic makes the predicate non-true).
 _SELECT_SQL = (
+    "WITH waiting AS ("
     "SELECT t.alert_id, a.severity, a.comm, a.exe, a.hostname, a.summary, "
-    "CASE WHEN t.grounded THEN t.triage_text END, t.citations, t.proposal, t.created_at "
+    "t.proposal, t.created_at, a.command, a.kind, "
+    "row_number() OVER (PARTITION BY a.kind ORDER BY a.id DESC) > 1 AS repeat "
     "FROM node_alert_triage t "
     "JOIN node_alerts a ON a.id = t.alert_id "
     "WHERE t.proposal IS NOT NULL "
@@ -53,8 +57,20 @@ _SELECT_SQL = (
     "WHERE e.policy_id = t.proposal->>'proposal_id') "
     "AND COALESCE((t.proposal->>'approve_by')::numeric, "
     "(t.proposal->>'issued_at')::numeric + (t.proposal->>'ttl_seconds')::numeric)"
-    " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) "
-    "ORDER BY (a.severity <> 'critical'), t.alert_id DESC LIMIT %s"
+    " > EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)), "
+    # The newest of every kind before any repeats, so that hundreds of the same
+    # cannot push another out of the list.
+    "listed AS (SELECT * FROM waiting "
+    "ORDER BY (severity <> 'critical'), repeat, alert_id DESC LIMIT %s) "
+    # An explanation says what the kind of alert means, so one does for all.
+    "SELECT l.alert_id, l.severity, l.comm, l.exe, l.hostname, l.summary, "
+    "e.triage_text, e.citations, l.proposal, l.created_at, l.command, l.kind "
+    "FROM listed l "
+    "LEFT JOIN LATERAL (SELECT x.triage_text, x.citations FROM node_alerts b "
+    "JOIN node_alert_triage x ON x.alert_id = b.id AND x.grounded "
+    "WHERE b.kind = l.kind "
+    "ORDER BY b.id = l.alert_id DESC, b.id DESC LIMIT 1) e ON true "
+    "ORDER BY (l.severity <> 'critical'), l.repeat, l.alert_id DESC"
 )
 
 
@@ -87,7 +103,7 @@ def list_pending_proposals(conn, limit: int = 50) -> list[dict]:
     out: list[dict] = []
     for row in rows:
         item = dict(zip(PENDING_COLS, row))
-        item["citations"] = _load_json(item["citations"])
+        item["citations"] = _load_json(item["citations"]) or []
         item["proposal"] = _load_json(item["proposal"])
         item["created_at"] = _coerce(item["created_at"])
         out.append(item)

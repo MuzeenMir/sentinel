@@ -37,9 +37,11 @@ export function Alerts() {
   const [severity, setSeverity] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
+  // Set while looking at the single alerts of one kind.
+  const [kind, setKind] = useState<string>();
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["node-alerts", severity, status, page],
+    queryKey: ["node-alerts", severity, status, page, kind],
     queryFn: () =>
       alertsApi
         .list({
@@ -47,6 +49,7 @@ export function Alerts() {
           status: status || undefined,
           limit: PAGE_SIZE,
           offset: page * PAGE_SIZE,
+          ...(kind ? { kind } : { grouped: true }),
         })
         .then((r) => r.data),
     placeholderData: keepPreviousData,
@@ -54,6 +57,10 @@ export function Alerts() {
   });
 
   const forbidden = isAxiosError(error) && error.response?.status === 403;
+  const showKind = (value?: string) => {
+    setKind(value);
+    setPage(0);
+  };
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const filter = (set: (value: string) => void) => (value: string) => {
     set(value);
@@ -66,7 +73,7 @@ export function Alerts() {
         <h1 className="text-2xl font-bold text-white">Alerts</h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-400">
           Single commands on this host that crossed the alert threshold, newest
-          first.
+          first. Repeats are shown as one.
         </p>
       </div>
 
@@ -92,6 +99,16 @@ export function Alerts() {
         />
       </div>
 
+      {kind && (
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => showKind()}
+        >
+          Back to all alerts
+        </button>
+      )}
+
       {isLoading && <p className="text-sm text-slate-400">Loading alerts…</p>}
       {isError && (
         <p role="alert" className="text-sm text-red-400">
@@ -112,7 +129,11 @@ export function Alerts() {
       {!isError && !!data?.alerts.length && (
         <ul aria-label="Alerts" className="card divide-y divide-slate-700/50">
           {data.alerts.map((alert) => (
-            <AlertRow key={alert.id} alert={alert} />
+            <AlertRow
+              key={alert.id}
+              alert={alert}
+              onShowEach={() => showKind(alert.kind)}
+            />
           ))}
         </ul>
       )}
@@ -128,7 +149,7 @@ export function Alerts() {
             Newer
           </button>
           <span className="text-slate-400">
-            Page {page + 1} of {pages}, {data.total} alerts
+            Page {page + 1} of {pages}
           </span>
           <button
             type="button"
@@ -176,11 +197,19 @@ function Filter({
   );
 }
 
-function AlertRow({ alert }: { alert: NodeAlert }) {
+function AlertRow({
+  alert,
+  onShowEach,
+}: {
+  alert: NodeAlert;
+  onShowEach: () => void;
+}) {
   const client = useQueryClient();
+  const times = alert.times ?? 1;
+  const all = times > 1 ? ` all ${times}` : "";
   const change = useMutation({
     mutationFn: (verb: "acknowledge" | "resolve") =>
-      alertsApi.change(alert.id, verb),
+      alertsApi.change(alert.id, verb, times > 1),
     onSettled: () => client.invalidateQueries({ queryKey: ["node-alerts"] }),
   });
   const { label, tone } = STATUS[alert.status];
@@ -206,6 +235,27 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
       <p className="mt-1.5 break-words text-sm text-slate-300">
         {alert.summary}
       </p>
+      {alert.command && (
+        <p className="mt-1.5 break-all rounded bg-slate-950/60 px-2 py-1 font-mono text-[13px] text-slate-300">
+          {alert.command}
+        </p>
+      )}
+      {times > 1 && (
+        <p className="mt-1.5 text-sm text-slate-400">
+          This is the latest of {times} since{" "}
+          {new Date(alert.first_at!).toLocaleString()}
+          {(alert.commands ?? 0) > 1 &&
+            `, with ${alert.commands} different commands`}
+          .{" "}
+          <button
+            type="button"
+            className="text-cyan-300 underline"
+            onClick={onShowEach}
+          >
+            Show each
+          </button>
+        </p>
+      )}
       {alert.triage_text && (
         <details className="mt-1.5 text-sm text-slate-400">
           <summary className="cursor-pointer text-slate-300">
@@ -245,7 +295,7 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
                 disabled={change.isPending}
                 onClick={() => change.mutate("acknowledge")}
               >
-                Acknowledge
+                Acknowledge{all}
               </button>
             )}
             <button
@@ -254,7 +304,7 @@ function AlertRow({ alert }: { alert: NodeAlert }) {
               disabled={change.isPending}
               onClick={() => change.mutate("resolve")}
             >
-              Resolve
+              Resolve{all}
             </button>
           </span>
         )}

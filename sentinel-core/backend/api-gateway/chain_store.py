@@ -35,6 +35,13 @@ _SUMMARY_COLS = (
     "detected_at",
     "first_alert_at",
 )
+# An explanation says what a kind of alert means, so the triage worker writes one
+# for all of them. Its own comes first, for alerts from before that.
+EXPLANATION = (
+    "(SELECT x.triage_text FROM node_alerts b JOIN node_alert_triage x "
+    "ON x.alert_id = b.id AND x.grounded WHERE b.kind = a.kind "
+    "ORDER BY b.id = a.id DESC, b.id DESC LIMIT 1)"
+)
 _ALERT_COLS = ("id", "source_event_id", "severity", "summary", "triage_text")
 
 _LIST_SQL = (
@@ -47,8 +54,7 @@ _DETAIL_SQL = (
 )
 _ALERTS_SQL = (
     "SELECT a.id, a.source_event_id, a.severity, a.summary, "
-    "CASE WHEN t.grounded THEN t.triage_text END "
-    "FROM node_alerts a LEFT JOIN node_alert_triage t ON t.alert_id = a.id "
+    f"{EXPLANATION} FROM node_alerts a "
     "WHERE a.source_event_id = ANY(%s) ORDER BY a.id LIMIT 200"
 )
 

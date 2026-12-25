@@ -23,6 +23,16 @@ const SEVERITY_STYLES: Record<string, string> = {
   info: "text-slate-400 bg-slate-500/10 border-slate-500/20",
 };
 
+/** The items of each kind together, in the order in which the kinds came. */
+function byKind(items: PendingProposal[]): PendingProposal[][] {
+  const kinds = new Map<string, PendingProposal[]>();
+  for (const item of items) {
+    const kind = item.kind ?? item.proposal.proposal_id;
+    kinds.set(kind, [...(kinds.get(kind) ?? []), item]);
+  }
+  return [...kinds.values()];
+}
+
 /**
  * Approval queue: the reversible actions the auto-triage worker proposed from
  * detector alerts. A human confirms each one — nothing is executed by loading
@@ -50,6 +60,78 @@ export function Approvals() {
   });
 
   const items = query.data?.proposals ?? [];
+
+  const entry = (item: PendingProposal, explained: boolean) => (
+    <div key={item.proposal.proposal_id} className="space-y-2">
+      <div className="flex items-center gap-2">
+        <span
+          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+            SEVERITY_STYLES[item.severity] ?? SEVERITY_STYLES.info
+          }`}
+        >
+          {item.severity}
+        </span>
+        <span className="font-mono text-xs text-slate-400">
+          {item.comm ?? "process"} on {item.hostname ?? "node"}
+        </span>
+        <span className="ml-auto font-mono text-[10px] text-slate-600">
+          node_alert:{item.alert_id}
+        </span>
+      </div>
+
+      {item.command && (
+        <p className="break-all rounded bg-slate-950/60 px-2 py-1 font-mono text-[13px] text-slate-300">
+          {item.command}
+        </p>
+      )}
+
+      {explained && item.triage_text && (
+        <div className="card p-4">
+          <p className="whitespace-pre-wrap text-sm text-slate-200">
+            {item.triage_text}
+          </p>
+          {item.citations.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {item.citations.map((c) => (
+                <span
+                  key={c}
+                  className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-cyan-300"
+                >
+                  {c}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!confirmedIds[item.proposal.proposal_id] && (
+        <ProposalCard
+          proposal={item.proposal}
+          pending={confirm.isPending}
+          onConfirm={(proposal) => confirm.mutate(proposal)}
+        />
+      )}
+      {confirm.isError &&
+        confirm.variables?.proposal_id === item.proposal.proposal_id && (
+          <p role="alert" className="text-sm text-red-400">
+            Nothing was changed: {failureReason(confirm.error)}
+          </p>
+        )}
+
+      {confirmedIds[item.proposal.proposal_id] && (
+        <>
+          <p className="flex items-center gap-2 text-sm text-emerald-400">
+            <CheckCircle2 className="h-4 w-4" />
+            {`In force ${untilText(confirmedIds[item.proposal.proposal_id].expires_at)}.`}
+          </p>
+          <PartialFreezeWarning
+            action={confirmedIds[item.proposal.proposal_id]}
+          />
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -98,68 +180,18 @@ export function Approvals() {
       )}
 
       <div className="space-y-4">
-        {items.map((item: PendingProposal) => (
-          <div key={item.proposal.proposal_id} className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
-                  SEVERITY_STYLES[item.severity] ?? SEVERITY_STYLES.info
-                }`}
-              >
-                {item.severity}
-              </span>
-              <span className="font-mono text-xs text-slate-400">
-                {item.comm ?? "process"} on {item.hostname ?? "node"}
-              </span>
-              <span className="ml-auto font-mono text-[10px] text-slate-600">
-                node_alert:{item.alert_id}
-              </span>
-            </div>
-
-            {item.triage_text && (
-              <div className="card p-4">
-                <p className="whitespace-pre-wrap text-sm text-slate-200">
-                  {item.triage_text}
-                </p>
-                {item.citations.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {item.citations.map((c) => (
-                      <span
-                        key={c}
-                        className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-cyan-300"
-                      >
-                        {c}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!confirmedIds[item.proposal.proposal_id] && (
-              <ProposalCard
-                proposal={item.proposal}
-                pending={confirm.isPending}
-                onConfirm={(proposal) => confirm.mutate(proposal)}
-              />
-            )}
-            {confirm.isError &&
-              confirm.variables?.proposal_id === item.proposal.proposal_id && (
-                <p role="alert" className="text-sm text-red-400">
-                  Nothing was changed: {failureReason(confirm.error)}
-                </p>
-              )}
-
-            {confirmedIds[item.proposal.proposal_id] && (
-              <>
-                <p className="flex items-center gap-2 text-sm text-emerald-400">
-                  <CheckCircle2 className="h-4 w-4" />
-                  {`In force ${untilText(confirmedIds[item.proposal.proposal_id].expires_at)}.`}
-                </p>
-                <PartialFreezeWarning
-                  action={confirmedIds[item.proposal.proposal_id]}
-                />
-              </>
+        {byKind(items).map(([latest, ...earlier]) => (
+          <div key={latest.proposal.proposal_id} className="space-y-2">
+            {entry(latest, true)}
+            {earlier.length > 0 && (
+              <details className="text-sm text-slate-400">
+                <summary className="cursor-pointer text-slate-300">
+                  {earlier.length} earlier like this
+                </summary>
+                <div className="mt-3 space-y-4 border-l border-slate-700 pl-4">
+                  {earlier.map((item) => entry(item, false))}
+                </div>
+              </details>
             )}
           </div>
         ))}

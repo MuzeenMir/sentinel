@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 from collections import Counter
 from typing import Any
 
 import redis
 
+from chains.redact import redact_args
 from expected import Expected, count as count_uses
 from node_scoring import HostEventScorer
 
@@ -18,9 +20,9 @@ logger = logging.getLogger(__name__)
 _INSERT_SQL = """
     INSERT INTO node_alerts
         (event_type, severity, score, pid, uid, comm, exe, hostname,
-         source_event_id, summary, detail, status)
+         source_event_id, summary, detail, status, command)
     VALUES
-        (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+        (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
 """
 
 
@@ -40,6 +42,20 @@ def storable(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: storable(v) for k, v in value.items()}
     return value
+
+
+_MAX_COMMAND = 1000
+
+
+def _command(event: dict) -> str | None:
+    """What was run, on one line, for people to read."""
+    args = event.get("args")
+    if not isinstance(args, list) or not args:
+        return None
+    text = shlex.join(redact_args([str(a) for a in args]))
+    # A name can hold line breaks or codes that make it read as something else.
+    text = "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in text)
+    return text if len(text) <= _MAX_COMMAND else text[:_MAX_COMMAND] + "…"
 
 
 def _text(value: Any, limit: int) -> str | None:
@@ -99,6 +115,7 @@ class NodeConsumer:
                     verdict["summary"],
                     json.dumps(event),
                     "new",
+                    _command(event),
                 ),
             )
         conn.commit()

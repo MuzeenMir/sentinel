@@ -18,7 +18,7 @@ NOW = datetime(2026, 12, 25, tzinfo=timezone.utc)
 USER = {"id": 4, "username": "ana", "role": "security_analyst", "tenant_id": 1}
 ROW = (
     9, NOW, "high", "nc", "web-01", "offensive tool 'nc'", "5-0", None,
-    "new", None, None, 1000, "/usr/bin/nc", ["nc"],
+    "new", None, None, 1000, "/usr/bin/nc", ["nc"], "nc -h", "ab" * 16,
 )  # fmt: skip
 
 
@@ -39,9 +39,13 @@ def writes():
     calls = MagicMock()
     calls.current.return_value = "new"
     calls.save.return_value = True
+    calls.count.return_value = 57
+    calls.save_like.return_value = 57
     with (
         patch.object(alert_store, "current_status", calls.current),
         patch.object(alert_store, "set_status", calls.save),
+        patch.object(alert_store, "count_like", calls.count),
+        patch.object(alert_store, "set_status_like", calls.save_like),
         patch.object(asgi_app.core, "audit_log", calls.audit),
     ):
         yield calls
@@ -95,7 +99,18 @@ def test_paging_is_bounded(client, query, limit, offset):
     assert (params["limit"], params["offset"]) == (limit, offset)
 
 
-@pytest.mark.parametrize("query", ["severity=urgent", "status=ignored"])
+def test_repeats_can_be_listed_as_one(client):
+    results = [[ROW + (57, NOW, 3)], [], [("new", 60)], [(4,)]]
+    with patch.object(alert_store, "_query", side_effect=results):
+        body = client.get("/api/v1/node/alerts?grouped=true").json()
+    (alert,) = body["alerts"]
+    assert (alert["times"], alert["commands"], alert["command"]) == (57, 3, "nc -h")
+    assert (body["total"], body["by_status"]["new"]) == (4, 60)
+
+
+@pytest.mark.parametrize(
+    "query", ["severity=urgent", "status=ignored", "kind=x", "kind=" + "A" * 32]
+)
 def test_unknown_filters_are_refused(client, query):
     with patch.object(alert_store, "_query") as run:
         assert client.get(f"/api/v1/node/alerts?{query}").status_code == 400
@@ -118,10 +133,21 @@ def test_change_is_audited_before_it_is_made(client, writes):
     assert entry.kwargs["actor"] == "user:4" and entry.kwargs["tenant_id"] == 1
 
 
-def test_nothing_changes_without_an_audit_record(client, writes):
+def test_a_group_is_handled_as_one_and_the_record_says_how_many(client, writes):
+    assert client.post("/api/v1/node/alerts/9/resolve?like=true").status_code == 200
+    assert [c[0] for c in writes.mock_calls] == [
+        "current", "count", "audit", "save_like",
+    ]  # fmt: skip
+    writes.save_like.assert_called_once_with(9, "new", "resolved", "ana")
+    assert writes.audit.call_args.kwargs["detail"]["alerts"] == 57
+
+
+@pytest.mark.parametrize("query", ["", "?like=true"])
+def test_nothing_changes_without_an_audit_record(client, writes, query):
     writes.audit.side_effect = asgi_app.core.AuditLogError("down")
-    assert client.post("/api/v1/node/alerts/9/resolve").status_code == 503
+    assert client.post(f"/api/v1/node/alerts/9/resolve{query}").status_code == 503
     writes.save.assert_not_called()
+    writes.save_like.assert_not_called()
 
 
 @pytest.mark.parametrize("current, code", [(None, 404), ("resolved", 409)])

@@ -56,6 +56,17 @@ sudo sentinel-node doctor
 On a new machine, run `install` first: it creates the `sentinel_app` database
 role that the dump grants rights to.
 
+## Many alerts of the same kind
+
+Alerts that say the same about the same program, user and host are shown as one,
+with their number, the time of the first and how many different commands they
+were. **Show each** lists them. **Resolve all** covers those shown, not ones
+raised since. Approvals are grouped too, but each freezes its own process and is
+approved on its own. A language model explains each kind once.
+
+The command is shown with common secret formats masked. Alerts raised before
+version 2.4 have none.
+
 ## Stop alerts about your own jobs
 
 A program started from `/tmp`, `/var/tmp` or `/dev/shm` raises an alert, because

@@ -8,6 +8,7 @@ missing grants fail here rather than on a node.
 import json
 import os
 import sys
+import time
 import uuid
 
 import pytest
@@ -44,12 +45,12 @@ def node(monkeypatch):
     conn.close()
 
 
-def _alert(cur, host, severity="high", event_id=None):
+def _alert(cur, host, severity="high", event_id=None, summary="test", command=None):
     cur.execute(
         "INSERT INTO node_alerts (event_type, severity, comm, hostname, "
-        "source_event_id, summary) VALUES ('execve', %s, 'nc', %s, %s, 'test') "
-        "RETURNING id",
-        (severity, host, event_id or f"{uuid.uuid4().hex}-0"),
+        "source_event_id, summary, command) "
+        "VALUES ('execve', %s, 'nc', %s, %s, %s, %s) RETURNING id",
+        (severity, host, event_id or f"{uuid.uuid4().hex}-0", summary, command),
     )
     return cur.fetchone()[0]
 
@@ -114,10 +115,119 @@ def test_ungrounded_triage_is_not_shown(node):
         cur.execute(
             "INSERT INTO node_alert_triage (alert_id, grounded, triage_text) "
             "VALUES (%s, %s, %s)",
-            (_alert(cur, host), grounded, text),
+            (_alert(cur, host, summary=text), grounded, text),
         )
+    _alert(cur, host, summary="cited")  # the same kind, so the same explanation
     shown = [a["triage_text"] for a in _mine(alert_store.list_alerts(), host)]
-    assert shown == [None, "cited"]
+    assert shown == ["cited", None, "cited"]
+
+
+def test_repeats_are_shown_and_handled_as_one(node):
+    import alert_store
+
+    cur, host = node
+
+    def groups(status=None):
+        page = alert_store.list_alerts(status=status, limit=100, grouped=True)
+        return [(a["id"], a["times"], a["commands"]) for a in _mine(page, host)]
+
+    before = alert_store.list_alerts(grouped=True)["total"]
+    first, second = (_alert(cur, host, command=c) for c in ("nc a", "nc b"))
+    other = _alert(cur, host, summary="something else")
+    third = _alert(cur, host, command="nc a")
+    _alert(cur, f"{host}-2")  # another host is another kind
+    cur.execute("DELETE FROM node_alerts WHERE hostname = %s", (f"{host}-2",))
+    assert groups() == [(third, 3, 2), (other, 1, 0)]
+    assert alert_store.list_alerts(grouped=True)["total"] == before + 2
+    kind = _mine(alert_store.list_alerts(), host)[0]["kind"]
+    each = alert_store.list_alerts(kind=kind)["alerts"]
+    assert [a["id"] for a in each] == [third, second, first]
+
+    # One raised after the page was loaded is not swept up with the rest.
+    later = _alert(cur, host, command="nc evil")
+    assert alert_store.count_like(third, "new") == 3
+    assert alert_store.set_status_like(third, "new", "acknowledged", "ana") == 3
+    assert groups("new") == [(later, 1, 1), (other, 1, 0)]
+    assert groups("acknowledged") == [(third, 3, 2)]
+    assert alert_store.set_status(second, "resolved", "ana")
+    assert alert_store.set_status_like(third, "acknowledged", "resolved", "ben") == 2
+    cur.execute(
+        "SELECT changed_by FROM node_alert_status WHERE alert_id = %s", (second,)
+    )
+    assert cur.fetchone()[0] == "ana"
+
+
+def test_similar_names_are_not_taken_for_the_same_kind(node):
+    cur, host = node
+    kinds = set()
+    for comm, exe in (("a", "bc"), ("ab", "c"), ("abc", None), (None, "abc")):
+        cur.execute(
+            "INSERT INTO node_alerts (event_type, comm, exe, hostname, summary) "
+            "VALUES ('execve', %s, %s, %s, 's') RETURNING kind",
+            (comm, exe, host),
+        )
+        kinds.add(cur.fetchone()[0])
+    assert len(kinds) == 4
+
+
+@pytest.fixture
+def llm_gateway(monkeypatch):
+    monkeypatch.syspath_prepend(os.path.join(_BACKEND, "llm-gateway"))
+
+
+def _propose(cur, alert_id, grounded=None, text=None):
+    now = int(time.time())
+    proposal = {
+        "proposal_id": f"p{alert_id}",
+        "issued_at": now,
+        "ttl_seconds": 900,
+        "approve_by": now + 900,
+    }
+    cur.execute(
+        "INSERT INTO node_alert_triage (alert_id, status, attempts, grounded, "
+        "triage_text, citations, proposal) VALUES (%s, %s, 0, %s, %s, '[]', %s)",
+        (
+            alert_id,
+            "triaged" if grounded else "pending",
+            grounded,
+            text,
+            json.dumps(proposal),
+        ),
+    )
+
+
+def test_repeats_do_not_push_other_approvals_out(node, llm_gateway):
+    from triage_store import list_pending_proposals
+
+    cur, host = node
+    lone = _alert(cur, host, severity="critical", summary="the one that matters")
+    _propose(cur, lone)
+    flood = [_alert(cur, host, severity="critical") for _ in range(8)]
+    for alert_id in flood:
+        _propose(cur, alert_id, grounded=alert_id == flood[2], text="what it means")
+    queue = list_pending_proposals(cur.connection, limit=200)
+    mine = [i for i in queue if i["hostname"] == host]
+    assert [i["alert_id"] for i in mine] == [flood[-1], lone, *flood[-2::-1]]
+    assert {i["triage_text"] for i in mine if i["alert_id"] != lone} == {
+        "what it means"
+    }
+
+
+def test_a_kind_is_explained_once(node, llm_gateway):
+    from triage_worker import TriageWorker
+
+    cur, host = node
+    worker = TriageWorker(context_factory=lambda: None, batch_size=1000)
+
+    def waiting():
+        rows = worker.fetch_untriaged(cur.connection)
+        return [r["id"] for r in rows if r["hostname"] == host]
+
+    first, second = _alert(cur, host), _alert(cur, host)
+    other = _alert(cur, host, summary="something else")
+    assert waiting() == [other, second, first]
+    _propose(cur, second, grounded=True, text="what it means")
+    assert waiting() == [other]
 
 
 def test_resolved_is_final_and_evidence_is_untouched(node):
