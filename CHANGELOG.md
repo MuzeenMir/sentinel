@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.3.0](https://github.com/MuzeenMir/sentinel/compare/v2.2.0...v2.3.0) (2026-12-25)
+
+
+### Features
+
+* **alert-service:** announce attack chains, also those without an alert ([#158](https://github.com/MuzeenMir/sentinel/issues/158)) ([bad7bb1](https://github.com/MuzeenMir/sentinel/commit/bad7bb1e3fd26b5f8071fa48563781b701d8046b))
+* let an admin say that activity is expected ([#161](https://github.com/MuzeenMir/sentinel/issues/161)) ([531a4b9](https://github.com/MuzeenMir/sentinel/commit/531a4b9a74a08c9637849f8ed2648503899097ab))
+
+
+### Bug Fixes
+
+* **deploy:** install on Debian, and test clean hosts with a reboot ([#157](https://github.com/MuzeenMir/sentinel/issues/157)) ([0b9b303](https://github.com/MuzeenMir/sentinel/commit/0b9b30382b29f747d690d000e2a69e8005568d72))
+* let auditors read the audit log and drop settings nobody used ([#159](https://github.com/MuzeenMir/sentinel/issues/159)) ([532aa86](https://github.com/MuzeenMir/sentinel/commit/532aa860f2f3dba7664557c50ab5eeef8e13dde0))
+
+
+### Performance
+
+* **ai-engine:** stop the chain worker from using a whole core ([#162](https://github.com/MuzeenMir/sentinel/issues/162)) ([1a4d0ae](https://github.com/MuzeenMir/sentinel/commit/1a4d0ae081d9ef4747ec930579bb67a9bcf35635))
+* **llm-gateway:** explain alerts in half the time, newest first ([#163](https://github.com/MuzeenMir/sentinel/issues/163)) ([b1dd4c5](https://github.com/MuzeenMir/sentinel/commit/b1dd4c58862b74d924413fe4c0039e72c1dff2bd))
+
 ## [2.2.0](https://github.com/MuzeenMir/sentinel/compare/v2.1.0...v2.2.0) (2026-12-25)
 
 
