@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import BinaryIO, Iterable
 
 import redis
@@ -28,6 +29,7 @@ DEFAULT_STREAM_MAX_BYTES = int(
     os.environ.get("NODE_STREAM_MAX_BYTES", str(512 * 2**20))
 )
 _POSITION_KEY = "node:collector:position"
+HEARTBEAT = "/tmp/collector-heartbeat"
 
 logger = logging.getLogger("node_collector")
 
@@ -85,6 +87,12 @@ class NodeCollector:
         self._since_trim = 0
         self._bytes_since_trim = 0
         self._started = False
+        self._next_beat = 0.0
+
+    def beat(self) -> None:
+        """For the health check. Not while Redis is away: then nothing is seen."""
+        Path(HEARTBEAT).touch()
+        self._next_beat = time.monotonic() + 5
 
     def emit(self, event: dict) -> str:
         payload = json.dumps(event)
@@ -298,6 +306,8 @@ class NodeCollector:
 
         settled = rotated = False
         while True:
+            if time.monotonic() >= self._next_beat:
+                self.beat()
             chunk = fh.readline()
             if chunk:
                 settled = False

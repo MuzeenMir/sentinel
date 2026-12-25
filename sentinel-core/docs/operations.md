@@ -116,8 +116,15 @@ If alerts wait without an error, check
 
 ## A sensor goes silent
 
-Do not rely on being told: run `doctor` on a schedule. The check "commands run
-on this host are seen" is the one that fails.
+Every integration is told within about five minutes when the sensor has gone
+silent, the detector stands still or the database is away, whatever severity it
+asked for, and again when that is over. The dashboard shows it too. A quiet host
+is not mistaken for this: Sentinel's own health checks run a command every 30
+seconds. `NODE_SILENT_AFTER_SECONDS` changes the five minutes.
+
+Nobody is told if the whole host, Docker or the notifier itself is down. So also
+watch the host from outside, or run `doctor` on a schedule. There the check
+"commands run on this host are seen" is the one that fails.
 
 1. Find the sensor: `grep NODE_SENSOR /opt/sentinel/.env`.
 2. `auditd`: check `systemctl status auditd`, that `sudo auditctl -l` lists
