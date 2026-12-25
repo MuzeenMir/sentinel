@@ -241,13 +241,19 @@ class AlertNotifier:
                 )
 
     def _tell_health(self, seen: store.Snapshot, states: dict) -> None:
+        lost = node_watch.lost_events(self.redis)
         for config in seen.configs:
             told = seen.health.get(config["id"], {})
+            if "lost" not in told:  # what was before it was added is not news
+                told = {**told, "lost": lost[0] if lost else ""}
+                store.set_health(self.redis, config["id"], told)
             news = [
                 (what, told.get(what) or state.since.isoformat(), what in told)
                 for what, state in states.items()
                 if state.bad is (what not in told)
             ]
+            if lost and node_watch.is_news(lost[0], told["lost"]):
+                news.append(("lost", *lost))
             key = f"health:{config['id']}"
             if news and key not in self.running and self._due(key):
                 self.running[key] = self.pool.submit(
@@ -259,6 +265,12 @@ class AlertNotifier:
         try:
             adapter = build_adapter(config)
             for what, since, over in news:
+                if what == "lost":
+                    event = node_watch.lost_event(since, over, self.watch.hostname)
+                    adapter.deliver(event)
+                    told["lost"] = since
+                    store.set_health(self.redis, config["id"], told)
+                    continue
                 adapter.deliver(
                     node_watch.event(what, since, over, self.watch.hostname)
                 )

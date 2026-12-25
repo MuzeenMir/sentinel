@@ -145,7 +145,9 @@ If alerts wait without an error, check
 
 Every integration is told within about five minutes when the sensor has gone
 silent, the detector stands still or the database is away, whatever severity it
-asked for, and again when that is over. The dashboard shows it too. A quiet host
+asked for, and again when that is over. So it is when commands went unchecked,
+because the audit log was overwritten before it was read or the detector could not
+keep up. The dashboard shows a silent sensor and a late detector too. A quiet host
 is not mistaken for this: Sentinel's own health checks run a command every 30
 seconds. `NODE_SILENT_AFTER_SECONDS` changes the five minutes.
 
