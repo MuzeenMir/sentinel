@@ -761,7 +761,7 @@ def create_integration():
     try:
         config = settings.validate(request.get_json(silent=True))
     except settings.InvalidSettings as exc:
-        return jsonify({"error": str(exc)}), 400
+        return jsonify({"error": exc.problem}), 400
     if len(store.snapshot(redis_client).configs) >= store.MAX_INTEGRATIONS:
         return jsonify(
             {"error": f"There can be at most {store.MAX_INTEGRATIONS} integrations"}
@@ -808,7 +808,7 @@ def test_integration(integration_id):
     try:
         build_adapter(config).deliver(event)
     except DeliveryError as exc:
-        return jsonify({"success": False, "message": str(exc)})
+        return jsonify({"success": False, "message": exc.problem})
     return jsonify({"success": True, "message": "The test message was sent"})
 
 

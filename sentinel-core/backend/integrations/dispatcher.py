@@ -42,6 +42,7 @@ class DeliveryError(Exception):
 
     def __init__(self, problem: str, answered: bool = False):
         super().__init__(problem)
+        self.problem = problem
         self.answered = answered
 
 

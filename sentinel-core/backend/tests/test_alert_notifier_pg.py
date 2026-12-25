@@ -21,7 +21,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, _BACKEND)
 sys.path.append(os.path.join(_BACKEND, "alert-service"))
 
-from test_node_alerts_pg import APP_URL, OWNER_URL, _chain, node  # noqa: E402, F401
+import test_node_alerts_pg as alerts_pg  # noqa: E402
+
+node = alerts_pg.node
 
 pytestmark = pytest.mark.integration
 
@@ -63,7 +65,7 @@ def _raise(cur, host, severity, event_id=None):
 
 
 def test_new_alerts_reach_the_receiver_without_their_arguments(
-    node,  # noqa: F811
+    node,
     receiver,
     tmp_path,
     monkeypatch,
@@ -87,7 +89,7 @@ def test_new_alerts_reach_the_receiver_without_their_arguments(
         return [e for e in received if e["hostname"] == host]
 
     event = f"{uuid.uuid4().hex}-0"
-    _chain(cur, host, [event], "open", "Execution then Exfiltration")
+    alerts_pg._chain(cur, host, [event], "open", "Execution then Exfiltration")
     first = _raise(cur, host, "high", event)
     _raise(cur, host, "medium")
     (sent,) = cycle()
@@ -107,7 +109,7 @@ def test_new_alerts_reach_the_receiver_without_their_arguments(
     assert store.snapshot(redis).cursors[config["id"]] == worst
 
 
-def test_adding_one_through_the_api_leaves_an_audit_record(node):  # noqa: F811
+def test_adding_one_through_the_api_leaves_an_audit_record(node):
     import auth_middleware
     import tenant_middleware
     from test_integrations_api import SECRET, SLACK, alert_app
@@ -138,19 +140,20 @@ def test_adding_one_through_the_api_leaves_an_audit_record(node):  # noqa: F811
     key = made.json["integration"]["id"]
     assert int(redis.hget("sentinel:integrations:cursor", key)) == newest
     cur.execute(
-        "SELECT action, category, details::text FROM audit_log WHERE resource_id = %s",
+        "SELECT action, category, details->'detail' FROM audit_log WHERE resource_id = %s",
         (f"integration:{key}",),
     )
     ((action, category, details),) = cur.fetchall()
     assert (action, category) == ("integration_created", "config_change")
-    assert "hooks.example.com" in details and SECRET not in details
+    assert details["destination"] == "hooks.example.com"
+    assert SECRET not in str(details)
 
 
 def test_the_notifier_runs_as_the_role_that_can_only_read():
-    if APP_URL == OWNER_URL:
+    if alerts_pg.APP_URL == alerts_pg.OWNER_URL:
         pytest.skip("needs AUDIT_TEST_DATABASE_URL for the app role")
     psycopg2 = pytest.importorskip("psycopg2")
-    conn = psycopg2.connect(APP_URL)
+    conn = psycopg2.connect(alerts_pg.APP_URL)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT current_user")

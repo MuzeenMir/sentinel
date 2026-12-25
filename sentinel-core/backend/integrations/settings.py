@@ -19,7 +19,11 @@ _MAX_RECIPIENTS = 20
 
 
 class InvalidSettings(ValueError):
-    """The message is meant for whoever sent the settings."""
+    """``problem`` is meant for whoever sent the settings."""
+
+    def __init__(self, problem: str):
+        super().__init__(problem)
+        self.problem = problem
 
 
 def levels(minimum: str) -> list[str]:

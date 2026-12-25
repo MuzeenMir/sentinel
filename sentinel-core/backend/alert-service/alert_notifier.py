@@ -183,7 +183,7 @@ class AlertNotifier:
             deliver = self._deliver_all if everything else self._deliver_few
             deliver(delivery, config, cursor, newest)
         except DeliveryError as exc:
-            problem = str(exc)
+            problem = exc.problem
         except Exception as exc:  # noqa: BLE001 - its text may hold an address
             problem = "Sentinel could not read its alerts or save its progress"
             logger.error("Integration %s: %s", key, type(exc).__name__)
