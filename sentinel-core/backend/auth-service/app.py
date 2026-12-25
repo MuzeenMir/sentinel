@@ -334,7 +334,7 @@ def increment_failed_login(user):
     db.session.commit()
 
 
-def _default_tenant_id():
+def default_tenant_id():
     raw = os.environ.get("DEFAULT_TENANT_ID")
     if not raw:
         return None
@@ -342,6 +342,20 @@ def _default_tenant_id():
         return int(raw)
     except ValueError:
         return None
+
+
+def _bootstrap_tenant_id() -> int:
+    return int(os.environ.get("BOOTSTRAP_TENANT_ID", "1"))
+
+
+def provisioning_tenant_id() -> int | None:
+    """The tenant for accounts no admin created: the one the first admin is in.
+
+    None when that is not also the tenant requests run in. The account would be
+    hidden from everyone, or belong to a tenant nobody chose.
+    """
+    tenant_id = _bootstrap_tenant_id()
+    return tenant_id if tenant_id == default_tenant_id() else None
 
 
 def _audit_tenant_id(*candidates):
@@ -352,7 +366,7 @@ def _audit_tenant_id(*candidates):
             return int(candidate)
         except (TypeError, ValueError):
             continue
-    return _default_tenant_id()
+    return default_tenant_id()
 
 
 def _audit_fail_soft(*args, **kwargs) -> None:
@@ -465,7 +479,7 @@ def register():
             email=data["email"],
             role=role,
             status=UserStatus.ACTIVE,
-            tenant_id=_default_tenant_id(),
+            tenant_id=default_tenant_id(),
         )
 
         # Set password with validation
@@ -958,7 +972,7 @@ def create_tenant():
             audit_log(
                 AuditCategory.CONFIG_CHANGE,
                 "tenant_created",
-                tenant_id=_default_tenant_id(),
+                tenant_id=default_tenant_id(),
                 detail={"tenant_name": tenant.name, "plan": tenant.plan},
             )
         except AuditLogError:
@@ -1030,7 +1044,7 @@ def deactivate_tenant(tenant_pk):
             audit_log(
                 AuditCategory.CONFIG_CHANGE,
                 "tenant_deactivated",
-                tenant_id=_default_tenant_id(),
+                tenant_id=default_tenant_id(),
                 detail={"tenant_name": tenant.name},
             )
         except AuditLogError:
@@ -1106,7 +1120,7 @@ def _bootstrap_initial_admin():
     """
     from sqlalchemy import text as _sql_text
 
-    bootstrap_tid = int(os.environ.get("BOOTSTRAP_TENANT_ID", "1"))
+    bootstrap_tid = _bootstrap_tenant_id()
 
     with app.app_context():
         try:

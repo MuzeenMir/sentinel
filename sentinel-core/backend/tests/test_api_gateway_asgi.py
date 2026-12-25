@@ -1463,3 +1463,29 @@ def test_copilot_routes_admit_only_these_roles(method, path, allowed, asgi_clien
         if status == 200:
             admitted.add(role)
     assert admitted == allowed
+
+
+def test_the_sso_cookie_and_no_other_passes_through(asgi_client):
+    """It ties a login to the browser that began it, so both must see it."""
+    mark = "sentinel_sso=abc-_1; HttpOnly; Path=/api/v1/auth/sso; SameSite=Lax"
+    begun, plain = _response(200, {}), _response(200, {})
+    begun.headers = {"Set-Cookie": mark}
+    plain.headers = {"Set-Cookie": "session=upstream"}
+
+    with patch("requests.get", side_effect=[begun, plain]) as upstream:
+        reply = asgi_client.get("/api/v1/auth/sso/oidc/login")
+        assert reply.headers["set-cookie"] == mark
+        assert "Cookie" not in upstream.call_args.kwargs["headers"]
+        assert "set-cookie" not in asgi_client.get("/api/v1/auth/profile").headers
+
+    for sent, passed in (
+        ("theme=dark; sentinel_sso=abc-_1", "sentinel_sso=abc-_1"),
+        ("theme=dark", None),
+        ('sentinel_sso="a b"', None),
+    ):
+        asgi_client.cookies.clear()
+        with patch("requests.post", return_value=plain) as upstream:
+            asgi_client.post(
+                "/api/v1/auth/sso/oidc/callback", json={}, headers={"Cookie": sent}
+            )
+        assert upstream.call_args.kwargs["headers"].get("Cookie") == passed

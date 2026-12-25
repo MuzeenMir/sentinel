@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import struct
 import time
@@ -182,6 +183,7 @@ def _count(what: str, client: str) -> int:
     return int(count)
 
 
+_SSO_COOKIE = "sentinel_sso"  # set by auth-service
 _AUTH_REQUESTS_PER_MINUTE = 300
 _FAILED_SIGN_INS_PER_MINUTE = 60
 
@@ -414,6 +416,10 @@ async def auth_proxy(path: str, request: Request) -> Response:
     auth_header = request.headers.get("Authorization")
     if auth_header:
         headers["Authorization"] = auth_header
+    # Ties an SSO login to the browser that began it. No other cookie is used.
+    sso_cookie = request.cookies.get(_SSO_COOKIE, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sso_cookie):
+        headers["Cookie"] = f"{_SSO_COOKIE}={sso_cookie}"
 
     try:
         if request.method == "GET":
@@ -437,7 +443,11 @@ async def auth_proxy(path: str, request: Request) -> Response:
             _count("auth_failed", _client_address(request))
         if not response.content:
             return Response(status_code=response.status_code)
-        return JSONResponse(response.json(), status_code=response.status_code)
+        reply = JSONResponse(response.json(), status_code=response.status_code)
+        cookie = response.headers.get("Set-Cookie")
+        if isinstance(cookie, str) and cookie.startswith(f"{_SSO_COOKIE}="):
+            reply.headers["Set-Cookie"] = cookie
+        return reply
     except requests.exceptions.RequestException:
         return JSONResponse({"error": "Auth service unavailable"}, status_code=503)
 

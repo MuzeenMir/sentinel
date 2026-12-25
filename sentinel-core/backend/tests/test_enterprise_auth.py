@@ -49,9 +49,22 @@ def _mock_delete(key):
     _mock_redis_store.pop(key, None)
 
 
+def _mock_getdel(key):
+    return _mock_redis_store.pop(key, None)
+
+
+def _mock_set(key, value, nx=False, ex=None):
+    if nx and key in _mock_redis_store:
+        return None
+    _mock_setex(key, ex, value)
+    return True
+
+
 _mock_redis.get = MagicMock(side_effect=_mock_get)
 _mock_redis.setex = MagicMock(side_effect=_mock_setex)
 _mock_redis.delete = MagicMock(side_effect=_mock_delete)
+_mock_redis.getdel = MagicMock(side_effect=_mock_getdel)
+_mock_redis.set = MagicMock(side_effect=_mock_set)
 
 # Clear any cached "app" / "enterprise_auth" modules so the import below
 # registers them under the correct names and enterprise_auth's
@@ -67,6 +80,9 @@ with (
     # enterprise_auth.register_enterprise_auth() does `from app import db, User`
     # — it must find this exact module, not a separate copy.
     import app as auth_mod  # noqa: E402
+
+# The copy this app uses. Other test files replace the one in sys.modules.
+enterprise_auth = sys.modules["enterprise_auth"]
 
 app = auth_mod.app
 db = auth_mod.db
@@ -103,6 +119,7 @@ def _secret_kek(monkeypatch):
     import base64
 
     monkeypatch.setenv("SENTINEL_SECRET_KEK", base64.b64encode(b"k" * 32).decode())
+    monkeypatch.setenv("DEFAULT_TENANT_ID", "1")  # as in a default install
 
 
 @pytest.fixture(autouse=True)

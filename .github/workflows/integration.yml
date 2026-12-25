@@ -121,7 +121,8 @@ jobs:
         working-directory: sentinel-core/backend
         run: |
           pip install -r requirements-test.txt
-          pip install requests psycopg2-binary
+          # test_sso_tenant_pg.py runs auth-service against the real database.
+          pip install requests psycopg2-binary -r auth-service/requirements.txt
       - name: Run integration slice
         working-directory: sentinel-core/backend
         env:
