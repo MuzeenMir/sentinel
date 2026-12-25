@@ -554,14 +554,16 @@ class TestDeletePolicy:
         if failure == "raises":
             remove.side_effect = RuntimeError("unreachable")
         monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
-        assert client.delete(f"/api/v1/policies/{pid}").status_code == 502
+        resp = client.delete(f"/api/v1/policies/{pid}")
+        assert resp.status_code == 502
         assert client.get(f"/api/v1/policies/{pid}").status_code == 200
 
     def test_what_a_firewall_enforces_cannot_be_edited_away(self, client):
         pid = self._vendored(client)
         url = f"/api/v1/policies/{pid}"
         for change in ({"action": "ALLOW"}, {"priority": 7}, {"direction": "outbound"}):
-            assert client.put(url, json=change).status_code == 409
+            resp = client.put(url, json=change)
+            assert resp.status_code == 409
 
     def test_renaming_a_policy_does_not_lose_track_of_its_rules(
         self, client, monkeypatch
@@ -573,10 +575,12 @@ class TestDeletePolicy:
         monkeypatch.setattr(
             _mock_rule_generator, "generate", MagicMock(return_value=new)
         )
-        assert client.put(url, json={"name": "Renamed"}).status_code == 200
+        resp = client.put(url, json={"name": "Renamed"})
+        assert resp.status_code == 200
         remove = MagicMock(return_value={"success": True})
         monkeypatch.setattr(_mock_vendor, "remove_rules", remove)
-        assert client.delete(url).status_code == 200
+        resp = client.delete(url)
+        assert resp.status_code == 200
         remove.assert_called_once_with(applied)
 
     @pytest.mark.parametrize("method", ["put", "delete"])
@@ -588,7 +592,8 @@ class TestDeletePolicy:
 
         monkeypatch.setattr(orch_app, "audit_log", fail)
         url = f"/api/v1/policies/{pid}"
-        assert getattr(client, method)(url, json={"name": "x"}).status_code == 500
+        resp = getattr(client, method)(url, json={"name": "x"})
+        assert resp.status_code == 500
         assert client.get(url).get_json()["name"] != "x"
 
 
