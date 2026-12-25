@@ -1099,7 +1099,10 @@ def node_services(request: Request) -> JSONResponse:
     if isinstance(current_user, JSONResponse):
         return current_user
     return JSONResponse(
-        {"services": optional_services.states(core.redis_client, core.CONFIG)},
+        {
+            "services": optional_services.states(core.redis_client, core.CONFIG),
+            "version": os.environ.get("SENTINEL_VERSION") or None,
+        },
         status_code=200,
     )
 

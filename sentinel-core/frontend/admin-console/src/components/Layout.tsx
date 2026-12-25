@@ -122,7 +122,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
               SENTINEL
             </h1>
             <p className="text-[10px] text-slate-500 uppercase tracking-widest">
-              Security Platform
+              {services.version
+                ? `Version ${services.version}`
+                : "Security Platform"}
             </p>
           </div>
           <button
