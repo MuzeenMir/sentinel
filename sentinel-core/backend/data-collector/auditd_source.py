@@ -8,9 +8,13 @@ from datetime import datetime, timezone
 
 _KV_RE = re.compile(r'(\w+)=("([^"]*)"|\S+)')
 _MSG_TS_RE = re.compile(r"audit\((\d+)\.(\d+):(\d+)\)")
+# a0="ls", a1=6C73, and a2[0]="..." for one piece of a long argument.
+_ARG_RE = re.compile(r'(?:^|\s)a(\d+)(?:\[(\d+)\])?=(?:"([^"]*)"|(\S+))')
+_ARGC_RE = re.compile(r"\sargc=(\d+)")
 _HEX_RE = re.compile(r"^(?:[0-9a-fA-F]{2})+$")
 # x86_64 execve=59, execveat=322; auditd may also render the name when interpreted.
 _EXECVE_SYSCALLS = {"59", "322", "execve", "execveat"}
+_MAX_RAW = 16384  # for reading by people; args are always kept whole
 _UNSET_SESSION = 4294967295
 _HOSTNAME = socket.gethostname()
 
@@ -68,26 +72,43 @@ def _session_id(v: object) -> int | None:
     return None if ses in (None, _UNSET_SESSION, -1) else ses
 
 
-def _decode_args(execve_line: str) -> list[str]:
-    kv_info = _parse_kv_with_quote_info(execve_line)
-    args: list[str] = []
-    i = 0
-    while f"a{i}" in kv_info:
-        val, was_quoted = kv_info[f"a{i}"]
-        args.append(_maybe_hex_decode(val, was_quoted))
-        i += 1
-    return args
+def _decode_args(execve_lines: list[str]) -> tuple[list[str], bool]:
+    """The command's arguments, and whether some of them are missing.
+
+    The kernel spreads a long command line over several records, and a long
+    argument over several numbered pieces, possibly in different records. Pieces
+    are joined as bytes, since a character can be cut in two.
+    """
+    pieces: dict[int, dict[int, bytes]] = {}
+    argc = None
+    for line in execve_lines:
+        if argc is None and (m := _ARGC_RE.search(line)):
+            argc = int(m[1])
+        for m in _ARG_RE.finditer(line):
+            value = m[3] if m[3] is not None else m[4]
+            pieces.setdefault(int(m[1]), {})[int(m[2] or 0)] = (
+                bytes.fromhex(value)
+                if m[3] is None and _HEX_RE.match(value)
+                else value.encode("utf-8", "surrogateescape")
+            )
+    # What did arrive is still worth judging, so gaps are closed, not fatal.
+    args = [
+        b"".join(pieces[i][k] for k in sorted(pieces[i])).decode("utf-8", "replace")
+        for i in sorted(pieces)
+    ]
+    whole = len(args) == argc and all(len(p) == max(p) + 1 for p in pieces.values())
+    return args, argc is not None and not whole
 
 
 def parse_event(lines: list[str]) -> dict | None:
     syscall_kv_info: dict[str, tuple[str, bool]] = {}
-    execve_line = ""
+    execve_lines: list[str] = []
     cwd = None
     for line in lines:
         if line.startswith("type=SYSCALL"):
             syscall_kv_info = _parse_kv_with_quote_info(line)
         elif line.startswith("type=EXECVE"):
-            execve_line = line
+            execve_lines.append(line)
         elif line.startswith("type=CWD"):
             cwd_val, cwd_quoted = _parse_kv_with_quote_info(line).get("cwd", ("", True))
             cwd = _maybe_hex_decode(cwd_val, cwd_quoted) or None
@@ -98,6 +119,7 @@ def parse_event(lines: list[str]) -> dict | None:
     exe_val, exe_quoted = syscall_kv_info.get("exe", ("", True))
     pid_val, _ = syscall_kv_info.get("pid", ("0", False))
     uid_val, _ = syscall_kv_info.get("uid", ("0", False))
+    args, args_missing = _decode_args(execve_lines)
     return {
         "event_type": "execve",
         "timestamp": _parse_msg_ts(msg),
@@ -105,15 +127,16 @@ def parse_event(lines: list[str]) -> dict | None:
         "uid": _to_int(uid_val),
         "comm": _maybe_hex_decode(comm_val, comm_quoted),
         "exe": _maybe_hex_decode(exe_val, exe_quoted),
-        "args": _decode_args(execve_line),
+        "args": args,
         "hostname": _HOSTNAME,
         # Lineage context for attack chains (ai-engine/chains). None means the
         # sensor did not report the field, never a guessed value.
         "ppid": _to_optional_int(syscall_kv_info.get("ppid", (None, False))[0]),
         "ses": _session_id(syscall_kv_info.get("ses", (None, False))[0]),
         "cwd": cwd,
-        # Set by exec-tap when part of the command line could not be verified.
-        "args_partial": syscall_kv_info.get("args_partial", ("", False))[0] == "1",
+        # Part of the command line is missing, or exec-tap could not verify it.
+        "args_partial": args_missing
+        or syscall_kv_info.get("args_partial", ("", False))[0] == "1",
         "success": syscall_kv_info.get("success", ("yes", False))[0] != "no",
-        "raw": "\n".join(lines),
+        "raw": "\n".join(lines)[:_MAX_RAW],
     }

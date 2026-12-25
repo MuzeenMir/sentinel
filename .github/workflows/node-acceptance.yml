@@ -36,6 +36,25 @@ jobs:
           test "$(sudo stat -c %a /opt/sentinel/.env)" = 600
       - name: Contain a process and let it go
         run: sudo python3 /opt/sentinel/deploy/node/containment_check.py
+      - name: Notice padded commands, and what happens while the collector is down
+        # Setuid on our own empty file raises an alert and does nothing else. The
+        # kernel splits a long command line over several audit records.
+        run: |
+          compose() { sudo docker compose --project-directory /opt/sentinel "$@"; }
+          file=$(mktemp)
+          chmod $(printf -- '-v %.0s' {1..4000}) u+s "$file" >/dev/null
+          chmod "-$(printf 'v%.0s' {1..20000})" u+s "$file" >/dev/null
+          compose stop node-collector
+          chmod u+s "$file"
+          compose start node-collector
+          for _ in $(seq 30); do
+            seen=$(compose exec -T postgres psql -U sentinel -d sentinel_db -tAc \
+              "select count(*) from node_alerts where summary like '%setuid bit added%' and detail::text like '%$file%'")
+            echo "alerts: $seen of 3"
+            [ "$seen" -ge 3 ] && exit 0
+            sleep 2
+          done
+          exit 1
       - name: Restart Docker, as a reboot would
         run: |
           sudo systemctl restart docker
