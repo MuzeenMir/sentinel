@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.5.0](https://github.com/MuzeenMir/sentinel/compare/v2.4.0...v2.5.0) (2026-12-25)
+
+
+### Features
+
+* **alert-service:** tell people when commands went unchecked ([#173](https://github.com/MuzeenMir/sentinel/issues/173)) ([7ea07b4](https://github.com/MuzeenMir/sentinel/commit/7ea07b46f25f9376f45b591bfa706252a3d9f5f6))
+* **deploy:** say which version is installed ([#170](https://github.com/MuzeenMir/sentinel/issues/170)) ([203749e](https://github.com/MuzeenMir/sentinel/commit/203749e72ec6e09e28b2acc38d857f164056aafb))
+
+
+### Bug Fixes
+
+* see programs started by 32-bit programs, and on ARM ([#171](https://github.com/MuzeenMir/sentinel/issues/171)) ([9ce5e06](https://github.com/MuzeenMir/sentinel/commit/9ce5e062b104c8be140266fffa7cfb8b00fd5453))
+
+
+### Performance
+
+* **ai-engine:** read, store and acknowledge events in batches ([#169](https://github.com/MuzeenMir/sentinel/issues/169)) ([cf9c688](https://github.com/MuzeenMir/sentinel/commit/cf9c688b82c0d829b501925cbb5b3409ac1331c1))
+
 ## [2.4.0](https://github.com/MuzeenMir/sentinel/compare/v2.3.0...v2.4.0) (2026-12-25)
 
 
