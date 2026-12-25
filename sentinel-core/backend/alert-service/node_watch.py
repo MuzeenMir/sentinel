@@ -90,8 +90,13 @@ class NodeWatch:
             return None
         for group in self.redis.xinfo_groups(self.stream):
             if _text(group["name"]) == self.group:
-                at, pending = _text(group["last-delivered-id"]), group["pending"]
-                return None if at == newest and not pending else (at, pending)
+                # Not how much it has taken: one that fails and starts over takes
+                # new events each time and finishes none.
+                if group["pending"]:
+                    oldest = self.redis.xpending(self.stream, self.group)["min"]
+                    return _text(oldest)
+                at = _text(group["last-delivered-id"])
+                return None if at == newest else at
         return "never started"
 
 
@@ -135,11 +140,14 @@ def lost_events(redis_client: Any) -> Optional[tuple[str, str]]:
     return (found["at"], found.get("why", "unknown")) if "at" in found else None
 
 
-def is_news(at: str, told: str) -> bool:
-    """Losing goes on for a while, and once an hour is enough to hear of it."""
-    if not told:
-        return True
-    return datetime.fromisoformat(at) - datetime.fromisoformat(told) >= _NOT_AGAIN_FOR
+def is_news(at: str, told: dict[str, str]) -> bool:
+    """Losing goes on for a while, so it is told once an hour. What happens in
+    between is told when the hour is over, not never."""
+    if at == told.get("lost"):
+        return False
+    sent = told.get("lost_sent")
+    now = datetime.now(timezone.utc)
+    return not sent or now - datetime.fromisoformat(sent) >= _NOT_AGAIN_FOR
 
 
 def lost_event(at: str, why: str, hostname: Optional[str]) -> dict[str, Any]:
@@ -150,7 +158,7 @@ def lost_event(at: str, why: str, hostname: Optional[str]) -> dict[str, Any]:
         "severity": "critical",
         "description": "Some commands run on this host were NOT checked, because "
         f"{why}. Someone may have caused that to hide another. Look at what ran "
-        f"around {datetime.fromisoformat(at):%Y-%m-%d %H:%M} UTC.",
+        f"up to {datetime.fromisoformat(at):%Y-%m-%d %H:%M} UTC.",
         "timestamp": at,
         **({"hostname": hostname} if hostname else {}),
     }

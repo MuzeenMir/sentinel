@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 from concurrent.futures import wait
+from datetime import datetime, timezone
 
 import fakeredis
 import pytest
@@ -600,7 +601,8 @@ def test_a_sensor_that_never_reported_is_told(host):
 def test_a_detector_that_stands_still_is_told_but_not_one_catching_up(host):
     host.add()
     host.live(10, detector=False, seconds=20)  # 200 seconds behind
-    host.redis.xreadgroup("node-detector", "d", {"node:events": ">"}, count=1)
+    read = host.redis.xreadgroup("node-detector", "d", {"node:events": ">"}, count=1)
+    host.redis.xack("node:events", "node-detector", read[0][1][0][0])
     host.live(3, detector=False)
     assert host.health() == []
     host.live(3, detector=False)
@@ -666,24 +668,45 @@ def test_an_unreadable_event_does_not_stop_the_watch(host):
     assert "hostname" not in host.health()[0]
 
 
-def test_lost_events_are_told_but_not_again_and_again(host):
-    def lose(at):
-        why = "the detector did not keep up"
-        host.redis.hset("node:events:lost", mapping={"at": at, "why": why})
+def test_lost_events_are_told_once_an_hour_and_none_is_forgotten(host, monkeypatch):
+    now = [datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)]
 
-    lose("2026-12-26T08:00:00+00:00")
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    for module in (alert_notifier, alert_notifier.node_watch):
+        monkeypatch.setattr(module, "datetime", Clock)
+
+    def at(hour, minute, lose=True):
+        now[0] = datetime(2026, 12, 26, hour, minute, tzinfo=timezone.utc)
+        if lose:
+            loss = {"at": now[0].isoformat(), "why": "the detector did not keep up"}
+            host.redis.hset("node:events:lost", mapping=loss)
+        host.live(1)
+        return [e["id"][5:21] for e in host.health()]
+
+    at(8, 0)
     host.add()
     host.live(2)
-    assert host.health() == []  # before it was added
-    for at in ("09:10", "09:20", "09:40"):
-        lose(f"2026-12-26T{at}:00+00:00")
-        host.live(1)
-    (told,) = host.health()
-    assert "NOT checked, because the detector did not keep up" in told["description"]
-    assert told["severity"] == "critical"
-    lose("2026-12-26T10:10:00+00:00")
+    assert host.health() == []  # it was before
+    assert at(9, 10) == ["2026-12-26T09:10"]
+    # The one that matters may come right after a harmless one.
+    assert at(9, 20) == at(9, 50) == ["2026-12-26T09:10"]
+    assert at(10, 11, lose=False) == ["2026-12-26T09:10", "2026-12-26T09:50"]
+    assert len(at(11, 30, lose=False)) == 2
+
+
+def test_a_detector_that_fails_and_starts_over_is_told(host):
+    """It takes new events each time, but finishes none."""
+    host.add()
     host.live(2)
-    assert len(host.health()) == 2
+    for _ in range(8):
+        host.redis.xreadgroup("node-detector", "d", {"node:events": ">"}, count=5)
+        host.live(1, detector=False)
+    (told,) = host.health()
+    assert told["description"].startswith("New alerts are NOT being raised.")
 
 
 def test_the_first_loss_after_adding_is_told(host):

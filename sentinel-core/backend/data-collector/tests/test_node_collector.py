@@ -2,14 +2,13 @@ import json
 import os
 import threading
 import time
-from unittest.mock import MagicMock
 
 import fakeredis
 import pytest
 import redis
 
 import node_collector
-from node_collector import NodeCollector, _group_by_serial
+from node_collector import NodeCollector, _group_by_serial, _split_last_event
 
 LOG = """\
 type=SYSCALL msg=audit(1700000000.1:10): syscall=59 pid=11 uid=0 comm="bash" exe="/usr/bin/bash"
@@ -89,53 +88,148 @@ def test_events_written_around_a_rotation_are_not_lost(tmp_path):
     assert [e["comm"] for e in _events(client)] == ["bash", "nc"]
 
 
-class _Stream:
-    """Just enough of Redis to observe trimming decisions."""
+class Bus:
+    """A collector with 1000-event trims made small, and one reader."""
 
-    lost = None
+    def __init__(
+        self, client, monkeypatch, maxlen=40, hard_maxlen=100, max_bytes=10**9
+    ):
+        monkeypatch.setattr("node_collector._TRIM_EVERY", 10)
+        self.redis = client
+        self.collector = NodeCollector(
+            client, maxlen=maxlen, hard_maxlen=hard_maxlen, max_bytes=max_bytes
+        )
+        self.sent = 0
+        monkeypatch.setattr(
+            self.collector, "_bytes", lambda: 100 * client.xlen("node:events")
+        )
 
-    def hset(self, key, mapping):
-        type(self).lost = (key, mapping["why"])
+    def reader(self):
+        self.redis.xgroup_create("node:events", "d", id="0", mkstream=True)
+        return self
 
-    def __init__(self, length, groups, event_bytes=1):
-        self.length, self.groups, self.trimmed_to = length, groups, None
-        self.event_bytes = event_bytes
+    def send(self, count):
+        for _ in range(count):
+            self.collector.emit({"n": self.sent})
+            self.sent += 1
 
-    def memory_usage(self, _name, samples):
-        return self.length * self.event_bytes
+    def read(self, count, finish=True):
+        found = self.redis.xreadgroup("d", "c", {"node:events": ">"}, count=count)
+        ids = [event_id for event_id, _ in (found[0][1] if found else [])]
+        if finish and ids:
+            self.redis.xack("node:events", "d", *ids)
 
-    def xlen(self, _name):
-        return self.length
+    @property
+    def kept(self):
+        return [
+            json.loads(f["event"])["n"] for _, f in self.redis.xrange("node:events")
+        ]
 
-    def xinfo_groups(self, _name):
-        return self.groups
-
-    def xtrim(self, _name, maxlen, approximate):
-        self.length = self.trimmed_to = maxlen
-
-
-def _trimmed(length, groups, event_bytes=1):
-    stream = _Stream(length, groups, event_bytes)
-    NodeCollector(stream, maxlen=100, hard_maxlen=300, max_bytes=1000).trim()
-    return stream.trimmed_to
-
-
-def test_read_events_are_trimmed():
-    assert _trimmed(200, [{"lag": 5, "pending": 5}]) == 100
-    assert _trimmed(80, [{"lag": 0, "pending": 0}]) is None
+    @property
+    def lost(self):
+        return self.redis.hget("node:events:lost", "why")
 
 
-def test_flooding_cannot_evict_unread_events():
-    assert _trimmed(250, [{"lag": 180, "pending": 0}]) is None
-    assert _trimmed(250, [{"lag": 0, "pending": 0}, {"lag": 150, "pending": 0}]) is None
-    assert _trimmed(250, [{"lag": None, "pending": 0}]) is None  # unknown
-    assert _trimmed(250, []) is None  # detector has never started
+def test_what_has_been_judged_is_trimmed_to_the_history_wanted(client, monkeypatch):
+    bus = Bus(client, monkeypatch).reader()
+    for _ in range(30):
+        bus.send(10)
+        bus.read(10)
+    assert 40 <= len(bus.kept) <= 60 and bus.kept[-1] == 299
+    assert bus.lost is None
 
 
-def test_hard_limit_drops_loudly(caplog):
-    assert _trimmed(400, [{"lag": 400, "pending": 0}]) == 300
-    assert _Stream.lost == ("node:events:lost", "the detector did not keep up")
-    assert "EVENTS DROPPED" in caplog.text
+def test_flooding_cannot_push_out_what_was_not_read(client, monkeypatch):
+    bus = Bus(client, monkeypatch).reader()
+    bus.send(20)
+    bus.read(5)
+    bus.send(75)
+    assert bus.kept[0] <= 5 and bus.lost is None
+
+
+def test_what_a_crashed_detector_took_is_kept_until_it_is_finished(client, monkeypatch):
+    """It is older than everything handled since, so a count would not do."""
+    for max_bytes in (10**9, 5000):
+        client.flushall()
+        bus = Bus(client, monkeypatch, max_bytes=max_bytes).reader()
+        bus.send(3)
+        bus.read(3)
+        bus.send(5)
+        bus.read(5, finish=False)
+        for _ in range(4 if max_bytes == 5000 else 8):
+            bus.send(10)
+            bus.read(10)
+        assert 3 in bus.kept and 7 in bus.kept
+        assert bus.lost is None
+
+
+def test_nothing_is_trimmed_before_there_is_a_reader(client, monkeypatch):
+    bus = Bus(client, monkeypatch)
+    bus.send(100)
+    assert len(bus.kept) == 100
+
+
+def test_hard_limits_drop_loudly_and_say_so(client, monkeypatch, caplog):
+    for limits in ({"hard_maxlen": 50}, {"max_bytes": 5000}):
+        client.flushall()
+        caplog.clear()
+        bus = Bus(client, monkeypatch, **limits).reader()
+        bus.send(200)
+        assert len(bus.kept) <= 60 and bus.kept[-1] == 199
+        assert "EVENTS DROPPED" in caplog.text
+        assert bus.lost == "the detector did not keep up"
+
+
+def test_failing_to_trim_does_not_stop_collection(client, monkeypatch):
+    bus = Bus(client, monkeypatch).reader()
+
+    def fail():
+        raise redis.exceptions.ResponseError("no")
+
+    monkeypatch.setattr(bus.collector, "_needed", fail)
+    bus.send(30)
+    assert len(bus.kept) == 30
+
+
+def test_an_answer_that_was_lost_repeats_nothing(client, monkeypatch):
+    monkeypatch.setattr("node_collector.time.sleep", lambda _s: None)
+    collector = NodeCollector(client, stream="node:events")
+    pipeline, answers = client.pipeline, [False]
+
+    def losing_the_first_answer(**kwargs):
+        pipe = pipeline(**kwargs)
+        execute = pipe.execute
+
+        def once():
+            result = execute()
+            if not answers.pop() if answers else False:
+                raise redis.exceptions.ConnectionError("lost")
+            return result
+
+        pipe.execute = once
+        return pipe
+
+    monkeypatch.setattr(client, "pipeline", losing_the_first_answer)
+    collector.emit({"n": 1})
+    collector.emit({"n": 2})
+    assert client.xlen("node:events") == 2
+
+
+def test_a_start_waits_for_its_arguments(client):
+    """The records of events at the same time are interleaved."""
+    head = 'type=SYSCALL msg=audit(1.0:{}): syscall=59 success=yes pid={} comm="nc" key="sentinel_exec"'
+    told = 'type=EXECVE msg=audit(1.0:{}): argc=2 a0="nc" a1="-e"'
+    lines = [head.format(100, 1), head.format(101, 2), told.format(101)]
+    ready, held = _split_last_event(lines)
+    assert ready == [] and held == lines
+    ready, held = _split_last_event([*lines, told.format(100), told.format(102)])
+    assert len(ready) == 4 and held == [told.format(102)]
+    # Its arguments never come: it goes on without them, and says so.
+    more = [f"type=CWD msg=audit(1.0:{200 + n}): cwd=/" for n in range(400)]
+    ready, _ = _split_last_event([head.format(100, 1), *more])
+    collector = NodeCollector(client, stream="node:events")
+    assert collector.feed_lines(ready) == 1
+    assert _events(client)[0]["args_partial"] is True
 
 
 class Restarting:
@@ -145,6 +239,9 @@ class Restarting:
         self.client = client
         self.failures = failures
         self.error = error
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
 
     def pipeline(self, **kwargs):
         if self.failures:
@@ -169,17 +266,6 @@ def test_events_wait_for_redis_to_come_back(monkeypatch, error):
     assert [e["comm"] for e in _events(r)] == ["bash", "nc"]
 
 
-def test_failing_to_trim_does_not_stop_collection(monkeypatch):
-    r = fakeredis.FakeStrictRedis(decode_responses=True)
-    collector = NodeCollector(r, stream="node:events")
-    collector._since_trim = 10**6
-    monkeypatch.setattr(
-        r, "xlen", MagicMock(side_effect=redis.exceptions.ConnectionError("gone"))
-    )
-    assert collector.feed_lines(LOG) == 2
-    assert len(_events(r)) == 2
-
-
 def test_an_unreadable_record_does_not_hide_the_next(tmp_path):
     """Bytes that are not text, and a time no calendar holds."""
     log = tmp_path / "audit.log"
@@ -193,17 +279,6 @@ def test_an_unreadable_record_does_not_hide_the_next(tmp_path):
     while len(_events(r)) < 2 and time.time() < deadline:
         time.sleep(0.05)
     assert [e["comm"] for e in _events(r)] == ["bash", "nc"]
-
-
-def test_huge_events_are_bounded_by_size(caplog):
-    # What was read goes first, silently.
-    assert _trimmed(80, [{"lag": 20, "pending": 0}], event_bytes=50) == 20
-    assert "EVENTS DROPPED" not in caplog.text
-    assert _trimmed(80, [{"lag": 80, "pending": 0}], event_bytes=50) == 18
-    assert "EVENTS DROPPED" in caplog.text
-
-
-# --- starting again where the last run stopped --------------------------------
 
 
 def _record(serial, comm):
