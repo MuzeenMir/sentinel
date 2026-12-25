@@ -1,5 +1,44 @@
 # Changelog
 
+## [2.0.0](https://github.com/MuzeenMir/sentinel/compare/v1.14.2...v2.0.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** self-registration is gone. The first admin comes from ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD, and further accounts are created by an admin.
+
+### Features
+
+* **analyzer:** correlate host commands into attack chains ([#129](https://github.com/MuzeenMir/sentinel/issues/129)) ([81f5bd5](https://github.com/MuzeenMir/sentinel/commit/81f5bd53c4fe145c8926d431d9664af1a7c28474))
+* **deploy:** explain alerts offline, and propose containment without a model ([#132](https://github.com/MuzeenMir/sentinel/issues/132)) ([237104c](https://github.com/MuzeenMir/sentinel/commit/237104c3871d37f0d70e084ee07f7210547e2ad4))
+* **deploy:** install, check and remove a node with one command ([#131](https://github.com/MuzeenMir/sentinel/issues/131)) ([68b1fcf](https://github.com/MuzeenMir/sentinel/commit/68b1fcfc04f23c6dab2223aa1d1066458eb0a7fa))
+* **policy-orchestrator:** carry out approved containment on the host ([#130](https://github.com/MuzeenMir/sentinel/issues/130)) ([973eae8](https://github.com/MuzeenMir/sentinel/commit/973eae8aac3cfb3d94936aa49c9af07ae69a77c3))
+
+
+### Bug Fixes
+
+* **ai-engine:** keep alerting processes in large chains and name them for good ([#148](https://github.com/MuzeenMir/sentinel/issues/148)) ([94f391b](https://github.com/MuzeenMir/sentinel/commit/94f391bc58837fdf85cf29f0589d7b04a8679b68))
+* **ai-engine:** recognise setuid in every spelling, and leave setgid directories alone ([#134](https://github.com/MuzeenMir/sentinel/issues/134)) ([61ab55f](https://github.com/MuzeenMir/sentinel/commit/61ab55fa037dbeef6c018ce39aba126cca215302))
+* **auth:** close session, sign-in and ingestion gaps ([#139](https://github.com/MuzeenMir/sentinel/issues/139)) ([f6a6899](https://github.com/MuzeenMir/sentinel/commit/f6a689967f14c91fdb6539f309b0559a1e12f4dc))
+* **auth:** restrict account creation to admins, repair CI gates and node reliability ([#128](https://github.com/MuzeenMir/sentinel/issues/128)) ([ee4898b](https://github.com/MuzeenMir/sentinel/commit/ee4898b6ed9814fb4087dd9fa5130f9276c32b73))
+* **auth:** tie SSO sign-ins to a browser and give new users a tenant ([#144](https://github.com/MuzeenMir/sentinel/issues/144)) ([6f82e07](https://github.com/MuzeenMir/sentinel/commit/6f82e071689adf45aab1a62d921f12091edbe365))
+* **console:** follow the gateway when its address changes ([#146](https://github.com/MuzeenMir/sentinel/issues/146)) ([6af3b59](https://github.com/MuzeenMir/sentinel/commit/6af3b5982dfd5e23fee3550e55780555cd4a032b))
+* **data-collector:** read long command lines whole and resume after a stop ([#143](https://github.com/MuzeenMir/sentinel/issues/143)) ([ad148a2](https://github.com/MuzeenMir/sentinel/commit/ad148a275095d928562820e9170c1d0f172f8170))
+* **llm-gateway:** read audit events from the audit log, for admins only ([#138](https://github.com/MuzeenMir/sentinel/issues/138)) ([5042f25](https://github.com/MuzeenMir/sentinel/commit/5042f2522efaf098d04946ae1c733e5b1c1be685))
+* **policy-orchestrator:** make containment survive partial failures ([#140](https://github.com/MuzeenMir/sentinel/issues/140)) ([1f8da7f](https://github.com/MuzeenMir/sentinel/commit/1f8da7f6bc81713ec02a0311fe74470df24b89d4))
+* **policy-orchestrator:** return the id of an auto-applied policy ([#141](https://github.com/MuzeenMir/sentinel/issues/141)) ([873b5c6](https://github.com/MuzeenMir/sentinel/commit/873b5c60d474e002e238f499c4db9a56958d5b26))
+
+
+### Performance
+
+* **ai-engine:** give the node detector its own small image ([#137](https://github.com/MuzeenMir/sentinel/issues/137)) ([56bea61](https://github.com/MuzeenMir/sentinel/commit/56bea61a34e0fcf84f2ad3166034f37627582f35))
+* **deploy:** leave Prometheus and Grafana to the full stack ([#147](https://github.com/MuzeenMir/sentinel/issues/147)) ([d25d1df](https://github.com/MuzeenMir/sentinel/commit/d25d1dfff9267a380a30820561474d3920324661))
+
+
+### Documentation
+
+* match the documentation to the self-protecting node ([#135](https://github.com/MuzeenMir/sentinel/issues/135)) ([2fc4d81](https://github.com/MuzeenMir/sentinel/commit/2fc4d81c7c1a64c50bbcccdfe22ec0bb775e6868))
+
 ## [1.14.2](https://github.com/MuzeenMir/sentinel/compare/v1.14.1...v1.14.2) (2026-07-09)
 
 
