@@ -1048,11 +1048,11 @@ async def tenant_delete(tenant_pk: int, request: Request) -> Response:
 
 @asgi.api_route("/api/v1/integrations", methods=["GET", "POST"])
 async def integrations(request: Request) -> Response:
+    url = core.CONFIG["ALERT_SERVICE_URL"]
+    if request.method == "GET":
+        return await _auth_proxy(request, url, "/api/v1/integrations")
     # Adding one sends every later alert to the address it names.
-    proxy = _auth_proxy if request.method == "GET" else _role_proxy
-    return await proxy(
-        request, core.CONFIG["ALERT_SERVICE_URL"], "/api/v1/integrations"
-    )
+    return await _role_proxy(request, url, "/api/v1/integrations")
 
 
 @asgi.post("/api/v1/integrations/test")
