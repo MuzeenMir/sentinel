@@ -463,7 +463,7 @@ def health():
 
 
 @app.route("/status", methods=["GET"])
-@require_auth
+@require_role("admin", "operator", "security_analyst")
 @require_tenant
 def status():
     loaded_progs = (
@@ -485,7 +485,7 @@ def status():
 
 
 @app.route("/events", methods=["GET"])
-@require_auth
+@require_role("admin", "operator", "security_analyst")
 @require_tenant
 def get_events():
     limit = request.args.get("limit", 50, type=int)
@@ -537,7 +537,7 @@ def update_allowed_execs():
 
 
 @app.route("/fim/alerts", methods=["GET"])
-@require_auth
+@require_role("admin", "operator", "security_analyst")
 @require_tenant
 def get_fim_alerts():
     return jsonify(hids.fim.get_alerts()), 200

@@ -10,17 +10,21 @@ These endpoints are opt-in: they only activate when the corresponding
 environment variables (OIDC_ISSUER, SAML_IDP_METADATA_URL, etc.) are set.
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import logging
 import os
 import secrets
+import time
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Optional
 from urllib.parse import urlencode
 
 import bcrypt
+import jwt
 import pyotp
 from flask import Blueprint, jsonify, redirect, request
 
@@ -43,6 +47,9 @@ _UserRole: Any = None
 _UserStatus: Any = None
 _issue_tokens: Any = None
 _start_mfa_challenge: Any = None
+_provisioning_tenant_id: Any = None
+_default_tenant_id: Any = None
+_redis: Any = None
 
 # SSO group→role mapping (JSON env var: {"admins": "admin", "analysts": "security_analyst"})
 SSO_GROUP_ROLE_MAP = json.loads(os.environ.get("SSO_GROUP_ROLE_MAP", "{}"))
@@ -57,14 +64,37 @@ def _map_role_from_groups(groups: list[Any]) -> str:
     return "viewer"
 
 
-def _find_or_create_sso_user(
-    email: str, name: str, groups: Optional[list[Any]] = None, tenant_id: Any = None
-):
+NO_TENANT = (
+    "This installation has no single default tenant, "
+    "so accounts cannot be created automatically"
+)
+
+
+class NoTenantError(Exception):
+    """New accounts have no tenant to go in. Row-level security would refuse
+    them, or put them where no one can see them."""
+
+
+def _new_account_tenant() -> int:
+    tenant_id = _provisioning_tenant_id()
+    if tenant_id is None:
+        logger.error(
+            "Not creating an account: DEFAULT_TENANT_ID and BOOTSTRAP_TENANT_ID "
+            "must be set and equal"
+        )
+        raise NoTenantError
+    return tenant_id
+
+
+def _find_or_create_sso_user(email: str, name: str, groups: Optional[list[Any]] = None):
     """Find existing user by email or create via JIT provisioning."""
+    if _default_tenant_id() is None:
+        _new_account_tenant()  # refuses: no account is visible without a tenant
     user = _User.query.filter_by(email=email).first()
     if user:
         return user
 
+    tenant_id = _new_account_tenant()
     role_str = _map_role_from_groups(groups or [])
     role = getattr(_UserRole, role_str.upper(), _UserRole.VIEWER)
 
@@ -117,6 +147,58 @@ def _complete_sso_login(user, provider: str):
     ), 200
 
 
+_SSO_COOKIE = "sentinel_sso"
+_SSO_LOGIN_SECONDS = 600
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _remember_sso_login(
+    response, provider: str, state: str, cross_site: bool = False, **details: Any
+):
+    """Tie a login to the browser that begins it, until it is completed.
+
+    ``state`` travels through the provider and may leak on the way, so a second
+    secret stays behind in a cookie. ``cross_site`` is for a provider that posts
+    the browser back here, which carries only SameSite=None cookies.
+    """
+    browser = secrets.token_urlsafe(32)
+    pending = {**details, "provider": provider, "browser": _digest(browser)}
+    _redis.setex(f"sso_login:{_digest(state)}", _SSO_LOGIN_SECONDS, json.dumps(pending))
+    response.set_cookie(
+        _SSO_COOKIE,
+        browser,
+        max_age=_SSO_LOGIN_SECONDS,
+        path="/api/v1/auth/sso",
+        httponly=True,
+        secure=cross_site or (OIDC_REDIRECT_URI or "").startswith("https://"),
+        samesite="None" if cross_site else "Lax",
+    )
+    return response
+
+
+def _recall_sso_login(provider: str, state: Any) -> dict | None:
+    """The login ``state`` belongs to, if this browser began it. Works once."""
+    if not isinstance(state, str) or not state:
+        return None
+    raw = _redis.getdel(f"sso_login:{_digest(state)}")
+    if not raw:
+        return None
+    pending = json.loads(raw)
+    browser = _digest(request.cookies.get(_SSO_COOKIE, ""))
+    if pending["provider"] != provider or not hmac.compare_digest(
+        browser, pending["browser"]
+    ):
+        return None
+    return pending
+
+
+def _unknown_sso_login():
+    return jsonify({"error": "This sign-in has expired or was not begun here"}), 400
+
+
 def _code_from_request() -> Optional[str]:
     data = request.get_json(silent=True)
     code = data.get("code") if isinstance(data, dict) else None
@@ -160,6 +242,34 @@ def _get_oidc_metadata() -> dict | None:
         return None
 
 
+_ID_TOKEN_ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "ES256", "ES384", "EdDSA"]
+
+
+@lru_cache(maxsize=1)
+def _key_client(jwks_uri: str) -> jwt.PyJWKClient:
+    return jwt.PyJWKClient(jwks_uri, timeout=10)
+
+
+def _signing_key(meta: dict, id_token: str) -> Any:
+    return _key_client(meta["jwks_uri"]).get_signing_key_from_jwt(id_token).key
+
+
+def _id_token_claims(meta: dict, id_token: str, nonce: str) -> dict:
+    """Check that the provider issued this token, to us, for this very login."""
+    claims = jwt.decode(
+        id_token,
+        _signing_key(meta, id_token),
+        algorithms=_ID_TOKEN_ALGORITHMS,
+        audience=OIDC_CLIENT_ID,
+        issuer=meta["issuer"],
+        leeway=60,
+        options={"require": ["exp", "iat", "sub"]},
+    )
+    if not hmac.compare_digest(str(claims.get("nonce")).encode(), nonce.encode()):
+        raise ValueError("ID token belongs to another login")
+    return claims
+
+
 @oidc_bp.route("/login", methods=["GET"])
 def oidc_login():
     """Redirect to the OIDC provider's authorization endpoint."""
@@ -168,6 +278,9 @@ def oidc_login():
         return jsonify({"error": "OIDC not configured"}), 501
 
     state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = hashlib.sha256(verifier.encode()).digest()
 
     params = {
         "client_id": OIDC_CLIENT_ID,
@@ -175,9 +288,18 @@ def oidc_login():
         "scope": OIDC_SCOPES,
         "redirect_uri": OIDC_REDIRECT_URI,
         "state": state,
+        "nonce": nonce,
+        "code_challenge": base64.urlsafe_b64encode(challenge).rstrip(b"=").decode(),
+        "code_challenge_method": "S256",
     }
     auth_url = f"{meta['authorization_endpoint']}?{urlencode(params)}"
-    return jsonify({"redirect_url": auth_url, "state": state}), 200
+    return _remember_sso_login(
+        jsonify({"redirect_url": auth_url, "state": state}),
+        "oidc",
+        state,
+        nonce=nonce,
+        verifier=verifier,
+    ), 200
 
 
 @oidc_bp.route("/callback", methods=["POST"])
@@ -187,10 +309,13 @@ def oidc_callback():
     if not meta:
         return jsonify({"error": "OIDC not configured"}), 501
 
-    data = request.get_json() or {}
-    code = data.get("code")
-    if not code:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data.get("code"):
         return jsonify({"error": "Authorization code required"}), 400
+    code = data["code"]
+    pending = _recall_sso_login("oidc", data.get("state"))
+    if pending is None:
+        return _unknown_sso_login()
 
     try:
         import requests as req
@@ -203,11 +328,13 @@ def oidc_callback():
                 "redirect_uri": OIDC_REDIRECT_URI,
                 "client_id": OIDC_CLIENT_ID,
                 "client_secret": OIDC_CLIENT_SECRET,
+                "code_verifier": pending["verifier"],
             },
             timeout=10,
         )
         token_resp.raise_for_status()
         tokens = token_resp.json()
+        claims = _id_token_claims(meta, tokens["id_token"], pending["nonce"])
 
         userinfo_resp = req.get(
             meta["userinfo_endpoint"],
@@ -216,6 +343,8 @@ def oidc_callback():
         )
         userinfo_resp.raise_for_status()
         userinfo = userinfo_resp.json()
+        if userinfo.get("sub") != claims["sub"]:
+            raise ValueError("userinfo describes someone else")
 
         email = userinfo.get("email")
         if not email:
@@ -233,6 +362,8 @@ def oidc_callback():
         user = _find_or_create_sso_user(email, userinfo.get("name", ""), groups)
         return _complete_sso_login(user, "oidc")
 
+    except NoTenantError:
+        return jsonify({"error": NO_TENANT}), 503
     except Exception as exc:
         logger.error("OIDC callback failed: %s", exc)
         return jsonify({"error": "OIDC authentication failed"}), 401
@@ -320,11 +451,29 @@ def saml_login():
 
     try:
         auth = _get_saml_auth()
-        sso_url = auth.login()
-        return redirect(sso_url)
+        # The provider hands RelayState back with its answer.
+        state = secrets.token_urlsafe(32)
+        response = redirect(auth.login(return_to=state))
+        return _remember_sso_login(
+            response,
+            "saml",
+            state,
+            cross_site=True,
+            request_id=auth.get_last_request_id(),
+        )
     except Exception as exc:
         logger.error("SAML login initiation failed: %s", exc)
         return jsonify({"error": "SAML login failed"}), 500
+
+
+def _first_use(auth) -> bool:
+    """Whether this assertion is new. Only the assertion is sure to be signed, so
+    a stolen one could be wrapped in a response that answers another request."""
+    expires = auth.get_last_assertion_not_on_or_after() or time.time() + 86400
+    # The library allows five minutes of clock drift.
+    seconds = max(int(expires - time.time()), 0) + 600
+    key = f"saml_assertion:{_digest(auth.get_last_assertion_id())}"
+    return bool(_redis.set(key, "used", nx=True, ex=seconds))
 
 
 @saml_bp.route("/acs", methods=["POST"])
@@ -333,9 +482,13 @@ def saml_acs():
     if not SAML_IDP_METADATA_URL:
         return jsonify({"error": "SAML not configured"}), 501
 
+    pending = _recall_sso_login("saml", request.form.get("RelayState"))
+    if pending is None:
+        return _unknown_sso_login()
+
     try:
         auth = _get_saml_auth()
-        auth.process_response()
+        auth.process_response(request_id=pending["request_id"])
 
         errors = auth.get_errors()
         if errors:
@@ -354,6 +507,12 @@ def saml_acs():
 
         if not auth.is_authenticated():
             return jsonify({"error": "SAML authentication failed"}), 401
+        # The library accepts a response that does not say what it answers.
+        if auth.get_last_response_in_response_to() != pending["request_id"]:
+            return jsonify({"error": "SAML response answers no request"}), 401
+        if not _first_use(auth):
+            logger.error("SAML assertion presented more than once")
+            return jsonify({"error": "SAML assertion was already used"}), 401
 
         attrs = auth.get_attributes()
         name_id = auth.get_nameid()
@@ -380,6 +539,8 @@ def saml_acs():
         user = _find_or_create_sso_user(email, name, groups)
         return _complete_sso_login(user, "saml")
 
+    except NoTenantError:
+        return jsonify({"error": NO_TENANT}), 503
     except ImportError:
         logger.error("python3-saml not installed")
         return jsonify({"error": "SAML support requires python3-saml"}), 501
@@ -667,6 +828,11 @@ def scim_create_user():
     except ValidationError as exc:
         return _scim_error(_first_error(exc), 400)
 
+    try:
+        tenant_id = _new_account_tenant()
+    except NoTenantError:
+        return _scim_error(NO_TENANT, 503)
+
     username = payload.userName
     email = payload.primary_email()
 
@@ -686,6 +852,7 @@ def scim_create_user():
     user = _User(
         username=username,
         email=email or f"{username}@scim.provisioned",
+        tenant_id=tenant_id,
         role=_UserRole.VIEWER,
         status=(
             _UserStatus.INACTIVE if payload.active is False else _UserStatus.ACTIVE
@@ -814,10 +981,21 @@ def register_enterprise_auth(app):
     avoiding circular imports.
     """
     global _db, _User, _UserRole, _UserStatus
-    global _issue_tokens, _start_mfa_challenge
+    global _issue_tokens, _start_mfa_challenge, _redis
+    global _provisioning_tenant_id, _default_tenant_id
 
     # Import from the app module that called us
-    from app import db, User, UserRole, UserStatus, issue_tokens, start_mfa_challenge
+    from app import (
+        User,
+        UserRole,
+        UserStatus,
+        db,
+        default_tenant_id,
+        issue_tokens,
+        provisioning_tenant_id,
+        redis_client,
+        start_mfa_challenge,
+    )
 
     _db = db
     _User = User
@@ -825,6 +1003,9 @@ def register_enterprise_auth(app):
     _UserStatus = UserStatus
     _issue_tokens = issue_tokens
     _start_mfa_challenge = start_mfa_challenge
+    _provisioning_tenant_id = provisioning_tenant_id
+    _default_tenant_id = default_tenant_id
+    _redis = redis_client
 
     app.register_blueprint(oidc_bp)
     app.register_blueprint(saml_bp)

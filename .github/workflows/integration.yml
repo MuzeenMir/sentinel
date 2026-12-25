@@ -121,7 +121,13 @@ jobs:
         working-directory: sentinel-core/backend
         run: |
           pip install -r requirements-test.txt
-          pip install requests psycopg2-binary
+          # test_sso_tenant_pg.py runs auth-service against the real database.
+          pip install requests psycopg2-binary -r auth-service/requirements.txt
+      - name: Check SSO and SCIM accounts under row-level security
+        working-directory: sentinel-core/backend
+        env:
+          AUDIT_TEST_DATABASE_URL: postgresql://sentinel_app:${{ env.SENTINEL_APP_DB_PASSWORD }}@127.0.0.1:5432/sentinel_db
+        run: python -m pytest tests/test_sso_tenant_pg.py -rs
       - name: Run integration slice
         working-directory: sentinel-core/backend
         env:

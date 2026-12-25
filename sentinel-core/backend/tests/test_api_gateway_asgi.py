@@ -869,58 +869,44 @@ def test_create_policy_rejects_non_json(mock_post, asgi_client):
             None,
         ),
         (
-            "GET",
-            "/api/v1/hardening/scan",
-            "http://hardening-service:5011/api/v1/hardening/scan",
-            200,
-            None,
-        ),
-        (
             "POST",
             "/api/v1/hardening/scan",
-            "http://hardening-service:5011/api/v1/hardening/scan",
+            "http://hardening-service:5011/scan",
             200,
             {},
         ),
         (
             "GET",
             "/api/v1/hardening/posture",
-            "http://hardening-service:5011/api/v1/hardening/posture",
-            200,
-            None,
-        ),
-        (
-            "GET",
-            "/api/v1/hardening/remediations",
-            "http://hardening-service:5011/api/v1/hardening/remediations",
+            "http://hardening-service:5011/posture",
             200,
             None,
         ),
         (
             "POST",
             "/api/v1/hardening/remediate/check-1",
-            "http://hardening-service:5011/api/v1/hardening/remediate/check-1",
+            "http://hardening-service:5011/harden",
             200,
             {},
         ),
         (
             "GET",
             "/api/v1/hids/events",
-            "http://hids-agent:5010/api/v1/hids/events",
+            "http://hids-agent:5010/events",
             200,
             None,
         ),
         (
             "GET",
             "/api/v1/hids/alerts",
-            "http://hids-agent:5010/api/v1/hids/alerts",
+            "http://hids-agent:5010/fim/alerts",
             200,
             None,
         ),
         (
             "GET",
             "/api/v1/hids/status",
-            "http://hids-agent:5010/api/v1/hids/status",
+            "http://hids-agent:5010/status",
             200,
             None,
         ),
@@ -1477,3 +1463,29 @@ def test_copilot_routes_admit_only_these_roles(method, path, allowed, asgi_clien
         if status == 200:
             admitted.add(role)
     assert admitted == allowed
+
+
+def test_the_sso_cookie_and_no_other_passes_through(asgi_client):
+    """It ties a login to the browser that began it, so both must see it."""
+    mark = "sentinel_sso=abc-_1; HttpOnly; Path=/api/v1/auth/sso; SameSite=Lax"
+    begun, plain = _response(200, {}), _response(200, {})
+    begun.headers = {"Set-Cookie": mark}
+    plain.headers = {"Set-Cookie": "session=upstream"}
+
+    with patch("requests.get", side_effect=[begun, plain]) as upstream:
+        reply = asgi_client.get("/api/v1/auth/sso/oidc/login")
+        assert reply.headers["set-cookie"] == mark
+        assert "Cookie" not in upstream.call_args.kwargs["headers"]
+        assert "set-cookie" not in asgi_client.get("/api/v1/auth/profile").headers
+
+    for sent, passed in (
+        ("theme=dark; sentinel_sso=abc-_1", "sentinel_sso=abc-_1"),
+        ("theme=dark", None),
+        ('sentinel_sso="a b"', None),
+    ):
+        asgi_client.cookies.clear()
+        with patch("requests.post", return_value=plain) as upstream:
+            asgi_client.post(
+                "/api/v1/auth/sso/oidc/callback", json={}, headers={"Cookie": sent}
+            )
+        assert upstream.call_args.kwargs["headers"].get("Cookie") == passed

@@ -7,6 +7,10 @@ What the code does today. Reporting: [SECURITY.md](../../SECURITY.md).
 - JWT access and refresh tokens; passwords hashed with bcrypt.
 - Only an admin can create accounts. Roles are checked on the server.
 - Accounts lock after repeated failed logins (`LOCKOUT_THRESHOLD`, 5).
+- SSO sign-ins finish only in the browser that began them, once, within ten
+  minutes. SAML sign-ins started at the provider are refused.
+- SSO and SCIM create accounts in the default tenant. They are refused unless
+  `DEFAULT_TENANT_ID` and `BOOTSTRAP_TENANT_ID` are the same.
 - TOTP secrets are encrypted with AES-256-GCM under `SENTINEL_SECRET_KEK`.
   This is one application key: no KMS or per-tenant keys. SSO config columns
   are plaintext and unused.

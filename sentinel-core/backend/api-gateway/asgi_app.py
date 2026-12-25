@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import struct
 import time
@@ -182,6 +183,7 @@ def _count(what: str, client: str) -> int:
     return int(count)
 
 
+_SSO_COOKIE = "sentinel_sso"  # set by auth-service
 _AUTH_REQUESTS_PER_MINUTE = 300
 _FAILED_SIGN_INS_PER_MINUTE = 60
 
@@ -284,8 +286,12 @@ async def _proxy_to(
     path_suffix: str,
     request: Request,
     current_user: dict[str, object] | None = None,
+    body: object | None = None,
 ) -> Response:
-    """Forward an ASGI request using the gateway proxy semantics."""
+    """Forward an ASGI request using the gateway proxy semantics.
+
+    ``body`` replaces what the client sent, for a POST.
+    """
     suffix = path_suffix.strip("/")
     if not core._PROXY_SUFFIX_RE.fullmatch(suffix):
         return JSONResponse({"error": "Invalid proxy path"}, status_code=400)
@@ -305,7 +311,7 @@ async def _proxy_to(
             response = requests.post(
                 url,
                 headers=headers,
-                json=await _json_body(request),
+                json=await _json_body(request) if body is None else body,
                 params=params,
                 timeout=30,
             )
@@ -410,6 +416,10 @@ async def auth_proxy(path: str, request: Request) -> Response:
     auth_header = request.headers.get("Authorization")
     if auth_header:
         headers["Authorization"] = auth_header
+    # Ties an SSO login to the browser that began it. No other cookie is used.
+    sso_cookie = request.cookies.get(_SSO_COOKIE, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sso_cookie):
+        headers["Cookie"] = f"{_SSO_COOKIE}={sso_cookie}"
 
     try:
         if request.method == "GET":
@@ -433,7 +443,11 @@ async def auth_proxy(path: str, request: Request) -> Response:
             _count("auth_failed", _client_address(request))
         if not response.content:
             return Response(status_code=response.status_code)
-        return JSONResponse(response.json(), status_code=response.status_code)
+        reply = JSONResponse(response.json(), status_code=response.status_code)
+        cookie = response.headers.get("Set-Cookie")
+        if isinstance(cookie, str) and cookie.startswith(f"{_SSO_COOKIE}="):
+            reply.headers["Set-Cookie"] = cookie
+        return reply
     except requests.exceptions.RequestException:
         return JSONResponse({"error": "Auth service unavailable"}, status_code=503)
 
@@ -923,12 +937,12 @@ async def drl_state_space(request: Request) -> Response:
     )
 
 
-@asgi.api_route("/api/v1/hardening/scan", methods=["GET", "POST"])
+@asgi.post("/api/v1/hardening/scan")
 async def hardening_scan(request: Request) -> Response:
-    return await _auth_proxy(
+    return await _responder_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/scan",
+        "/scan",
     )
 
 
@@ -937,47 +951,35 @@ async def hardening_posture(request: Request) -> Response:
     return await _auth_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/posture",
-    )
-
-
-@asgi.get("/api/v1/hardening/remediations")
-async def hardening_remediations(request: Request) -> Response:
-    return await _auth_proxy(
-        request,
-        core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/remediations",
+        "/posture",
     )
 
 
 @asgi.post("/api/v1/hardening/remediate/{check_id}")
 async def hardening_remediate(check_id: str, request: Request) -> Response:
-    return await _auth_proxy(
+    # The service takes a list, and without one remediates every failed check.
+    return await _role_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        f"/api/v1/hardening/remediate/{check_id}",
+        "/harden",
+        body={"check_ids": [check_id]},
     )
 
 
+# HIDS events quote other users' command lines, so they are for responders too.
 @asgi.get("/api/v1/hids/events")
 async def hids_events(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/events"
-    )
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/events")
 
 
 @asgi.get("/api/v1/hids/alerts")
 async def hids_alerts(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/alerts"
-    )
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/fim/alerts")
 
 
 @asgi.get("/api/v1/hids/status")
 async def hids_status(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/status"
-    )
+    return await _responder_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/status")
 
 
 @asgi.get("/api/v1/admin/users")
@@ -1046,11 +1048,11 @@ async def tenant_delete(tenant_pk: int, request: Request) -> Response:
 
 @asgi.api_route("/api/v1/integrations", methods=["GET", "POST"])
 async def integrations(request: Request) -> Response:
+    url = core.CONFIG["ALERT_SERVICE_URL"]
+    if request.method == "GET":
+        return await _auth_proxy(request, url, "/api/v1/integrations")
     # Adding one sends every later alert to the address it names.
-    proxy = _auth_proxy if request.method == "GET" else _role_proxy
-    return await proxy(
-        request, core.CONFIG["ALERT_SERVICE_URL"], "/api/v1/integrations"
-    )
+    return await _role_proxy(request, url, "/api/v1/integrations")
 
 
 @asgi.post("/api/v1/integrations/test")
@@ -1231,6 +1233,15 @@ def test_rate_limit(request: Request) -> dict[str, object]:
     return {"message": "Rate limit test successful", "timestamp": time.time()}
 
 
+async def _responder_proxy(
+    request: Request, base_url: str, path_suffix: str
+) -> Response:
+    current_user = _require_chain_reader(request)
+    if isinstance(current_user, JSONResponse):
+        return current_user
+    return await _proxy_to(base_url, path_suffix, request, current_user)
+
+
 async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Response:
     current_user = require_current_user(request)
     if isinstance(current_user, JSONResponse):
@@ -1238,11 +1249,13 @@ async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Resp
     return await _proxy_to(base_url, path_suffix, request, current_user)
 
 
-async def _role_proxy(request: Request, base_url: str, path_suffix: str) -> Response:
+async def _role_proxy(
+    request: Request, base_url: str, path_suffix: str, body: object | None = None
+) -> Response:
     current_user = require_role(request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
-    return await _proxy_to(base_url, path_suffix, request, current_user)
+    return await _proxy_to(base_url, path_suffix, request, current_user, body)
 
 
 async def _copilot_proxy(request: Request, path: str) -> Response:

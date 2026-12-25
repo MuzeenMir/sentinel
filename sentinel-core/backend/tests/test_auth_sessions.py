@@ -26,16 +26,16 @@ from test_enterprise_auth import (  # noqa: E402
     _stub_audit_log,
     auth_mod,
     client,
+    enterprise_auth,
     db,
     setup_db,
 )
-import enterprise_auth  # noqa: E402
+from oidc_provider import ABSENT, Provider  # noqa: E402
 
 # Fixtures taken over from test_enterprise_auth, which pytest finds by name.
 __all__ = ["_secret_kek", "_stub_audit_log", "client", "setup_db"]
 
 NEW_PASSWORD = "Other@5678"
-MISSING = object()
 
 
 def _set(user, **values):
@@ -307,22 +307,8 @@ class TestSecondFactor:
 
 class TestSingleSignOn:
     def _callback(self, client, monkeypatch, **userinfo):
-        userinfo.setdefault("email_verified", True)
-        if userinfo["email_verified"] is MISSING:
-            del userinfo["email_verified"]
-        monkeypatch.setattr(
-            enterprise_auth,
-            "_oidc_metadata",
-            {"token_endpoint": "http://idp/t", "userinfo_endpoint": "http://idp/u"},
-        )
-        grant, info = MagicMock(), MagicMock()
-        grant.json.return_value = {"access_token": "x"}
-        info.json.return_value = userinfo
-        with (
-            patch("requests.post", return_value=grant),
-            patch("requests.get", return_value=info),
-        ):
-            return client.post("/api/v1/auth/sso/oidc/callback", json={"code": "c"})
+        idp = Provider(enterprise_auth, monkeypatch)
+        return idp.finish(client, idp.begin(client), userinfo)
 
     def test_deactivated_user_gets_no_session(self, client, monkeypatch):
         user = _create_user()
@@ -364,7 +350,7 @@ class TestSingleSignOn:
             enterprise_auth, "OIDC_ALLOW_MISSING_EMAIL_VERIFIED", trusted, raising=False
         )
         info = {"email": _create_user().email}
-        resp = self._callback(client, monkeypatch, email_verified=MISSING, **info)
+        resp = self._callback(client, monkeypatch, email_verified=ABSENT, **info)
         assert resp.status_code == status
 
     def test_known_user_still_signs_in(self, client, monkeypatch):
