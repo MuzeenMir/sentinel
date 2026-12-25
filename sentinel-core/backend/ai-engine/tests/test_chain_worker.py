@@ -94,6 +94,37 @@ def test_malformed_events_are_skipped(stream):
     assert len(worker.engine.chains()) == 1
 
 
+def test_a_busy_host_does_not_keep_the_worker_busy(stream, monkeypatch):
+    """Every event is read at once, but evaluating rests nine times its length."""
+    now, evaluated, worker = [100.0], [], ChainWorker(stream, ChainEngine())
+    monkeypatch.setattr("chain_worker.time.monotonic", lambda: now[0])
+
+    def persist(_conn):
+        evaluated.append(now[0])
+        now[0] += 0.5
+
+    monkeypatch.setattr(worker, "persist", persist)
+    for _ in range(100):
+        stream.xadd("node:events", {"event": "{}"})
+        worker.step(None, block_ms=1)
+        now[0] += 0.1
+    assert worker.position == stream.xinfo_stream("node:events")["last-generated-id"]
+    assert len(evaluated) == 3
+    assert all(b - a >= 5.0 for a, b in zip(evaluated, evaluated[1:]))
+
+
+def test_the_last_events_are_evaluated_without_another_one_arriving(
+    stream, monkeypatch
+):
+    worker, conn = ChainWorker(stream, ChainEngine()), Conn()
+    worker._not_before = float("inf")
+    worker.step(conn, block_ms=1)
+    assert conn.inserts == []
+    worker._not_before = 0.0
+    worker.step(conn, block_ms=1)
+    assert len(conn.inserts) == 1
+
+
 def test_a_failed_write_is_not_forgotten(stream):
     class Broken(Conn):
         def commit(self):
