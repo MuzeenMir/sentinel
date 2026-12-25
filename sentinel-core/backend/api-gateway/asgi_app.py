@@ -284,8 +284,12 @@ async def _proxy_to(
     path_suffix: str,
     request: Request,
     current_user: dict[str, object] | None = None,
+    body: object | None = None,
 ) -> Response:
-    """Forward an ASGI request using the gateway proxy semantics."""
+    """Forward an ASGI request using the gateway proxy semantics.
+
+    ``body`` replaces what the client sent, for a POST.
+    """
     suffix = path_suffix.strip("/")
     if not core._PROXY_SUFFIX_RE.fullmatch(suffix):
         return JSONResponse({"error": "Invalid proxy path"}, status_code=400)
@@ -305,7 +309,7 @@ async def _proxy_to(
             response = requests.post(
                 url,
                 headers=headers,
-                json=await _json_body(request),
+                json=await _json_body(request) if body is None else body,
                 params=params,
                 timeout=30,
             )
@@ -923,12 +927,12 @@ async def drl_state_space(request: Request) -> Response:
     )
 
 
-@asgi.api_route("/api/v1/hardening/scan", methods=["GET", "POST"])
+@asgi.post("/api/v1/hardening/scan")
 async def hardening_scan(request: Request) -> Response:
     return await _auth_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/scan",
+        "/scan",
     )
 
 
@@ -937,47 +941,34 @@ async def hardening_posture(request: Request) -> Response:
     return await _auth_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/posture",
-    )
-
-
-@asgi.get("/api/v1/hardening/remediations")
-async def hardening_remediations(request: Request) -> Response:
-    return await _auth_proxy(
-        request,
-        core.CONFIG["HARDENING_SERVICE_URL"],
-        "/api/v1/hardening/remediations",
+        "/posture",
     )
 
 
 @asgi.post("/api/v1/hardening/remediate/{check_id}")
 async def hardening_remediate(check_id: str, request: Request) -> Response:
-    return await _auth_proxy(
+    # The service takes a list, and without one remediates every failed check.
+    return await _role_proxy(
         request,
         core.CONFIG["HARDENING_SERVICE_URL"],
-        f"/api/v1/hardening/remediate/{check_id}",
+        "/harden",
+        body={"check_ids": [check_id]},
     )
 
 
 @asgi.get("/api/v1/hids/events")
 async def hids_events(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/events"
-    )
+    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/events")
 
 
 @asgi.get("/api/v1/hids/alerts")
 async def hids_alerts(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/alerts"
-    )
+    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/fim/alerts")
 
 
 @asgi.get("/api/v1/hids/status")
 async def hids_status(request: Request) -> Response:
-    return await _auth_proxy(
-        request, core.CONFIG["HIDS_AGENT_URL"], "/api/v1/hids/status"
-    )
+    return await _auth_proxy(request, core.CONFIG["HIDS_AGENT_URL"], "/status")
 
 
 @asgi.get("/api/v1/admin/users")
@@ -1238,11 +1229,13 @@ async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Resp
     return await _proxy_to(base_url, path_suffix, request, current_user)
 
 
-async def _role_proxy(request: Request, base_url: str, path_suffix: str) -> Response:
+async def _role_proxy(
+    request: Request, base_url: str, path_suffix: str, body: object | None = None
+) -> Response:
     current_user = require_role(request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
-    return await _proxy_to(base_url, path_suffix, request, current_user)
+    return await _proxy_to(base_url, path_suffix, request, current_user, body)
 
 
 async def _copilot_proxy(request: Request, path: str) -> Response:
