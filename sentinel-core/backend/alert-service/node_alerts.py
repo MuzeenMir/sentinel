@@ -1,4 +1,4 @@
-"""Reads the alerts raised on this node, for sending them elsewhere.
+"""Reads the alerts and attack chains of this node, for sending them elsewhere.
 
 Ids are handed out in the order alerts are stored: node-consumer is the only
 writer and uses one connection. That is what makes "after this id" complete.
@@ -36,6 +36,36 @@ _CHAINS_SQL = (
     "SELECT title, event_ids FROM node_chains WHERE event_ids ?| %s "
     "ORDER BY (status = 'open'), last_seen"
 )
+
+# A chain is one row that keeps changing, so there is no "after this id". The
+# caller remembers which it has sent. A new one waits a moment, so that an alert
+# from the same event is stored first.
+_OPEN_CHAINS_SQL = """
+    SELECT chain_id::text, severity, left(title, 200), hostname, detected_at,
+           step_count,
+           ARRAY(SELECT m.chain_id::text FROM node_chains m
+                 WHERE m.merged_into = c.chain_id)
+    FROM node_chains c
+    WHERE status = 'open' AND last_seen > now() - interval '30 days'
+      AND created_at < now() - interval '15 seconds'
+    ORDER BY last_seen DESC LIMIT 1000
+"""
+_CHAIN_COLS = (
+    "id",
+    "severity",
+    "description",
+    "hostname",
+    "timestamp",
+    "steps",
+    "merged",
+)
+_CHAIN_ALERTS_SQL = """
+    SELECT DISTINCT c.chain_id::text, a.severity
+    FROM node_chains c
+    JOIN node_alerts a ON a.hostname = c.hostname
+     AND a.source_event_id IN (SELECT jsonb_array_elements_text(c.event_ids))
+    WHERE c.chain_id = ANY(%s::uuid[])
+"""
 
 
 def _rows(conn, sql: str, params: Any) -> list[tuple]:
@@ -111,3 +141,24 @@ def digest(conn, after: int, upto: int, levels: list[str]) -> Optional[dict[str,
         "by_severity": by_severity,
         "examples": examples,
     }
+
+
+def open_chains(conn) -> list[dict[str, Any]]:
+    """Every current attack chain, with the ids of those that became part of it."""
+    return [
+        {
+            "type": "attack_chain",
+            **dict(zip(_CHAIN_COLS, row)),
+            "timestamp": row[4].isoformat(),
+        }
+        for row in _rows(conn, _OPEN_CHAINS_SQL, ())
+    ]
+
+
+def alert_severities(conn, chain_ids: list[str]) -> dict[str, set[str]]:
+    """How severe the alerts are that belong to each of these chains."""
+    found: dict[str, set[str]] = {chain_id: set() for chain_id in chain_ids}
+    if chain_ids:
+        for chain_id, severity in _rows(conn, _CHAIN_ALERTS_SQL, (chain_ids,)):
+            found[chain_id].add(severity)
+    return found

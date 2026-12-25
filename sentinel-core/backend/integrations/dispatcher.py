@@ -2,7 +2,7 @@
 
 An event is a dict with ``type``, ``severity``, ``description`` and
 ``timestamp``, and where known ``id``, ``alert_id``, ``hostname``, ``program``,
-``path`` and ``chain``. A digest adds ``by_severity`` and ``examples``.
+``path`` and ``chain``. An attack chain has ``steps``. A digest adds ``by_severity`` and ``examples``.
 
 ``deliver`` either succeeds or raises :class:`DeliveryError`. Errors from the
 libraries underneath quote the address, and some addresses are secrets, so they
@@ -73,6 +73,8 @@ def _when(event: Dict[str, Any]) -> datetime:
 
 def _title(event: Dict[str, Any], limit: int = 200) -> str:
     what = event.get("description") or event.get("type") or "security event"
+    if event.get("type") == "attack_chain":
+        what = f"Attack chain: {what}"
     severity = clean(event.get("severity") or "medium", 20).upper()
     return f"[{severity}] {clean(what, limit)}"
 
@@ -87,10 +89,13 @@ def _message(event: Dict[str, Any]) -> str:
         lines.append(f"Program: {clean(event.get('program') or '?', 64)}{path}")
     if event.get("chain"):
         lines.append(f"Attack chain: {clean(event['chain'], 200)}")
+    if event.get("steps"):
+        lines.append(f"Suspicious steps so far: {clean(event['steps'], 20)}")
     for example in event.get("examples") or []:
         lines.append(f"- {_title(example)} (alert {clean(example.get('id'), 80)})")
     if event.get("id"):
-        lines.append(f"Alert: {clean(event['id'], 80)}")
+        kind = "Chain" if event.get("type") == "attack_chain" else "Alert"
+        lines.append(f"{kind}: {clean(event['id'], 80)}")
     return "\n".join(lines)
 
 

@@ -26,8 +26,9 @@ export function SiemConfig() {
       <div>
         <h1 className="text-2xl font-bold text-white">SIEM / Integrations</h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-400">
-          Sends the alerts raised on this host to other systems. Each one gets
-          alerts raised after it was added. Command arguments are never sent.
+          Sends the alerts and attack chains found on this host to other
+          systems. Each one gets those found after it was added. Command
+          arguments are never sent.
         </p>
       </div>
 
