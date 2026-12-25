@@ -25,33 +25,39 @@ from typing import Iterator
 
 OUT_PATH = os.environ.get("AUDIT_LOG_PATH", "/host/audit/audit.log")
 MAX_LOG_BYTES = int(os.environ.get("EXEC_TAP_MAX_LOG_BYTES", str(64 * 1024 * 1024)))
-_SEP = "\x1f"
-_JOIN_MAX_ARGS, _JOIN_MAX_BYTES = 16, 1000  # what bpftrace's join() keeps
-_MAX_PATH = 200  # the longest string this bpftrace can take; 64 unless told
+_MAX_STRING = 200  # the most this bpftrace can read at once; 64 unless told
 _MAX_CMDLINE = 65_536  # so that one command cannot flush the log
 _INITIAL_PID_NAMESPACE = 4026531836  # fixed by the kernel
 
-# Strings from the process come last in each message, and bpftrace emits every
-# message as one JSON record, so no argument can pass for a field or a record.
-#
-# The scheduler reports every success, whoever started what. The syscall
-# tracepoints do not: they are silent while a process is a 32-bit one, on entry or
-# on return. They add the arguments, and say when a launch failed.
-_PROBE = r"""
-tracepoint:syscalls:sys_enter_execve, tracepoint:syscalls:sys_enter_execveat {
-  printf("E %%d %%s", tid, str(args->filename)); join(args->argv, "\x1f");
+# Everything is read once the kernel has replaced the program: its own copy of the
+# arguments, complete, in the memory of the new program before that has run. So it
+# makes no difference what started it, a 32-bit program, a thread or a script, and
+# nobody can change it. Bytes come as hexadecimal, and bpftrace emits every message
+# as one JSON record, so no argument can pass for a field or a record.
+_PIECE = r"""
+tracepoint:sched:sched_process_exec {
+  $mm = curtask->mm;
+  $size = (uint64)$mm->arg_end - (uint64)$mm->arg_start;
+  if ($size > %(at)d) {
+    $left = $size - %(at)d;
+    printf("A %%d %(at)d %%rx", pid,
+           buf(uptr($mm->arg_start + %(at)d), $left < %(most)d ? $left : %(most)d));
+  }
+}
+"""
+_PIECES = 10  # a program each, since one may only hold a few hundred bytes
+_ARGUMENTS = "".join(
+    _PIECE % {"at": n * _MAX_STRING, "most": _MAX_STRING} for n in range(_PIECES)
+)
+_ENDING = r"""
+tracepoint:sched:sched_process_exec {
+  printf("P %%d %%s", pid, str(args->filename));
 }
 tracepoint:sched:sched_process_exec {
-  // The thread that asked; it has the pid of the whole process by now. Read once,
-  // because the kernel rejects what two reads are compiled into.
-  $asked = args->old_pid;
-  printf("P %%d %%s", $asked, str(args->filename));
-  printf("X %%d %%d %%d %%d %%d %%d %%s", $asked, 0, %(pid)s, %(ppid)s,
+  $mm = curtask->mm;
+  printf("X %%d %%d %%d %%d %%d %%d %%s", pid,
+         (uint64)$mm->arg_end - (uint64)$mm->arg_start, %(pid)s, %(ppid)s,
          curtask->sessionid, uid, comm);
-}
-tracepoint:syscalls:sys_exit_execve, tracepoint:syscalls:sys_exit_execveat
-/args->ret != 0/ {
-  printf("X %%d %%d %%d %%d %%d %%d %%s", tid, args->ret, 0, 0, 0, uid, comm);
 }
 """
 
@@ -66,7 +72,10 @@ def probe_source(depth: int, namespace: int = 0) -> str:
     another WSL distribution, is reported as pid 0: its numbers overlap ours.
     """
     if depth == 0:
-        return _PROBE % {"pid": "pid", "ppid": "curtask->real_parent->tgid"}
+        return _ARGUMENTS + _ENDING % {
+            "pid": "pid",
+            "ppid": "curtask->real_parent->tgid",
+        }
 
     def local(task: str) -> str:
         pid = f"{task}->group_leader->thread_pid"
@@ -77,7 +86,10 @@ def probe_source(depth: int, namespace: int = 0) -> str:
         ours = f"{entry}->ns->ns.inum == {namespace}"
         return f"({pid}->level >= {depth} ? ({ours} ? {entry}->nr : 0) : 0)"
 
-    return _PROBE % {"pid": local("curtask"), "ppid": local("curtask->real_parent")}
+    return _ARGUMENTS + _ENDING % {
+        "pid": local("curtask"),
+        "ppid": local("curtask->real_parent"),
+    }
 
 
 @dataclass
@@ -102,112 +114,81 @@ class Proc:
         except OSError:
             return ""
 
-    def argv(self, pid: int) -> tuple[list[str], bool]:
-        """(arguments, whether some were left out)."""
+    def cmdline(self, pid: int) -> bytes:
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                raw = f.read(_MAX_CMDLINE + 1)
+                return f.read(_MAX_CMDLINE)
         except OSError:
-            return [], False
-        cut = len(raw) > _MAX_CMDLINE
-        raw = raw[:_MAX_CMDLINE].removesuffix(b"\0")
-        argv = [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0")]
-        return argv, cut
+            return b""
 
 
-def _size(argument: str) -> int:
-    return len(argument.encode("utf-8", "surrogateescape"))
+def _split(raw: bytes) -> list[str]:
+    """Arguments from how the kernel keeps them, each ended by a zero byte."""
+    if not raw:
+        return []
+    words = raw.removesuffix(b"\0").split(b"\0")
+    return [word.decode("utf-8", "surrogateescape") for word in words]
 
 
-def _extends(full: list[str], seen: list[str]) -> bool:
-    """Whether ``full`` could be the whole of which ``seen`` is the start."""
-    return len(full) >= len(seen) and all(
-        whole == part or (_size(part) >= _JOIN_MAX_BYTES and whole.startswith(part))
-        for whole, part in zip(full, seen)
-    )
-
-
-def _may_be_cut(argv: list[str]) -> bool:
-    return len(argv) >= _JOIN_MAX_ARGS or any(_size(a) >= _JOIN_MAX_BYTES for a in argv)
-
-
-class Pairing:
-    """Joins the entry, arguments and return of each execve."""
+class Assembler:
+    """Puts together the messages about one launch. The kernel sends them in order
+    and from one processor, so those of two launches can mix but not swap."""
 
     def __init__(self, proc: Proc | None = None):
         self._proc = proc or Proc()
-        self._entered: dict[int, tuple[str, list[str]]] = {}
-        self._awaiting: int | None = None
+        self._begun: dict[int, tuple[bytearray, list[str]]] = {}
+        self.lost = 0  # messages since last asked
 
     def feed(self, line: str) -> Launch | None:
         record = json.loads(line, strict=False)
         kind, data = record.get("type"), record.get("data")
-        awaiting, self._awaiting = self._awaiting, None
-        if kind == "join" and awaiting is not None:
-            # Follows its entry at once, or belongs to something else.
-            self._entered[awaiting] = (self._entered[awaiting][0], data.split(_SEP))
-        elif kind == "printf" and data.startswith("E "):
-            _, tid, path = data.split(" ", 2)
-            if len(self._entered) > 10_000:  # returns lost under load
-                self._entered.clear()
-            self._entered[int(tid)] = (path, [])
-            self._awaiting = int(tid)
-        elif kind == "printf" and data.startswith("P "):
-            # The kernel's own copy of the path. What was read on entry may be
-            # empty, and the process could have changed it since. A launch from a
-            # file descriptor has none, only a made-up name.
-            _, tid, path = data.split(" ", 2)
-            seen, argv = self._entered.get(int(tid), ("", []))
-            made_up = path.startswith("/dev/fd/")
-            self._entered[int(tid)] = (seen if made_up else path, argv)
-        elif kind == "printf" and data.startswith("X "):
-            return self._returned(data)
-        elif kind == "lost_events":
+        if kind == "lost_events":
+            self.lost += int(data.get("events", 1)) if isinstance(data, dict) else 1
             print(f"exec_tap: LOST EVENTS {data}", file=sys.stderr, flush=True)
+        if kind != "printf" or data[:2] not in ("A ", "P ", "X "):
+            return None
+        what, number, rest = data.split(" ", 2)
+        pid = int(number)
+        if what == "X":
+            return self._launched(rest, *self._begun.pop(pid, (bytearray(), [])))
+        if len(self._begun) > 10_000:  # their ends were lost
+            self._begun.clear()
+        raw, path = self._begun.setdefault(pid, (bytearray(), []))
+        if what == "P":
+            path.append(rest)
+        else:
+            at, _, text = rest.partition(" ")
+            if at == "0":
+                raw.clear()  # what is left of a launch whose end was lost
+                path.clear()
+            if int(at) == len(raw):  # otherwise a piece is missing before it
+                raw += bytes.fromhex(text.replace("\\x", ""))
         return None
 
-    def _complete(self, pid: int, argv: list[str]) -> tuple[list[str], bool]:
+    def _arguments(self, pid: int, raw: bytes, size: int) -> tuple[list[str], bool]:
         """(arguments, whether they are partial).
 
-        Padding a command line pushes the telling part past what the kernel side
-        can carry. The process's own copy may then add to what was seen at
-        launch, never replace it, since the process can rewrite that copy.
+        What did not fit is taken from the process's own copy. That may only add to
+        what the kernel gave, never replace it, since a process can rewrite its copy.
         """
-        if argv and not _may_be_cut(argv):
-            return argv, False
-        full, _ = self._proc.argv(pid)
-        return (full if full and _extends(full, argv) else argv), True
+        if len(raw) == size:
+            return _split(raw), False
+        own = self._proc.cmdline(pid)
+        return _split(own if own.startswith(raw) else raw), True
 
-    def _whole(self, path: str, pid: int, argv: list[str]) -> str:
-        """``path``, completed if it was too long to be reported in full.
-
-        A script's is found again as its first argument, or after the interpreter
-        in the process's own copy.
-        """
-        if _size(path) < _MAX_PATH - 1:
-            return path
-        candidates = argv[:1] + self._proc.argv(pid)[0][1:3]
-        return next((c for c in candidates if c.startswith(path)), path)
-
-    def _returned(self, data: str) -> Launch | None:
-        fields = data.split(" ", 7)
-        tid, ret, pid, ppid, ses, uid = (int(f) for f in fields[1:7])
-        name = fields[7] if len(fields) > 7 else ""
-        path, argv = self._entered.pop(tid, ("", []))
-        if ret != 0 or pid == 0:  # failed, or outside our namespace
+    def _launched(self, data: str, raw: bytes, paths: list[str]) -> Launch | None:
+        fields = data.split(" ", 5)
+        size, pid, ppid, ses, uid = (int(f) for f in fields[:5])
+        name = fields[5] if len(fields) > 5 else ""
+        if pid == 0:  # outside our namespace
             return None
-        # An empty path is a launch from a file descriptor, which is how code
-        # is run without touching disk. Report every success, even if partial.
+        path = paths[-1] if paths else ""
+        if path.startswith("/dev/fd/"):
+            # A launch from a file descriptor, which is how code is run without
+            # touching disk. The kernel makes up a name.
+            path = ""
         exe = self._proc.link(pid, "exe") or path or f"[{name}]"
-        argv, partial = self._complete(pid, argv)
-        argv = argv or [path or name]
-        path = self._whole(path, pid, argv)
-        base = os.path.basename
-        # For a "#!" script the kernel runs the interpreter with the script as
-        # its argument, but names the process after the script.
-        if exe != path and base(path).startswith(name) and base(argv[0]) != base(exe):
-            if not base(exe).startswith(name) and path not in argv[1:]:
-                argv = [exe, path, *argv[1:]]
+        argv, partial = self._arguments(pid, bytes(raw), size)
         return Launch(
             pid,
             ppid,
@@ -216,7 +197,7 @@ class Pairing:
             name,
             exe,
             self._proc.link(pid, "cwd"),
-            argv,
+            argv or [path or name],
             partial,
         )
 
@@ -229,8 +210,17 @@ def _encode(value: str) -> str:
     return raw.hex().upper() or '""'
 
 
+def _stamp(serial: int, now: float) -> str:
+    return f"msg=audit({int(now)}.{int(now * 1000) % 1000:03d}:{serial}):"
+
+
+def render_loss(count: int, serial: int, now: float) -> str:
+    """For node_collector.py, which tells people."""
+    return f"type=SENTINEL_LOST {_stamp(serial, now)} count={count}\n"
+
+
 def render(launch: Launch, serial: int, now: float) -> str:
-    stamp = f"msg=audit({int(now)}.{int(now * 1000) % 1000:03d}:{serial}):"
+    stamp = _stamp(serial, now)
     argv = " ".join(f"a{i}={_encode(a)}" for i, a in enumerate(launch.argv))
     lines = [
         f"type=SYSCALL {stamp} syscall=59 success=yes ppid={launch.ppid} "
@@ -270,6 +260,7 @@ class Probe:  # pragma: no cover - needs bpftrace and privileges
     """A running bpftrace whose pids have been checked against a known process."""
 
     def __init__(self, depth: int, namespace: int):
+        self.assembler = Assembler()
         self._process = subprocess.Popen(
             ["bpftrace", "-f", "json", "-e", probe_source(depth, namespace)],
             stdout=subprocess.PIPE,
@@ -277,15 +268,15 @@ class Probe:  # pragma: no cover - needs bpftrace and privileges
             encoding="utf-8",
             errors="surrogateescape",
             bufsize=1,
-            env={**os.environ, "BPFTRACE_STRLEN": str(_MAX_PATH)},
+            env={**os.environ, "BPFTRACE_STRLEN": str(_MAX_STRING)},
         )
 
     def launches(self) -> Iterator[Launch]:
-        pairing = Pairing()
+        assembler = self.assembler
         assert self._process.stdout is not None
         for line in self._process.stdout:
             try:
-                launch = pairing.feed(line)
+                launch = assembler.feed(line)
             except (ValueError, AttributeError):
                 continue
             if launch is not None:
@@ -349,6 +340,10 @@ def main() -> None:  # pragma: no cover - process wiring; pieces unit-tested
     for launch in probe.launches():
         serial += 1
         log.write(render(launch, serial, time.time()))
+        if probe.assembler.lost:
+            serial += 1
+            log.write(render_loss(probe.assembler.lost, serial, time.time()))
+            probe.assembler.lost = 0
     # Without the probe the node is blind. Exit, so the restart is visible.
     sys.exit("exec_tap: bpftrace ended")
 

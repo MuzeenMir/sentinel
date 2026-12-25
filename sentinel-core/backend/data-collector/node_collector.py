@@ -198,6 +198,10 @@ class NodeCollector:
         count = size = 0
         ready: list[str] = []
         for group in _group_by_serial(lines):
+            if group[0].startswith("type=SENTINEL_LOST "):
+                logger.error("EVENTS MISSED: the sensor could not keep up")
+                self._lost("the sensor could not keep up")
+                continue
             try:
                 event = parse_event(group)
             except Exception as exc:  # noqa: BLE001 - must not stop the rest

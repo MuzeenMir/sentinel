@@ -309,3 +309,11 @@ def test_a_log_that_was_empty_at_first_is_read_from_its_start(tmp_path, client):
     assert _run(log, client) == ["one"]
     _append(log, _record(2, "two"))
     assert _run(log, client) == ["one", "two"]
+
+
+def test_what_the_sensor_itself_lost_is_noted(client):
+    from exec_tap import render_loss
+
+    collector = NodeCollector(client, stream="node:events")
+    assert collector.feed_lines([render_loss(12, 7, 1.0).rstrip()]) == 0
+    assert client.hget("node:events:lost", "why") == "the sensor could not keep up"
