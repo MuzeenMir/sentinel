@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.0](https://github.com/MuzeenMir/sentinel/compare/v2.0.0...v2.1.0) (2026-12-25)
+
+
+### Features
+
+* **console:** block an address by hand, and drop the policies page ([#150](https://github.com/MuzeenMir/sentinel/issues/150)) ([95e6727](https://github.com/MuzeenMir/sentinel/commit/95e6727c7883860a7a71a18872733ecfcbbea628))
+* **console:** show this node's own alerts and hide pages it cannot serve ([#136](https://github.com/MuzeenMir/sentinel/issues/136)) ([59b94dc](https://github.com/MuzeenMir/sentinel/commit/59b94dc57138d1a241563384858cffa99c25ad15))
+
 ## [2.0.0](https://github.com/MuzeenMir/sentinel/compare/v1.14.2...v2.0.0) (2026-12-25)
 
 
