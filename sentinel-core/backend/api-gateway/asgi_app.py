@@ -1160,7 +1160,7 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
         previous = alert_store.current_status(alert_id)
         if previous is None:
             return JSONResponse({"error": "Alert not found"}, status_code=404)
-        many = {}
+        many: dict[str, int] = {}
         if like:
             previous = like
             many = {"at_most": alert_store.count_like(alert_id, like)}
@@ -1181,7 +1181,7 @@ def change_node_alert(alert_id: int, verb: str, request: Request) -> JSONRespons
         )
         name = str(current_user.get("username") or actor)[:255]
         if like:
-            changed = alert_store.set_status_like(alert_id, previous, status, name)
+            changed = alert_store.set_status_like(alert_id, like, status, name)
         else:
             changed = alert_store.set_status(alert_id, status, name)
     except (chain_store.ChainStoreError, core.AuditLogError):
