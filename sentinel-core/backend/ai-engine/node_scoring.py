@@ -207,7 +207,7 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     comm = (event.get("comm") or "").lower()
     if comm not in ("chmod", "install"):
         return False, False
-    if comm == "chmod" and _rotates_a_log(event):
+    if _is_boot_log_rotation(event):
         return False, False
     uid = gid = False
     for word in (str(a) for a in (event.get("args") or [])[1:]):
@@ -234,21 +234,21 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     return uid, gid
 
 
-def _rotates_a_log(event: dict) -> bool:
-    """Whether this is savelog giving a new log the mode of the old one, as Ubuntu
-    does at every boot: chmod --reference=/var/log/x -- /var/log/x.new
+def _is_boot_log_rotation(event: dict) -> bool:
+    """Whether this is Ubuntu's dmesg.service, which has savelog give the new boot
+    log the mode of the old one at every boot.
 
-    Exactly that. A setuid file has to be in /var/log already to be copied from.
+    Only that one command, by root and outside any login, because argv does not
+    show whether a name is a link to a setuid program.
     """
-    words = [str(a) for a in (event.get("args") or [])[1:]]
-    if len(words) != 3 or words[1] != "--":
-        return False
-    option, _, log = words[0].partition("=")
     return (
-        option == "--reference"
-        and log.startswith("/var/log/")
-        and ".." not in log.split("/")
-        and words[2] == f"{log}.new"
+        event.get("exe") == "/usr/bin/chmod"
+        and event.get("args")
+        == ["chmod", "--reference=/var/log/dmesg", "--", "/var/log/dmesg.new"]
+        and not event.get("args_partial")
+        and event.get("cwd") == "/"
+        and event.get("uid") == 0
+        and event.get("ses") is None
     )
 
 
