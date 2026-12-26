@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.3](https://github.com/MuzeenMir/sentinel/compare/v2.5.2...v2.5.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ai-engine:** no setuid alarm when Ubuntu rotates its boot log ([#180](https://github.com/MuzeenMir/sentinel/issues/180)) ([6257aa6](https://github.com/MuzeenMir/sentinel/commit/6257aa6e0615701b04947850ef80d8594f3077c9))
+
 ## [2.5.2](https://github.com/MuzeenMir/sentinel/compare/v2.5.1...v2.5.2) (2026-12-25)
 
 
