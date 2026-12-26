@@ -406,6 +406,29 @@ def test_hostile_words_are_cheap_to_check(unit):
     assert time.monotonic() - started < 2
 
 
+def test_rotating_a_log_is_not_an_alert():
+    """Ubuntu's dmesg.service has savelog run this at every boot."""
+    assert not _alerts(
+        "chmod", "--reference=/var/log/dmesg", "--", "/var/log/dmesg.new"
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--reference=/usr/bin/su", "--", "/var/log/dmesg.new"),
+        ("--reference=/usr/bin/su", "--", "/usr/bin/su.new"),
+        ("--reference=/var/log/dmesg", "--", "/srv/tool"),
+        ("--reference=/var/log/dmesg", "--", "/var/log/dmesg.new", "/srv/tool"),
+        ("--reference=/var/log/../../srv/a", "--", "/var/log/../../srv/a.new"),
+        ("--reference=/var/log/a", "--reference=/bin/su", "--", "/var/log/a.new"),
+        ("u+s", "--", "/var/log/dmesg.new"),
+    ],
+)
+def test_only_the_rotation_itself_may_copy_a_mode(argv):
+    assert _alerts("chmod", *argv)
+
+
 def test_values_of_other_long_options_are_not_modes():
     assert not _alerts(
         "install", "--owner=syslog", "--suffix=.s", "-m", "644", "a", "/etc/app/b"

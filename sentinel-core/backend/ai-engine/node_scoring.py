@@ -207,6 +207,8 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     comm = (event.get("comm") or "").lower()
     if comm not in ("chmod", "install"):
         return False, False
+    if comm == "chmod" and _rotates_a_log(event):
+        return False, False
     uid = gid = False
     for word in (str(a) for a in (event.get("args") or [])[1:]):
         if comm == "chmod" and word.startswith("--ref"):
@@ -230,6 +232,24 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
             sets_uid, sets_gid = _special_bits(candidate)
             uid, gid = uid or sets_uid, gid or sets_gid
     return uid, gid
+
+
+def _rotates_a_log(event: dict) -> bool:
+    """Whether this is savelog giving a new log the mode of the old one, as Ubuntu
+    does at every boot: chmod --reference=/var/log/x -- /var/log/x.new
+
+    Exactly that. A setuid file has to be in /var/log already to be copied from.
+    """
+    words = [str(a) for a in (event.get("args") or [])[1:]]
+    if len(words) != 3 or words[1] != "--":
+        return False
+    option, _, log = words[0].partition("=")
+    return (
+        option == "--reference"
+        and log.startswith("/var/log/")
+        and ".." not in log.split("/")
+        and words[2] == f"{log}.new"
+    )
 
 
 def _special_bits(mode: str) -> tuple[bool, bool]:
