@@ -406,6 +406,42 @@ def test_hostile_words_are_cheap_to_check(unit):
     assert time.monotonic() - started < 2
 
 
+# As recorded on Ubuntu 24.04, whose dmesg.service has savelog run it at every boot.
+_BOOT_LOG_ROTATION = {
+    "comm": "chmod",
+    "exe": "/usr/bin/chmod",
+    "args": ["chmod", "--reference=/var/log/dmesg", "--", "/var/log/dmesg.new"],
+    "args_partial": False,
+    "cwd": "/",
+    "uid": 0,
+    "ses": None,
+}
+
+
+def test_ubuntu_rotating_its_boot_log_is_not_an_alert():
+    assert not score_event(_ev(**_BOOT_LOG_ROTATION))["is_threat"]
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        {"args": ["chmod", "--reference=/usr/bin/su", "--", "/var/log/dmesg.new"]},
+        {"args": ["chmod", "--reference=/var/log/dmesg", "--", "/srv/tool"]},
+        # Either name could be a link to a program.
+        {"args": ["chmod", "--reference=/var/log/a", "--", "/var/log/a.new"]},
+        {"args": [*_BOOT_LOG_ROTATION["args"], "/srv/tool"]},
+        {"args_partial": True},
+        {"exe": "/tmp/chmod"},
+        {"cwd": "/var/log"},
+        {"uid": 1000},
+        {"uid": None},
+        {"ses": 3},
+    ],
+)
+def test_anything_else_that_copies_a_mode_is(difference):
+    assert score_event(_ev(**{**_BOOT_LOG_ROTATION, **difference}))["is_threat"]
+
+
 def test_values_of_other_long_options_are_not_modes():
     assert not _alerts(
         "install", "--owner=syslog", "--suffix=.s", "-m", "644", "a", "/etc/app/b"

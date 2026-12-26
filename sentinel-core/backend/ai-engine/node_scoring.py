@@ -207,6 +207,8 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
     comm = (event.get("comm") or "").lower()
     if comm not in ("chmod", "install"):
         return False, False
+    if _is_boot_log_rotation(event):
+        return False, False
     uid = gid = False
     for word in (str(a) for a in (event.get("args") or [])[1:]):
         if comm == "chmod" and word.startswith("--ref"):
@@ -230,6 +232,24 @@ def sets_special_bits(event: dict) -> tuple[bool, bool]:
             sets_uid, sets_gid = _special_bits(candidate)
             uid, gid = uid or sets_uid, gid or sets_gid
     return uid, gid
+
+
+def _is_boot_log_rotation(event: dict) -> bool:
+    """Whether this is Ubuntu's dmesg.service, which has savelog give the new boot
+    log the mode of the old one at every boot.
+
+    Only that one command, by root and outside any login, because argv does not
+    show whether a name is a link to a setuid program.
+    """
+    return (
+        event.get("exe") == "/usr/bin/chmod"
+        and event.get("args")
+        == ["chmod", "--reference=/var/log/dmesg", "--", "/var/log/dmesg.new"]
+        and not event.get("args_partial")
+        and event.get("cwd") == "/"
+        and event.get("uid") == 0
+        and event.get("ses") is None
+    )
 
 
 def _special_bits(mode: str) -> tuple[bool, bool]:
