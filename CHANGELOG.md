@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.4](https://github.com/MuzeenMir/sentinel/compare/v2.5.3...v2.5.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **data-collector:** do not crash when the detector finishes meanwhile ([#182](https://github.com/MuzeenMir/sentinel/issues/182)) ([d9f42f1](https://github.com/MuzeenMir/sentinel/commit/d9f42f1e7bf2e362bda8165f21012c7d6c0c512d))
+
 ## [2.5.3](https://github.com/MuzeenMir/sentinel/compare/v2.5.2...v2.5.3) (2026-12-26)
 
 
