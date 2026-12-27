@@ -146,22 +146,49 @@ _GUARDED = (
     (("/etc/ld.so.preload/",), "library forced into every program"),
 )
 _REDIRECTED = re.compile(r">{1,2}\|?\s{0,8}[\"']?([^\s\"';&|<>()]+)")
-_ALL_RULES = "/etc/audit/audit.rules"
 
 
 def _is_routine(argv: list[str]) -> bool:
     """Sentinel putting its own rules in place, from a directory that only root can
-    change, and auditd's augenrules making one file of all rules. The whole command
-    has to match: with one more word it could write something else."""
-    if argv[:1] == ["install"]:
-        ours = "/deploy/audit/sentinel.rules /etc/audit/rules.d/sentinel.rules"
-        return argv[1:] == f"-D -m 0640 /opt/sentinel{ours}".split()
-    if argv[:1] != ["cp"] or len(argv) != 3:
-        return False
-    return argv[1:] == [_ALL_RULES, f"{_ALL_RULES}.prev"] or (
-        argv[2] == _ALL_RULES
-        and re.fullmatch(r"/tmp/aurules\.\w{8}", argv[1]) is not None
+    change, and auditd keeping the last rules. The whole command has to match: with
+    one more word it could write something else."""
+    ours = "/deploy/audit/sentinel.rules /etc/audit/rules.d/sentinel.rules"
+    return argv in (
+        f"install -D -m 0640 /opt/sentinel{ours}".split(),
+        "cp /etc/audit/audit.rules /etc/audit/audit.rules.prev".split(),
     )
+
+
+_INTO = re.compile(r"(?:--t[a-z-]{0,20}|-[a-zA-Z]{0,8}t)(?:=|(?=[/.])|$)")
+
+
+def _placed(name: str, words: list[str], cwd: str) -> list[str]:
+    """Where cp, mv, install and ln put things: the last name, or what -t says, and
+    each source by its name in there, in case that is a directory."""
+    into, sources, given = [], [], False
+    for word, following in zip(words, [*words[1:], ""]):
+        if given:
+            given = False
+        elif m := _INTO.match(word):
+            given = m.end() == len(word)
+            into.append(following if given else word[m.end() :])
+        elif word and not word.startswith("-"):
+            sources.append(word)
+    if not into:
+        into, sources = sources[-1:], sources[:-1]
+    places = [_path(d, cwd) for d in into if d]
+    placed = places + [
+        os.path.join(d, os.path.basename(_path(s, cwd)))
+        for d in places
+        for s in sources
+    ]
+    if name == "mv":
+        placed += [p for s in sources if _in(p := _path(s, cwd), "/etc/audit")]
+    return placed
+
+
+def _in(path: str, directory: str) -> bool:
+    return f"{path}/".startswith(f"{directory}/")
 
 
 def _written(name: str, words: list[str], cwd: str) -> list[str]:
@@ -173,12 +200,9 @@ def _written(name: str, words: list[str], cwd: str) -> list[str]:
         in_place = any(re.match(r"-[nErsuz]{0,8}i|--in-place", w) for w in words)
         return named if in_place else []
     if name in ("cp", "mv", "install", "ln"):
-        into = [b for a, b in zip(words, words[1:]) if a in ("-t", "--target")]
-        into += [w.partition("=")[2] for w in words if w.startswith("--target")]
-        into += [w[2:] for w in words if w.startswith("-t/")]
-        return [_path(w, cwd) for w in into if w] + named[-1:]
+        return _placed(name, words, cwd)
     if name in ("rm", "shred", "truncate"):
-        return [p for p in named if p.startswith("/etc/audit")]
+        return [p for p in named if _in(p, "/etc/audit")]
     if name in _SHELLS:
         return [_path(w, cwd) for text in words for w in _REDIRECTED.findall(text)]
     return []
@@ -228,7 +252,7 @@ def _is_system_library(name: str, cwd: str) -> bool:
     if "/" not in name:
         return True  # looked up among the system's own
     if name.startswith(("$", "~")):
-        return name.startswith("$SNAP/")  # any other could be anywhere
+        return False  # it could be anywhere
     return _path(name, cwd).startswith(_LIBRARIES)
 
 
@@ -271,25 +295,24 @@ def _whole_disk_in_container(name: str, argv: list[str], cwd: str) -> Optional[s
     if name not in ("docker", "podman", "nerdctl"):
         return None
     for word, following in zip(argv[1:], [*argv[2:], ""]):
-        source, options = "", []
         if m := _VOLUME.match(word):
             volume = word[m.end() :] or following
             source, _, rest = volume.partition(":")
-            options = rest.rpartition(":")[2].split(",")
+            sources, read_only = [source], "ro" in rest.rpartition(":")[2].split(",")
         elif word == "--mount" or word.startswith("--mount="):
-            options = (word.partition("=")[2] or following).split(",")
-            source = next(
-                (
-                    o.partition("=")[2]
-                    for o in options
-                    if o.startswith(("source=", "src="))
-                ),
-                "",
-            )
-        # Any other word is the name of a volume, not a place on the disk.
-        if not source.startswith(("/", ".")) or _path(source, cwd) != "/":
+            fields = [
+                field.strip('"').partition("=")
+                for field in (word.partition("=")[2] or following).split(",")
+            ]
+            sources = [v for k, _, v in fields if k.lower() in ("source", "src")]
+            told = [v.lower() for k, _, v in fields if k.lower() in ("readonly", "ro")]
+            # Said twice, it may be taken back.
+            read_only = told in ([""], ["true"], ["1"])
+        else:
             continue
-        if not {"ro", "readonly", "readonly=true", "ro=true"} & set(options):
+        # Any other word is the name of a volume, not a place on the disk.
+        places = [_path(s, cwd) for s in sources if s.startswith(("/", "."))]
+        if "/" in places and not read_only:
             return "container given the whole disk"
     return None
 
