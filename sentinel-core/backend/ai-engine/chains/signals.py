@@ -102,6 +102,18 @@ _DETECTOR_TECHNIQUES: tuple[tuple[str, str, str, str], ...] = (
     ("download piped", "T1059.004", "Download piped to shell", "execution"),
     ("base64-decoded", "T1140", "Decoded payload executed", "defense-evasion"),
     ("file executable", "T1222.002", "Made a dropped file executable", "defense-evasion"),
+    ("root shell through", "T1548.003", "Root shell through sudo", "privilege-escalation"),
+    ("disk destroyed", "T1485", "Data destruction", "impact"),
+    ("kernel module", "T1547.006", "Kernel module loaded", "persistence"),
+    ("login rules", "T1556.003", "Login rules changed", "persistence"),
+    ("audit rules", "T1562", "Audit rules changed", "defense-evasion"),
+    ("monitoring of", "T1562", "Monitoring stopped", "defense-evasion"),
+    ("sudo without a", "T1548.003", "Password-free sudo", "privilege-escalation"),
+    ("library", "T1574.006", "Library preloaded", "persistence"),
+    ("user id of root", "T1098", "Second root account", "persistence"),
+    ("root logged in", "T1078", "Remote root login", "privilege-escalation"),
+    ("whole disk", "T1611", "Host disk in a container", "privilege-escalation"),
+    ("program hidden", "T1027", "Program hidden in text", "defense-evasion"),
 )  # fmt: skip
 
 
