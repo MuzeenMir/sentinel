@@ -3,6 +3,8 @@
 import runpy
 from pathlib import Path
 
+import pytest
+
 splunk = runpy.run_path(
     str(Path(__file__).parents[1] / "evals" / "external" / "splunk.py")
 )
@@ -46,3 +48,22 @@ def test_sysmon_events_that_name_their_schema():
     named = SYSMON.replace("<Event>", '<Event xmlns="http://schemas.example/event">')
     assert splunk["is_sysmon"](named)
     assert len(splunk["from_sysmon"](named)) == 1
+
+
+def test_a_script_is_read_as_the_programs_it_starts():
+    pytest.importorskip("yaml")
+    path = Path(__file__).parents[1] / "evals" / "external" / "atomic.py"
+    atomic = runpy.run_path(str(path))
+    script = """
+    # a comment
+    x=$(id -u); echo hi > /tmp/a && A=1 tar -cf \\
+      /tmp/b /etc 2>/dev/null | wc -l
+    if [ -f /x ]; then rm '/a b'; fi
+    """
+    assert atomic["programs"](script) == [
+        ["id", "-u"],
+        ["tar", "-cf", "/tmp/b", "/etc"],
+        ["wc", "-l"],
+        ["rm", "/a b"],
+    ]
+    assert atomic["with_children"](["sudo", "-u", "bob", "ls"])[1] == ["ls"]

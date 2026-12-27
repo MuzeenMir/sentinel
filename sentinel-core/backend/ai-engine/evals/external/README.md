@@ -26,3 +26,25 @@ backdoor, edited audit rules, `LD_PRELOAD`, and tunnels (`ngrok`).
 - One recording over 80 MB (`malware/cyclopsblink`) was left out.
 - These misses have now been read. After rules are changed for them, a new number
   from this set says nothing about unseen attacks.
+
+## After `takeover_rules.py`, 2026-12-27
+
+Rules were added for whole kinds of attack that the first run had missed. They were
+committed before Atomic Red Team was opened for the first time.
+
+| | Before | After |
+|---|---|---|
+| splunk/attack_data, **already read** when the rules were written | 23 of 142 | 55 of 142 |
+| Atomic Red Team, Linux, **not read before** (`atomic.py`) | 33 of 400 | **44 of 400** |
+
+The second line is the honest one. All 11 new hits are of a kind the rules were
+written for: kernel modules, `ld.so.preload`, PAM, audit rules, a wiped disk. They
+do not reach much further than that.
+
+Most of the 400 are single steps that administrators take too, such as listing
+users or stopping a service, and some are for FreeBSD or AWS. A node is meant to
+see those as parts of a chain, which single tests cannot show.
+
+**False alarms** of the new rules: none among 111,968 programs started on the AWS
+pilot in 7 hours, and three among 102,425 on a developer's machine, all three from
+writing these very rules. The recordings of ordinary work raise no new alert.

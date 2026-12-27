@@ -117,7 +117,7 @@ def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
         score = max(score, 0.65)
         reasons.append("made a world-writable file executable")
 
-    for weight, reason in findings(comm, event.get("args") or []):
+    for weight, reason in findings(comm, event.get("args") or [], event.get("cwd")):
         score = max(score, weight)
         reasons.append(reason)
 

@@ -191,3 +191,80 @@ def test_hostile_arguments_are_cheap(comm):
 
 def test_no_arguments_do_no_harm():
     assert not score_event({"comm": "sudo", "args": None})["is_threat"]
+
+
+OWN = "/opt/sentinel/deploy/audit/sentinel.rules"
+RULES = "/etc/audit/rules.d/sentinel.rules"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        # What is left out must be all of the command, not the end of it.
+        ("install", "-D", "-m", "0640", "-t", "/etc/pam.d", OWN, RULES),
+        ("install", "-m", "0640", "/tmp/evil", OWN, RULES),
+        ("cp", "/tmp/mine", "/etc/audit/audit.rules"),
+        ("cp", "/tmp/aurules.x/../mine", "/etc/audit/audit.rules"),
+        # Other ways to write the same path.
+        ("tee", "-a", "//etc/pam.d/sshd"),
+        ("tee", "/usr/../etc/pam.d/sshd"),
+        ("sh", "-c", "echo x >> //etc/pam.d/sshd"),
+        ("sh", "-c", "echo x >/usr/../etc/pam.d/sshd"),
+        ("docker", "run", "-v", "//:/mnt", "alpine"),
+        ("docker", "run", "-v", "/etc/..:/mnt", "alpine"),
+        ("docker", "run", "-itv", "/:/mnt", "alpine"),
+        ("docker", "run", "-itv/:/mnt", "alpine"),
+        ("docker", "run", "-v=/:/mnt", "alpine"),
+        ("docker", "run", "--mount", "type=bind,source=//,target=/mnt", "alpine"),
+        ("docker", "run", "--mount=type=bind,src=/,dst=/mnt", "alpine"),
+        ("sh", "-c", "LD_PRELOAD=$HOME/a.so ls"),
+        ("env", "LD_PRELOAD=/usr/lib/../../tmp/a.so", "ls"),
+    ],
+)
+def test_the_same_in_other_words(argv):
+    assert alerts(*argv)
+
+
+@pytest.mark.parametrize(
+    "argv, cwd",
+    [
+        (("rm", "-rf", "boot"), "/"),
+        (("rm", "-rf", "../etc"), "/srv"),
+        (("tee", "-a", "sshd"), "/etc/pam.d"),
+        (("cp", "/tmp/x", "."), "/etc/pam.d"),
+        (("insmod", "../../tmp/a.ko"), "/lib/modules"),
+    ],
+)
+def test_names_are_taken_from_where_the_command_ran(argv, cwd):
+    assert alerts(*argv, cwd=cwd)
+
+
+def test_ordinary_names_where_the_command_ran():
+    assert not alerts("rm", "-rf", "boot", cwd="/srv/image")
+    assert not alerts("insmod", "ext4.ko", cwd="/lib/modules/6.8.0/kernel/fs/ext4")
+
+
+def test_a_read_only_disk_in_a_container():
+    mount = "type=bind,source=/,target=/host,readonly"
+    assert not alerts("docker", "run", "--mount", mount, "agent")
+
+
+def test_every_rule_copes_with_no_arguments():
+    names = (
+        "sudo doas rm shred dd insmod tee sed cp mv install ln truncate sh auditctl "
+    )
+    names += "systemctl echo env useradd login docker"
+    for name in names.split():
+        for argv in ([], [name], [name, ""], [name, "-t"], [name, "-v"], [name, "-u"]):
+            assert not score_event({"comm": name, "args": argv})["is_threat"]
+
+
+def test_a_broken_rule_does_not_silence_the_others(monkeypatch):
+    import takeover_rules
+
+    def broken(_name, _argv, _cwd):
+        raise ValueError("not expected")
+
+    rules = ((0.8, broken), *takeover_rules._RULES)
+    monkeypatch.setattr(takeover_rules, "_RULES", rules)
+    assert alerts("rm", "-rf", "/boot")
