@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Callable, Protocol
 
+from takeover_rules import findings
+
 THREAT_COMMS = {"nc", "ncat", "socat", "msfconsole", "mimikatz"}
 SHELL_COMMS = {"sh", "bash", "zsh", "dash", "ksh"}
 WORLD_WRITABLE_PREFIXES = ("/tmp/", "/dev/shm/", "/var/tmp/")
@@ -114,6 +116,10 @@ def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
     ):
         score = max(score, 0.65)
         reasons.append("made a world-writable file executable")
+
+    for weight, reason in findings(comm, event.get("args") or []):
+        score = max(score, weight)
+        reasons.append(reason)
 
     is_threat = score >= THRESHOLD
     if score >= 0.9:

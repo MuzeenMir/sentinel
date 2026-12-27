@@ -1,0 +1,299 @@
+"""Commands that take over a host or destroy it, told apart from daily work.
+
+Each rule returns what it found in words, or None. They read only the command
+itself, so what a program does after it has started stays unseen.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Callable, Iterable, Optional
+
+_SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash"}
+_SH = r"(?:ba|da|z|k|a)?sh"
+_SH_PATH = rf"(?:/usr)?(?:/local)?/bin/{_SH}"
+# Nothing for the shell to run follows, so it is there to be typed into.
+_BARE = r"(?=\s{0,8}(?:$|[\"'),;\]}]|-[ip]\b))"
+_CALLS_SHELL = re.compile(
+    rf"\b(?:system|exec\w{{0,8}}|spawn\w{{0,8}}|popen|shell)[\s(\"'\[=]{{1,8}}"
+    rf"(?:{_SH_PATH}|{_SH}){_BARE}"
+)
+_BANG_SHELL = re.compile(rf"!\s{{0,8}}(?:{_SH_PATH}|{_SH}){_BARE}")
+_VALUE_IS_SHELL = re.compile(rf"(?:^|=){_SH_PATH}(?:$|[,;]|\s{{1,8}}-c\s{{1,8}}\S*sh$)")
+
+# Programs for which a shell is a file or a setting, or whose job is to start what
+# they are given. Being allowed to run the latter as root is being root already.
+_MAY_NAME_A_SHELL = _SHELLS | set(
+    "useradd usermod adduser chsh su runuser login passwd "
+    "docker podman nerdctl kubectl crictl ctr lxc incus machinectl systemd-nspawn "
+    "chroot nsenter unshare env nice ionice nohup setsid stdbuf time timeout xargs "
+    "watch strace ltrace systemd-run script screen tmux ansible ansible-playbook "
+    "ls stat file readlink realpath ln cp mv rm chmod chown chattr cat which dpkg rpm "
+    "update-alternatives grep sed tee test strings objdump readelf ldd nm md5sum "
+    "sha1sum sha256sum sha512sum install rsync scp tail head diff cmp".split()
+)
+_SUDO_VALUES = set("-u -g -h -p -C -T -U -D -R -r -t".split()) | set(
+    "--user --group --host --prompt --close-from --command-timeout --other-user "
+    "--chdir --chroot --role --type".split()
+)
+
+
+def _under_sudo(argv: list[str]) -> list[str]:
+    """The command that sudo was asked to run."""
+    i = 1
+    while i < len(argv):
+        word = argv[i]
+        if word == "--":
+            return argv[i + 1 :]
+        if word in _SUDO_VALUES:
+            i += 2
+        elif word.startswith("-") or re.match(r"\w+=", word):
+            i += 1
+        else:
+            return argv[i:]
+    return []
+
+
+def _root_shell(name: str, argv: list[str]) -> Optional[str]:
+    """A shell out of a program that sudo allows, as listed on GTFOBins."""
+    if name not in ("sudo", "doas"):
+        return None
+    command = _under_sudo(argv)
+    if not command:
+        return None
+    program, rest = os.path.basename(command[0]), command[1:]
+    if program in _MAY_NAME_A_SHELL:
+        return None
+    found = program == "busybox" and bool(rest) and rest[0] in _SHELLS
+    found = found or bool(_CALLS_SHELL.search(" ".join(rest)))
+    for i, word in enumerate(rest):
+        if found:
+            break
+        option = word.startswith("-") or (i > 0 and rest[i - 1].startswith("-"))
+        runs_something = rest[i + 1 : i + 2] == ["-c"]
+        found = bool(_BANG_SHELL.search(word)) or (
+            (option or ";" in word)
+            and not runs_something
+            and bool(_VALUE_IS_SHELL.search(word))
+        )
+    return f"root shell through '{program[:40]}'" if found else None
+
+
+_SYSTEM_DIRS = set(
+    "/ /bin /boot /dev /etc /home /lib /lib64 /root /sbin /usr /usr/bin /usr/lib "
+    "/usr/sbin /var /var/lib".split()
+)
+_SYSTEM_FILES = ("/boot/", "/etc/", "/bin/", "/sbin/", "/lib/", "/usr/")
+_DISK = re.compile(
+    r"/dev/(?:(?:sd|vd|xvd|hd)[a-z]{1,3}\d{0,3}|(?:nvme\d+n|mmcblk)\d+(?:p\d+)?)"
+)
+_ERASERS = ("/dev/zero", "/dev/urandom", "/dev/random", "/dev/full", "")
+
+
+def _path(word: str) -> str:
+    """Without what makes no difference: /etc/, //etc and /etc/* are /etc."""
+    if not word.startswith("/"):
+        return word
+    return "/" + os.path.normpath(word.removesuffix("*")).lstrip("/")
+
+
+def _destruction(name: str, argv: list[str]) -> Optional[str]:
+    words = argv[1:]
+    targets = [_path(w) for w in words if not w.startswith("-")]
+    found = False
+    if name == "rm":
+        recursive = any(
+            re.fullmatch(r"-\w*[rR]\w*|--r\w*", w) for w in words if len(w) < 64
+        )
+        found = any(w.startswith("--no-p") for w in words) or (
+            recursive and any(t in _SYSTEM_DIRS for t in targets)
+        )
+    elif name == "shred":
+        found = any(
+            t in _SYSTEM_DIRS or t.startswith(_SYSTEM_FILES) or _DISK.fullmatch(t)
+            for t in targets
+        )
+    elif name == "dd":
+        given = dict(w.split("=", 1) for w in words if "=" in w)
+        found = bool(_DISK.fullmatch(_path(given.get("of", "")))) and (
+            given.get("if", "") in _ERASERS
+        )
+    return "system files or a disk destroyed" if found else None
+
+
+_OWN_MODULES = ("/lib/modules/", "/usr/lib/modules/")
+
+
+def _kernel_module(name: str, argv: list[str]) -> Optional[str]:
+    if name != "insmod":
+        return None
+    module = next((_path(w) for w in argv[1:] if not w.startswith("-")), "")
+    if not module or module.startswith(_OWN_MODULES):
+        return None
+    return "kernel module loaded from outside the system's own"
+
+
+_LOGIN_FILES = ("/etc/pam.d/", "/etc/pam.conf", "/etc/doas.conf")
+_AUDIT_FILES = ("/etc/audit/",)
+_PRELOAD_FILE = ("/etc/ld.so.preload",)
+_REDIRECTED = re.compile(r">{1,2}\s{0,8}[\"']?(/etc/[\w./-]+)")
+# How Sentinel puts its own rules there, from a directory only root can change,
+# and how auditd builds one file out of all rules.
+_OWN_RULES = [
+    "/opt/sentinel/deploy/audit/sentinel.rules",
+    "/etc/audit/rules.d/sentinel.rules",
+]
+
+
+def _written(name: str, argv: list[str]) -> list[str]:
+    """The files under /etc that a command changes."""
+    words = argv[1:]
+    paths = [_path(w) for w in words if w.startswith("/etc/")]
+    if name == "tee":
+        return paths
+    if name == "sed":
+        in_place = any(re.match(r"-[nErsuz]*i|--in-place", w) for w in words)
+        return paths if in_place else []
+    if name in ("cp", "mv", "install", "ln"):
+        into = [
+            _path(b) + "/" for a, b in zip(words, words[1:]) if a in ("-t", "--target")
+        ]
+        into += [
+            _path(w.partition("=")[2]) + "/" for w in words if w.startswith("--target")
+        ]
+        return into + [_path(w) for w in words[-1:]]
+    if name in ("rm", "shred", "truncate"):
+        return [p for p in paths if p.startswith(_AUDIT_FILES)]
+    if name in _SHELLS:
+        return [_path(p) for w in words for p in _REDIRECTED.findall(w)]
+    return []
+
+
+def _guarded_file(name: str, argv: list[str]) -> Optional[str]:
+    if name == "install" and argv[-2:] == _OWN_RULES:
+        return None
+    if name == "cp" and argv[-1] == "/etc/audit/audit.rules":
+        return None
+    for path in _written(name, argv):
+        if path.startswith(_LOGIN_FILES):
+            return "login rules changed"
+        if path.startswith(_AUDIT_FILES):
+            return "audit rules changed"
+        if path.startswith(_PRELOAD_FILE):
+            return "library forced into every program"
+    return None
+
+
+_WATCHERS = re.compile(r"(?:auditd|sentinel)(?:\.service)?")
+
+
+def _monitoring_stopped(name: str, argv: list[str]) -> Optional[str]:
+    words = argv[1:]
+    if name == "auditctl":
+        off = "-D" in words or "-e0" in words or ("-e", "0") in zip(words, words[1:])
+    elif name == "systemctl":
+        off = any(w in ("stop", "disable", "mask", "kill") for w in words) and any(
+            _WATCHERS.fullmatch(w) for w in words
+        )
+    else:
+        off = False
+    return "monitoring of this host stopped" if off else None
+
+
+_FREE_SUDO = re.compile(r"\ball\s{0,8}=[^\n]{0,60}?nopasswd:", re.IGNORECASE)
+
+
+def _free_sudo(name: str, argv: list[str]) -> Optional[str]:
+    if name not in _SHELLS | {"echo", "printf", "sed", "sudo"}:
+        return None
+    found = _FREE_SUDO.search(" ".join(argv[1:]))
+    return "right to use sudo without a password written" if found else None
+
+
+_PRELOAD = re.compile(r"(?:^|[\s;\"'&|(])LD_PRELOAD=[\"']?([^\s\"';&|]+)")
+_LIBRARIES = ("/usr/", "/lib", "/opt/", "/snap/", "$")
+
+
+def _preload(name: str, argv: list[str]) -> Optional[str]:
+    if name not in _SHELLS | {"env", "sudo"}:
+        return None
+    for word in argv[1:]:
+        for value in _PRELOAD.findall(word):
+            for library in value.split(":"):
+                if "/" in library and not _path(library).startswith(_LIBRARIES):
+                    return "library of unusual origin forced into a program"
+    return None
+
+
+def _second_root(name: str, argv: list[str]) -> Optional[str]:
+    if name not in ("useradd", "usermod", "adduser"):
+        return None
+    for i, word in enumerate(argv[1:], 1):
+        value = None
+        if word == "--uid" or re.fullmatch(r"-[a-zA-Z]{0,8}u", word):
+            value = argv[i + 1] if i + 1 < len(argv) else None
+        elif m := re.fullmatch(r"(?:--uid=|-[a-zA-Z]{0,8}u)(\d{1,10})", word):
+            value = m.group(1)
+        if value is not None and re.fullmatch(r"0{1,10}", value):
+            return "account given the user id of root"
+    return None
+
+
+def _remote_root_login(name: str, argv: list[str]) -> Optional[str]:
+    if name != "login" or "-h" not in argv:
+        return None
+    if "-froot" in argv or ("-f", "root") in zip(argv, argv[1:]):
+        return "root logged in from the network without a password"
+    return None
+
+
+def _whole_disk_in_container(name: str, argv: list[str]) -> Optional[str]:
+    if name not in ("docker", "podman", "nerdctl"):
+        return None
+    for before, word in zip(argv, argv[1:]):
+        if before in ("-v", "--volume"):
+            volume = word
+        elif word.startswith("--volume="):
+            volume = word[9:]
+        elif word.startswith("-v/"):
+            volume = word[2:]
+        else:
+            if word.startswith("--mount=") or before == "--mount":
+                parts = set(word.removeprefix("--mount=").split(","))
+                if parts & {"source=/", "src=/"} and not parts & {"readonly", "ro"}:
+                    return "container given the whole disk"
+            continue
+        source, _, rest = volume.partition(":")
+        if source == "/" and "ro" not in rest.rpartition(":")[2].split(","):
+            return "container given the whole disk"
+    return None
+
+
+def _program_in_text(name: str, argv: list[str]) -> Optional[str]:
+    """Every Linux program starts with these characters in base64."""
+    if name in ("grep", "rg"):
+        return None
+    found = any("f0VMR" in word for word in argv[1:])
+    return "program hidden in a command line" if found else None
+
+
+_Rule = Callable[[str, list[str]], Optional[str]]
+_RULES: tuple[tuple[float, _Rule], ...] = (
+    (0.8, _root_shell),
+    (0.95, _destruction),
+    (0.85, _kernel_module),
+    (0.8, _guarded_file),
+    (0.8, _monitoring_stopped),
+    (0.8, _free_sudo),
+    (0.75, _preload),
+    (0.9, _second_root),
+    (0.95, _remote_root_login),
+    (0.75, _whole_disk_in_container),
+    (0.9, _program_in_text),
+)
+
+
+def findings(name: str, argv: Iterable[object]) -> list[tuple[float, str]]:
+    words = [str(a) for a in argv]
+    return [(score, said) for score, rule in _RULES if (said := rule(name, words))]
