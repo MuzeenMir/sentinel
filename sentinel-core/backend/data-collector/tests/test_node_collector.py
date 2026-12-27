@@ -183,6 +183,27 @@ def test_a_busy_log_does_not_keep_a_start_waiting(tmp_path, client, monkeypatch)
     assert [] in sent and len(sent) > sent.index([]) + 5
 
 
+def test_a_detector_that_finishes_while_trimming_looks_is_no_problem(
+    client, monkeypatch
+):
+    """Redis counted something as pending, and a moment later there is nothing."""
+    bus = Bus(client, monkeypatch).reader()
+    bus.send(5)
+    bus.read(5, finish=False)
+    newest = client.xrevrange("node:events", count=1)[0][0]
+    look = client.xpending
+
+    def finished_just_before(stream, group):
+        ids = [event_id for event_id, _ in client.xrange(stream)]
+        client.xack(stream, group, *ids)
+        return look(stream, group)
+
+    monkeypatch.setattr(client, "xpending", finished_just_before)
+    assert bus.collector._needed() == newest
+    bus.collector.trim()
+    assert bus.lost is None
+
+
 def test_restarts_do_not_stop_the_trimming(client, monkeypatch):
     bus = Bus(client, monkeypatch).reader()
     for _ in range(30):

@@ -221,9 +221,12 @@ class NodeCollector:
         than much of what it has done since.
         """
         ids = [
-            self.redis.xpending(self.stream, group["name"])["min"]
-            if group["pending"]
-            else group["last-delivered-id"]
+            # The reader may finish the last of them between these two questions.
+            (
+                group["pending"]
+                and self.redis.xpending(self.stream, group["name"])["min"]
+            )
+            or group["last-delivered-id"]
             for group in self.redis.xinfo_groups(self.stream)
         ]
         return min(ids, key=_id_key) if ids else None
