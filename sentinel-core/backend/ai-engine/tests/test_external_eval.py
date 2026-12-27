@@ -1,0 +1,48 @@
+"""Reading other people's recordings: a mistake here would look like a missed attack."""
+
+import runpy
+from pathlib import Path
+
+splunk = runpy.run_path(
+    str(Path(__file__).parents[1] / "evals" / "external" / "splunk.py")
+)
+
+SYSMON = (
+    "<Event><System><EventID>1</EventID></System><EventData>"
+    '<Data Name="UtcTime">2022-08-11 15:47:09.460</Data>'
+    '<Data Name="ProcessId">12</Data><Data Name="ParentProcessId">11</Data>'
+    '<Data Name="Image">/bin/sh</Data>'
+    '<Data Name="CommandLine">sh -c cat /etc/shadow &gt; /tmp/x</Data>'
+    '<Data Name="User">root</Data><Data Name="TerminalSessionId">4294967295</Data>'
+    "</EventData></Event>"
+)
+
+
+def test_sysmon():
+    other = SYSMON.replace("<EventID>1<", "<EventID>5<")
+    (event,) = splunk["from_sysmon"](SYSMON + other)
+    assert event["args"] == ["sh", "-c", "cat /etc/shadow > /tmp/x"]
+    assert (event["pid"], event["ppid"], event["uid"]) == (12, 11, 0)
+    assert event["exe"] == "/bin/sh" and event["ses"] is None
+
+
+def test_audit_records_in_both_spellings():
+    events = splunk["from_audit"](
+        'type=EXECVE msg=audit(1723208811.169:1): argc=2 a0="chmod" a1="a b"\n'
+        "type=EXECVE msg=audit(06/05/2025 09:37:16.123:2) : argc=2 a0=systemctl a1=x \n"
+        "type=PROCTITLE msg=audit(06/05/2025 09:37:16.123:2) : proctitle=systemctl x \n"
+        "type=PROCTITLE msg=audit(06/05/2025 09:37:16.123:3) : proctitle=rm -rf y \n"
+        "type=SERVICE_STOP msg=audit(06/05/2025 09:37:16.123:4) : pid=1 \n"
+    )
+    assert [e["args"] for e in events] == [
+        ["chmod", "a b"],
+        ["systemctl", "x"],
+        ["rm", "-rf", "y"],
+    ]
+    assert events[0]["comm"] == "chmod"
+
+
+def test_sysmon_events_that_name_their_schema():
+    named = SYSMON.replace("<Event>", '<Event xmlns="http://schemas.example/event">')
+    assert splunk["is_sysmon"](named)
+    assert len(splunk["from_sysmon"](named)) == 1
