@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.0](https://github.com/MuzeenMir/sentinel/compare/v2.5.4...v2.6.0) (2026-12-27)
+
+
+### Features
+
+* **ai-engine:** report whole kinds of attack that no rule covered ([#185](https://github.com/MuzeenMir/sentinel/issues/185)) ([c87e4a3](https://github.com/MuzeenMir/sentinel/commit/c87e4a3ab56b51c83c220ece769596087daf2791))
+
 ## [2.5.4](https://github.com/MuzeenMir/sentinel/compare/v2.5.3...v2.5.4) (2026-12-27)
 
 
