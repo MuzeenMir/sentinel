@@ -31,7 +31,8 @@ _BUILTIN = set(
 _LEADING = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("}
 
 
-def programs(script: str) -> list[list[str]]:
+def programs(script: str, keep: frozenset[str] = frozenset()) -> list[list[str]]:
+    """``keep`` names builtins to return as well."""
     script = re.sub(r"\\\r?\n", " ", script)
     # Commands within text are run as well. Outside of it, parentheses end one below.
     inner = re.findall(r"`([^`]+)`", script)
@@ -59,7 +60,7 @@ def programs(script: str) -> list[list[str]]:
                     command[0] in _LEADING or re.match(r"\w+=", command[0])
                 ):
                     command = command[1:]
-                if command and command[0] not in _BUILTIN:
+                if command and command[0] not in _BUILTIN - keep:
                     found.append(command)
                 command = []
             else:
