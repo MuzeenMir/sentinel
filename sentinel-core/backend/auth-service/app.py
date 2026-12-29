@@ -29,7 +29,7 @@ from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from functools import wraps
-from typing import Any
+from typing import Any, Callable
 import redis
 import logging
 from enum import Enum
@@ -154,6 +154,15 @@ def _challenge_key() -> str:
     return f"mfa:{str(pending)[:64]}"
 
 
+def _aside(work: Callable[..., Any], *args: Any) -> Any:
+    """Hash in a thread. It takes some tenths of a second, in which one process
+    could answer nobody else, and anyone may try to sign in."""
+    monkey = sys.modules.get("gevent.monkey")  # there only if gevent serves us
+    if monkey and monkey.is_module_patched("socket"):
+        return sys.modules["gevent"].get_hub().threadpool.apply(work, args)
+    return work(*args)
+
+
 DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"dummy-password-for-timing-only", bcrypt.gensalt())
 
 
@@ -196,7 +205,7 @@ class User(db.Model):
         if not self._validate_password_strength(password):
             raise ValueError("Password does not meet security requirements")
         # bcrypt returns bytes, decode to store as string
-        hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+        hashed = _aside(bcrypt.hashpw, password.encode("utf-8"), bcrypt.gensalt())
         self.password_hash = hashed.decode("utf-8")
 
     def check_password(self, password: str) -> bool:
@@ -209,7 +218,7 @@ class User(db.Model):
             if isinstance(self.password_hash, str)
             else self.password_hash
         )
-        return bcrypt.checkpw(password.encode("utf-8"), stored_hash)
+        return _aside(bcrypt.checkpw, password.encode("utf-8"), stored_hash)
 
     @staticmethod
     def _validate_password_strength(password: str) -> bool:
@@ -302,16 +311,11 @@ def get_current_user():
 
 
 def rate_limit(key, limit=10, window=60):
-    """Simple rate limiting using Redis"""
-    current = redis_client.get(key)
-    if current is not None:
-        current = int(current)
-        if current >= limit:
-            return False
-        redis_client.incr(key)
-        redis_client.expire(key, window)
-    else:
-        redis_client.setex(key, window, 1)
+    """Simple rate limiting using Redis. Counted first and judged by the result, so
+    that requests at the same moment cannot all see the count from before."""
+    if redis_client.incr(key) > limit:
+        return False
+    redis_client.expire(key, window)
     return True
 
 
@@ -328,7 +332,10 @@ def login_attempts_exceeded(user):
 
 def increment_failed_login(user):
     """Increment failed login attempts"""
-    user.failed_login_attempts += 1
+    # In the database: adding to what was read earlier would lose attempts made at
+    # the same moment.
+    user.failed_login_attempts = User.failed_login_attempts + 1
+    db.session.commit()
     if user.failed_login_attempts >= 5:
         user.locked_until = datetime.utcnow() + timedelta(minutes=15)
     db.session.commit()
@@ -381,6 +388,28 @@ def _audit_fail_soft(*args, **kwargs) -> None:
         audit_log(*args, **kwargs)
     except AuditLogError:
         logger.exception("Audit log unavailable for fail-soft event")
+
+
+def _refuse_locked(user, ip_addr):
+    redis_client.incr(f"failed_login_ip:{ip_addr}")
+    redis_client.expire(f"failed_login_ip:{ip_addr}", 3600)
+    _audit_fail_soft(
+        AuditCategory.AUTH,
+        "login_blocked_locked",
+        actor=f"user:{user.username}",
+        detail={"ip": ip_addr},
+    )
+    remaining_time = (
+        int((user.locked_until - datetime.utcnow()).total_seconds())
+        if user.locked_until
+        else 0
+    )
+    return jsonify(
+        {
+            "error": "Account temporarily locked due to too many failed attempts",
+            "retry_after": max(0, remaining_time),
+        }
+    ), 403
 
 
 def reset_login_attempts(user):
@@ -567,27 +596,9 @@ def login():
                 return jsonify({"error": "Account is inactive or suspended"}), 403
 
             if login_attempts_exceeded(user):
-                redis_client.incr(f"failed_login_ip:{ip_addr}")
-                redis_client.expire(f"failed_login_ip:{ip_addr}", 3600)
-                _audit_fail_soft(
-                    AuditCategory.AUTH,
-                    "login_blocked_locked",
-                    actor=f"user:{username}",
-                    detail={"ip": ip_addr},
-                )
-                remaining_time = (
-                    int((user.locked_until - datetime.utcnow()).total_seconds())
-                    if user.locked_until
-                    else 0
-                )
-                return jsonify(
-                    {
-                        "error": "Account temporarily locked due to too many failed attempts",
-                        "retry_after": max(0, remaining_time),
-                    }
-                ), 403
+                return _refuse_locked(user, ip_addr)
         else:
-            bcrypt.checkpw(password.encode("utf-8"), DUMMY_PASSWORD_HASH)
+            _aside(bcrypt.checkpw, password.encode("utf-8"), DUMMY_PASSWORD_HASH)
 
         if not user or not user.check_password(password):
             # Increment failed attempts for both IP and user
@@ -602,6 +613,11 @@ def login():
                 detail={"ip": ip_addr},
             )
             return jsonify({"error": "Invalid credentials"}), 401
+
+        # Others may have been guessing while this password was hashed.
+        db.session.refresh(user)
+        if login_attempts_exceeded(user):
+            return _refuse_locked(user, ip_addr)
 
         # Audit before token issuance (fail-closed audit-then-act ordering).
         try:
@@ -1158,7 +1174,7 @@ def _bootstrap_initial_admin():
                     tenant_id=bootstrap_tid,
                 )
                 # Directly set hash for initial admin (bypasses validation)
-                hashed = bcrypt.hashpw(pwd.encode("utf-8"), bcrypt.gensalt())
+                hashed = _aside(bcrypt.hashpw, pwd.encode("utf-8"), bcrypt.gensalt())
                 u.password_hash = hashed.decode("utf-8")
 
                 db.session.add(u)

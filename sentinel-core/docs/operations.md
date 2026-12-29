@@ -17,6 +17,12 @@ reaches Sentinel, and approved actions can reach the host. For logs:
 sudo docker compose --project-directory /opt/sentinel logs --tail 50 <service>
 ```
 
+## Memory
+
+A node uses about 900 MB, without a local language model. Each API service runs
+one process, which is enough for a few people using the console. If many do, set
+`API_WORKERS=4` in `.env` and restart; that takes about 700 MB more.
+
 ## Upgrade
 
 Back up first. Then, from a newer checkout:

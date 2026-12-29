@@ -65,6 +65,7 @@ _mock_redis.setex = MagicMock(side_effect=_mock_setex)
 _mock_redis.delete = MagicMock(side_effect=_mock_delete)
 _mock_redis.getdel = MagicMock(side_effect=_mock_getdel)
 _mock_redis.set = MagicMock(side_effect=_mock_set)
+_mock_redis.incr = MagicMock(return_value=1)
 
 # Clear any cached "app" / "enterprise_auth" modules so the import below
 # registers them under the correct names and enterprise_auth's

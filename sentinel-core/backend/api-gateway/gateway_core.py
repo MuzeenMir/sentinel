@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any
 
 import redis
@@ -170,7 +170,7 @@ def _fetch_downstream_stats() -> dict[str, Any]:
     return result
 
 
-def _sse_pubsub_stream(channel: str, heartbeat_type: str) -> Iterator[str]:
+def _sse_pubsub_stream(channel: str, heartbeat_type: str) -> Generator[str, None, None]:
     """Subscribe to a Redis pub/sub channel and yield SSE frames."""
     pubsub_client = redis.from_url(CONFIG["REDIS_URL"], decode_responses=True)
     pubsub = pubsub_client.pubsub()

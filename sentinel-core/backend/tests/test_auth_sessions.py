@@ -182,6 +182,36 @@ class TestLockout:
         )
         assert _login(client, user).status_code == 200
 
+    def test_guesses_at_the_same_moment_are_all_counted(self):
+        user = _create_user()
+        assert user.failed_login_attempts == 0  # what this request has read
+        others = auth_mod.User.__table__.update().values(failed_login_attempts=4)
+        with db.engine.begin() as elsewhere:
+            elsewhere.execute(others)
+        auth_mod.increment_failed_login(user)
+        assert user.failed_login_attempts == 5 and user.locked_until
+
+    def test_a_right_guess_is_refused_if_others_locked_it_meanwhile(
+        self, client, monkeypatch
+    ):
+        user = _create_user()
+
+        def hashing(this, _password):
+            auth_mod.db.session.execute(
+                auth_mod.User.__table__.update().values(failed_login_attempts=5)
+            )
+            return True
+
+        monkeypatch.setattr(auth_mod.User, "check_password", hashing)
+        assert _login(client, user).status_code == 403
+
+    def test_the_count_is_taken_before_it_is_judged(self, monkeypatch):
+        counts = iter(range(1, 5))
+        store = MagicMock(incr=lambda _key: next(counts))
+        monkeypatch.setattr(auth_mod, "redis_client", store)
+        allowed = [auth_mod.rate_limit("k", limit=2, window=60) for _ in range(4)]
+        assert allowed == [True, True, False, False]
+
     def test_attempts_on_one_account_do_not_block_another(self, client, monkeypatch):
         """Everyone arrives from the gateway's address."""
         user = _create_user()

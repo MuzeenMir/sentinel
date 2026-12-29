@@ -31,4 +31,7 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
 
-CMD ["uvicorn", "asgi_app:asgi", "--host", "0.0.0.0", "--port", "8080", "--workers", "4", "--proxy-headers"]
+# How many processes serve requests. gunicorn and uvicorn both read this.
+ENV WEB_CONCURRENCY=4
+
+CMD ["uvicorn", "asgi_app:asgi", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]
