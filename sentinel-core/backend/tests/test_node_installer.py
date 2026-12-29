@@ -69,3 +69,55 @@ install_files
 """,
     )
     assert "mine" in (tmp_path / "opt" / ".env").read_text()
+
+
+def _crashing(home, *containers, up="20 days ago"):
+    lines = "\n".join(
+        f"{n} {c} $(date -u -d '{at}' +%FT%T.123456789Z)" for n, c, at in containers
+    )
+    return _bash(
+        home,
+        f"""
+compose() {{ echo id; }}
+docker() {{ cat <<END
+{lines}
+END
+}}
+export -f docker
+xargs() {{ shift; "$@"; }}
+uptime() {{ date -d '{up}' '+%F %T'; }}
+crashing
+""",
+    )
+
+
+def test_doctor_names_a_service_that_keeps_crashing(tmp_path):
+    found = _crashing(
+        tmp_path,
+        ("node-collector", 7, "2 hours ago"),
+        ("redis", 0, "2 hours ago"),
+        ("api-gateway", 1, "2 hours ago"),
+        ("auth-service", 9, "3 days ago"),
+    )
+    assert len(found) == 1
+    assert found[0].startswith("node-collector (7 times, last on 20")
+
+
+def test_stumbling_while_the_host_boots_is_not_crashing(tmp_path):
+    early = ("api-gateway", 5, "55 minutes ago")
+    assert _crashing(tmp_path, early, up="1 hour ago") == []
+
+
+def test_uninstall_removes_the_firewall_table_when_nothing_can_make_it_again(tmp_path):
+    calls = _bash(
+        tmp_path,
+        """
+mkdir -p "$CORE"; touch "$ENV_FILE"; exec 3>&1
+compose() { echo "compose $*" >&3; }
+has_systemd() { false; }
+cmd_uninstall
+""",
+    )
+    steps = [c.split(" --")[0] for c in calls if c.startswith("compose")]
+    assert steps[-3:] == ["compose stop", "compose run", "compose down"]
+    assert any("delete table inet sentinel" in c for c in calls)

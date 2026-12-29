@@ -261,6 +261,21 @@ all_running() {
   [[ "$expected" == "$running" ]]
 }
 none_unhealthy() { [[ ! "$(compose ps --format '{{.Health}}')" =~ unhealthy|starting ]]; }
+# Docker starts a service again when it crashes, so between two crashes all looks
+# well. Services may stumble while the host boots, so that does not count.
+crashing() {
+  local name count started at boot now
+  now="$(date +%s)"
+  boot="$(date -d "$(uptime -s)" +%s)"
+  compose ps -aq | xargs -r docker inspect \
+    -f '{{index .Config.Labels "com.docker.compose.service"}} {{.RestartCount}} {{.State.StartedAt}}' |
+    while read -r name count started; do
+      at="$(date -d "$started" +%s)"
+      if ((count >= 3 && now - at < 86400 && at - boot > 600)); then
+        printf '%s (%s times, last on %s)\n' "$name" "$count" "$(date -u -d "$started" '+%F %R UTC')"
+      fi
+    done
+}
 answers() { curl -fsS -m 5 "http://127.0.0.1:$1"; }
 # Being told to sign in is an answer from the API. nginx itself would say 502.
 console_reaches_api() {
@@ -288,6 +303,16 @@ cmd_doctor() {
   say "Checking Sentinel $(version)"
   WAIT=180 check "every service is running" all_running
   WAIT=180 check "no service is unhealthy" none_unhealthy
+  local crashed
+  if ! crashed="$(crashing)"; then
+    say "  FAIL  restarts of services could not be read"
+    problems=$((problems + 1))
+  elif [[ -n "$crashed" ]]; then
+    say "  FAIL  no service keeps crashing: ${crashed//$'\n'/, }"
+    problems=$((problems + 1))
+  else
+    say "  ok    no service keeps crashing"
+  fi
   check "the database is up to date" schema_is_current
   check "the API answers" answers 8080/health
   check "the console answers" answers 3000/
@@ -445,7 +470,11 @@ cmd_uninstall() {
   # Resume what is frozen and lift every block before the means to do so goes.
   compose exec -T enforcement-reaper python enforcement_reaper.py --release-all ||
     fail "active containment could not be undone, so nothing was removed. Run doctor, then try again."
-  compose exec -T node-responder nft delete table inet sentinel >/dev/null 2>&1 || true
+  # The responder makes its table again whenever it is asked how it is, so it has to
+  # be gone first.
+  compose stop
+  compose run --rm --no-deps -T --entrypoint nft node-responder \
+    delete table inet sentinel >/dev/null 2>&1 || true
   if [[ "${1:-}" == --purge ]]; then
     compose down --volumes --remove-orphans
     rm -rf "$TAP_DIR" "$MODEL_DIR"
