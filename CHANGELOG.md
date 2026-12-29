@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.8.0](https://github.com/MuzeenMir/sentinel/compare/v2.7.0...v2.8.0) (2026-12-29)
+
+
+### Features
+
+* **ai-engine:** see a program copied over sftp, run and deleted in one login ([#191](https://github.com/MuzeenMir/sentinel/issues/191)) ([6141473](https://github.com/MuzeenMir/sentinel/commit/6141473b2a2e0e27a3e505f6ddb904ce4fd212b2))
+* **deploy:** let doctor name services that keep crashing ([#190](https://github.com/MuzeenMir/sentinel/issues/190)) ([7827487](https://github.com/MuzeenMir/sentinel/commit/7827487f466fe551a8530d4cdad8795e3791ec18))
+
+
+### Performance
+
+* **deploy:** run one process per API service on a node ([#192](https://github.com/MuzeenMir/sentinel/issues/192)) ([5a86993](https://github.com/MuzeenMir/sentinel/commit/5a869932a3f6254ece5e0224a8db5170c791e193))
+
 ## [2.7.0](https://github.com/MuzeenMir/sentinel/compare/v2.6.0...v2.7.0) (2026-12-29)
 
 
