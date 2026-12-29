@@ -106,3 +106,18 @@ def test_doctor_names_a_service_that_keeps_crashing(tmp_path):
 def test_stumbling_while_the_host_boots_is_not_crashing(tmp_path):
     early = ("api-gateway", 5, "55 minutes ago")
     assert _crashing(tmp_path, early, up="1 hour ago") == []
+
+
+def test_uninstall_removes_the_firewall_table_when_nothing_can_make_it_again(tmp_path):
+    calls = _bash(
+        tmp_path,
+        """
+mkdir -p "$CORE"; touch "$ENV_FILE"; exec 3>&1
+compose() { echo "compose $*" >&3; }
+has_systemd() { false; }
+cmd_uninstall
+""",
+    )
+    steps = [c.split(" --")[0] for c in calls if c.startswith("compose")]
+    assert steps[-3:] == ["compose stop", "compose run", "compose down"]
+    assert any("delete table inet sentinel" in c for c in calls)

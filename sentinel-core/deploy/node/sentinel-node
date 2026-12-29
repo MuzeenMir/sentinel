@@ -470,7 +470,11 @@ cmd_uninstall() {
   # Resume what is frozen and lift every block before the means to do so goes.
   compose exec -T enforcement-reaper python enforcement_reaper.py --release-all ||
     fail "active containment could not be undone, so nothing was removed. Run doctor, then try again."
-  compose exec -T node-responder nft delete table inet sentinel >/dev/null 2>&1 || true
+  # The responder makes its table again whenever it is asked how it is, so it has to
+  # be gone first.
+  compose stop
+  compose run --rm --no-deps -T --entrypoint nft node-responder \
+    delete table inet sentinel >/dev/null 2>&1 || true
   if [[ "${1:-}" == --purge ]]; then
     compose down --volumes --remove-orphans
     rm -rf "$TAP_DIR" "$MODEL_DIR"
