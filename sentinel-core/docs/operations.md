@@ -9,8 +9,8 @@ It runs from `/opt/sentinel`; settings are in `/opt/sentinel/.env`.
 sudo sentinel-node doctor
 ```
 
-It checks that every service is running and healthy, the database schema is
-current, the API (8080) and console (3000) answer, a command run on the host
+It checks that every service is running and healthy, none keeps crashing (three
+restarts or more, the last within a day), the database schema is current, the API (8080) and console (3000) answer, a command run on the host
 reaches Sentinel, and approved actions can reach the host. For logs:
 
 ```bash
