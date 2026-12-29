@@ -81,12 +81,16 @@ def test_what_a_bot_typed_is_replayed_as_one_login(tmp_path, monkeypatch):
             {
                 "eventid": "cowrie.command.input",
                 "session": session,
-                "src_ip": "192.0.2.1",
+                "src_ip": address,
                 "timestamp": f"2026-12-27T08:00:0{i}.000000Z",
                 "input": text,
             }
         )
-        for session in ("a", "b")
+        for session, address in (
+            ("a", "192.0.2.1"),
+            ("b", "192.0.2.1"),
+            ("our own test", "172.18.0.1"),
+        )
         for i, text in enumerate(typed)
     ]
     (tmp_path / "cowrie.json").write_text("\n".join([*lines, '{"cut']))

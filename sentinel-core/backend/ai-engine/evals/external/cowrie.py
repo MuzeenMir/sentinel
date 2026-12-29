@@ -4,11 +4,13 @@
 
 DIR holds cowrie.json files. Nothing recorded is run: each line is read as the
 programs it would have started, all children of one login shell. Logins that typed
-the same count once.
+the same count once. Logins from a private address are left out: nobody on the
+internet has one, so they are our own tests of the decoy.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -24,6 +26,17 @@ from chains import ChainEngine  # noqa: E402
 from node_scoring import score_event  # noqa: E402
 
 _SHELL = 1000  # the pid of the login shell
+_OURS = [
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
+]
+
+
+def _is_ours(address: str) -> bool:
+    try:
+        return any(ipaddress.ip_address(address) in network for network in _OURS)
+    except ValueError:
+        return False
 
 
 def logins(folder: Path) -> tuple[list[list[tuple[str, str]]], Counter]:
@@ -38,8 +51,10 @@ def logins(folder: Path) -> tuple[list[list[tuple[str, str]]], Counter]:
             except ValueError:
                 continue  # cut off while it was copied
             kind = event.get("eventid", "")
+            if "src_ip" not in event or _is_ours(event["src_ip"]):
+                continue
             seen[kind] += 1
-            addresses.add(event.get("src_ip"))
+            addresses.add(event["src_ip"])
             if kind == "cowrie.command.input":
                 typed[event["session"]].append((event["timestamp"], event["input"]))
     seen["addresses"] = len(addresses)
