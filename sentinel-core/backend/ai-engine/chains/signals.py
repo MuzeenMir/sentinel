@@ -19,6 +19,7 @@ from node_scoring import (
     script_path,
     sets_special_bits,
     started_from,
+    unwrapped,
 )
 
 WEAK_CAP = 0.45
@@ -113,6 +114,9 @@ _DETECTOR_TECHNIQUES: tuple[tuple[str, str, str, str], ...] = (
     ("user id of root", "T1098", "Second root account", "persistence"),
     ("root logged in", "T1078", "Remote root login", "privilege-escalation"),
     ("whole disk", "T1611", "Host disk in a container", "privilege-escalation"),
+    ("firewall", "T1562", "Firewall taken down", "defense-evasion"),
+    ("a hidden place", "T1564.001", "Program in a hidden place", "defense-evasion"),
+    ("system service", "T1036.005", "Named like a service", "defense-evasion"),
     ("program hidden", "T1027", "Program hidden in text", "defense-evasion"),
 )  # fmt: skip
 
@@ -213,6 +217,41 @@ def _copies_to_remote(c: _Cmd) -> bool:
     )
 
 
+_PROGRAM_DIRS = (
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/usr/lib/",
+    "/usr/local/",
+    "/dev/",
+    "/etc/",
+)
+
+
+def one_name(path: str) -> str:
+    """/bin, /sbin and /lib are links into /usr on every system a node supports."""
+    return f"/usr{path}" if path.startswith(("/bin/", "/sbin/", "/lib/")) else path
+
+
+def in_program_dir(path: str) -> bool:
+    return one_name(path).startswith(_PROGRAM_DIRS)
+
+
+def _receives(c: _Cmd) -> bool:
+    """The far end of an scp. A copy over sftp starts no program that tells."""
+    return c.name == "scp" and c.has("-t") and len(c.args) > 1
+
+
+# Seen only by looking at several commands, so the engine adds these.
+RAN_RECEIVED = Signal(
+    "T1059", "Ran a program received over SSH", "execution", 0.35,
+    "Ran a program received over SSH",
+)  # fmt: skip
+RAN_THEN_DELETED = Signal(
+    "T1070.004", "Program deleted after it ran", "defense-evasion", 0.45,
+    "Program deleted after it ran",
+)  # fmt: skip
+
+
 def _creates_archive(c: _Cmd) -> bool:
     if c.name in {"zip", "7z", "7za"}:
         return True
@@ -262,6 +301,10 @@ _WEAK_RULES: tuple[_Rule, ...] = (
     ("T1105", "Tool download to temp path", "command-and-control", 0.35,
      lambda c: _downloads(c) and any(p in c.text for p in WORLD_WRITABLE)),
     ("T1105", "File download", "command-and-control", 0.2, _downloads),
+    ("T1105", "Program received over SSH", "command-and-control", 0.35,
+     lambda c: _receives(c) and in_program_dir(c.args[-1])),
+    ("T1105", "File received over SSH", "command-and-control", 0.2,
+     lambda c: _receives(c)),
     # Execution
     ("T1059", "Script run from temp path", "execution", 0.35,
      lambda c: _script_arg(c).startswith(WORLD_WRITABLE)),
@@ -334,6 +377,7 @@ def tag_event(
     event: dict, expected: Callable[[str], bool] = lambda _path: False
 ) -> list[Signal]:
     """Every technique this command suggests, at most one signal per technique."""
+    event = unwrapped(event)
     argv = [str(a) for a in event.get("args") or []]
     args = argv[1:]
     if script := script_path(event):

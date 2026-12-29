@@ -23,7 +23,16 @@ from datetime import datetime
 from typing import Iterator, Optional
 
 from chains.redact import redact_args
-from chains.signals import INTERPRETERS, SHELLS, Signal, base_name, program_name
+from chains.signals import (
+    INTERPRETERS,
+    SHELLS,
+    Signal,
+    base_name,
+    in_program_dir,
+    one_name,
+    program_name,
+)
+from node_scoring import unwrapped
 
 # Anything started by these is its own story. Without this stop every process
 # on the host would share one root. The name alone is not trusted: see
@@ -151,6 +160,8 @@ def written_paths(name: str, args: list[str], cwd: Optional[str]) -> list[str]:
             found.append(dest)
             # The destination may be a directory; argv alone cannot tell.
             found += [os.path.join(dest, os.path.basename(s)) for s in names[:-1]]
+    elif name == "scp" and "-t" in rest[:-1]:
+        found.append(rest[-1])
     elif name == "tee":
         found += [a for a in rest if not a.startswith("-")]
     elif name in {"gcc", "cc", "g++", "clang", "ld"}:
@@ -192,6 +203,8 @@ class ProcessGraph:
         self._order: deque[Process] = deque()
         self._sessions: dict[tuple[str, int], Process] = {}
         self._writers: dict[tuple[str, str], tuple[Process, float]] = {}
+        # Who last ran each program in a system directory.
+        self._ran: dict[tuple[str, str], Process] = {}
 
     def __len__(self) -> int:
         return len(self._order)
@@ -203,10 +216,11 @@ class ProcessGraph:
         pid = int(event.get("pid") or 0)
         ppid, ses = event.get("ppid"), event.get("ses")
         args = [str(a) for a in event.get("args") or []]
+        plain = unwrapped(event)
         image = Image(
             ts=parse_ts(event.get("timestamp")),
             event_id=event_id,
-            name=program_name(event),
+            name=program_name(plain),
             exe=str(event.get("exe") or "")[:512],
             # Redacted once, here: argv is large, hostile and costly to scan.
             argv=redact_args(args),
@@ -223,7 +237,8 @@ class ProcessGraph:
             proc.ppid, proc.ses = ppid, ses
             self._attach(proc, image.ts)
 
-        self._track_files(proc, image, args, event.get("cwd"))
+        words = [str(a) for a in plain.get("args") or []]
+        self._track_files(proc, image, words, event.get("cwd"))
         self._evict()
         return proc
 
@@ -235,6 +250,15 @@ class ProcessGraph:
                 proc.signals.append((signal, proc.images[-1]))
         if signals:
             self.suspects[proc.key] = proc
+
+    def deleted_by(self, proc: Process, event: dict) -> list[Process]:
+        """Those that ran the programs which this command deletes by name."""
+        if proc.name not in {"rm", "unlink", "shred"}:
+            return []
+        words = [str(a) for a in unwrapped(event).get("args") or []][1:]
+        paths = (_absolute(w, event.get("cwd")) for w in words[:_MAX_WRITES])
+        found = (self._ran.pop((proc.host, one_name(p)), None) for p in paths if p)
+        return [ran for ran in found if ran is not None]
 
     @staticmethod
     def _same_process(
@@ -291,6 +315,12 @@ class ProcessGraph:
     def _track_files(
         self, proc: Process, image: Image, args: list[str], cwd: Optional[str]
     ) -> None:
+        if in_program_dir(image.exe):
+            key = (proc.host, one_name(image.exe))
+            self._ran.pop(key, None)
+            self._ran[key] = proc
+            if len(self._ran) > _MAX_WRITERS:
+                del self._ran[next(iter(self._ran))]
         for path in run_paths(image.exe, args, cwd):
             hit = self._writers.get((proc.host, path))
             if hit is None:
@@ -354,6 +384,7 @@ class ProcessGraph:
         self._writers = {
             k: v for k, v in self._writers.items() if id(v[0]) not in dropped
         }
+        self._ran = {k: v for k, v in self._ran.items() if id(v) not in dropped}
         self._sessions = {
             k: v for k, v in self._sessions.items() if id(v) not in dropped
         }

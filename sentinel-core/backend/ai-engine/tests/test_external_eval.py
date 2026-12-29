@@ -68,6 +68,7 @@ def test_a_script_is_read_as_the_programs_it_starts():
         ["rm", "/a b"],
     ]
     assert atomic["with_children"](["sudo", "-u", "bob", "ls"])[1] == ["ls"]
+    assert atomic["with_children"](["nohup", "./x", "1"])[1] == ["./x", "1"]
 
 
 def test_what_a_bot_typed_is_replayed_as_one_login(tmp_path, monkeypatch):

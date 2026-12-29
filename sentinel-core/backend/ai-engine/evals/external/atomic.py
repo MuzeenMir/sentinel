@@ -69,7 +69,9 @@ def programs(script: str, keep: frozenset[str] = frozenset()) -> list[list[str]]
 
 
 def with_children(argv: list[str]) -> list[list[str]]:
-    """sudo starts the command it was given, which a node sees too."""
+    """sudo and nohup start the command they were given, which a node sees too."""
+    if argv[0] in ("nohup", "setsid") and len(argv) > 1 and argv[1][0] != "-":
+        return [argv, *with_children(argv[1:])]
     if argv[0] == "sudo":
         rest = argv[1:]
         while rest and (rest[0].startswith("-") or re.match(r"\w+=", rest[0])):
