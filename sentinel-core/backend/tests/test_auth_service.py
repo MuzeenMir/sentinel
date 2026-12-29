@@ -76,6 +76,7 @@ def setup_db():
         db.drop_all()
     _mock_redis.reset_mock()
     _mock_redis.get.return_value = None
+    _mock_redis.incr.return_value = 1
 
 
 class _Client(FlaskClient):

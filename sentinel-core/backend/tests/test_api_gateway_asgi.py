@@ -3,6 +3,7 @@
 import os
 import sys
 import fnmatch
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1474,3 +1475,97 @@ def test_the_sso_cookie_and_no_other_passes_through(asgi_client):
                 "/api/v1/auth/sso/oidc/callback", json={}, headers={"Cookie": sent}
             )
         assert upstream.call_args.kwargs["headers"].get("Cookie") == passed
+
+
+def _sign_in_as(asgi_app, monkeypatch, *, shared, status):
+    store = _StatefulRedis()
+    store.decr = lambda key: store.values.update({key: store.values[key] - 1})
+    monkeypatch.setattr(asgi_app.core, "redis_client", store)
+    monkeypatch.setattr(asgi_app, "_client", lambda _request: ("203.0.113.9", shared))
+    monkeypatch.setattr(asgi_app.requests, "post", lambda *a, **k: _response(status))
+    return store
+
+
+def test_a_sign_in_counts_as_failed_until_it_is_known(asgi_client, monkeypatch):
+    """Otherwise many at once would all pass before the first one has failed."""
+    import asgi_app
+
+    store = _sign_in_as(asgi_app, monkeypatch, shared=False, status=401)
+    seen = []
+
+    def post(*_args, **_kwargs):
+        seen.append([v for k, v in store.values.items() if "auth_failed" in k])
+        return _response(401, {"error": "Invalid credentials"})
+
+    monkeypatch.setattr(asgi_app.requests, "post", post)
+    monkeypatch.setattr(asgi_app, "_FAILED_SIGN_INS_PER_MINUTE", 3)
+    codes = [
+        asgi_client.post("/api/v1/auth/login", json={}).status_code for _ in range(5)
+    ]
+    assert codes == [401, 401, 401, 429, 429]
+    assert seen == [[1], [2], [3]]
+
+
+def test_a_sign_in_that_worked_is_not_counted(asgi_client, monkeypatch):
+    import asgi_app
+
+    store = _sign_in_as(asgi_app, monkeypatch, shared=False, status=200)
+    monkeypatch.setattr(asgi_app, "_FAILED_SIGN_INS_PER_MINUTE", 3)
+    for _ in range(6):
+        assert asgi_client.post("/api/v1/auth/login", json={}).status_code == 200
+    assert [v for k, v in store.values.items() if "auth_failed" in k] == [0]
+
+
+def test_live_views_are_limited_and_given_back(monkeypatch):
+    import asyncio
+
+    import asgi_app
+
+    closed = []
+
+    def frames(*_args):
+        try:
+            while True:
+                yield "data: x\n\n"
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(asgi_app.core, "_sse_pubsub_stream", frames)
+    monkeypatch.setattr(asgi_app, "_STREAMS_EACH", 2)
+    asgi_app._stream_threads.cache_clear()
+
+    async def scenario():
+        leave = asyncio.Event()
+        shown = []
+
+        async def receive():
+            await leave.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            shown.append(message)
+            await asyncio.sleep(0.01)
+
+        def view(user):
+            return asgi_app._live_view({"id": user}, "c", "h")
+
+        views = [view(1), view(1)]
+        assert view(1).status_code == 429
+        views.append(view(2))
+        scope = {"type": "http", "asgi": {"spec_version": "2.0"}}
+        running = [asyncio.create_task(v(scope, receive, send)) for v in views]
+        while len(shown) < 9:
+            await asyncio.sleep(0.01)
+        leave.set()
+        await asyncio.wait_for(asyncio.gather(*running), 5)
+
+    asyncio.run(scenario())
+    time.sleep(0.1)
+    assert not asgi_app._streams and len(closed) == 3
+
+
+def test_too_many_requests_is_passed_on_as_that(asgi_client, monkeypatch):
+    import asgi_app
+
+    _sign_in_as(asgi_app, monkeypatch, shared=False, status=429)
+    assert asgi_client.post("/api/v1/auth/login", json={}).status_code == 429

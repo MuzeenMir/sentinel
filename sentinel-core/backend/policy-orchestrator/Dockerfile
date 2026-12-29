@@ -30,4 +30,7 @@ EXPOSE 5004
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:5004/health || exit 1
 
-CMD ["gunicorn", "app:app", "-b", "0.0.0.0:5004", "-k", "gevent", "-w", "4", "--timeout", "120", "--access-logfile", "-"]
+# How many processes serve requests. gunicorn and uvicorn both read this.
+ENV WEB_CONCURRENCY=4
+
+CMD ["gunicorn", "app:app", "-b", "0.0.0.0:5004", "-k", "gevent", "--timeout", "120", "--access-logfile", "-"]

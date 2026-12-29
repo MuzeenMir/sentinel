@@ -9,9 +9,15 @@ import os
 import re
 import socket
 import struct
+import threading
 import time
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from functools import lru_cache
 
+import anyio
+import anyio.to_thread
 import requests
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,6 +27,7 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
+from starlette.types import Receive, Scope, Send
 
 import alert_store
 import chain_store
@@ -29,7 +36,22 @@ import gateway_core as core
 import optional_services
 
 
-asgi = FastAPI(title="SENTINEL API Gateway")
+# What blocks runs in threads. Each open live view of the console holds one all the
+# time, so those have threads of their own and cannot use up the others.
+_THREADS = 100
+_STREAMS = 60
+_STREAMS_EACH = 10
+_streams: Counter[object] = Counter()  # user -> live views open
+_streams_lock = threading.Lock()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    anyio.to_thread.current_default_thread_limiter().total_tokens = _THREADS
+    yield
+
+
+asgi = FastAPI(title="SENTINEL API Gateway", lifespan=_lifespan)
 _COPILOT_PATHS = {
     "ask": "/copilot/ask",
     "confirm": "/copilot/confirm",
@@ -135,7 +157,7 @@ asgi.add_middleware(SlowAPIMiddleware)
 async def request_metrics(request: Request, call_next):
     """Record request counts and response duration for the ASGI runtime."""
     started_at = time.time()
-    core.record_request(request.url.path, request.method)
+    await run_in_threadpool(core.record_request, request.url.path, request.method)
     response = await call_next(request)
     duration = time.time() - started_at
     response.headers["X-Response-Time"] = f"{duration:.3f}s"
@@ -181,7 +203,10 @@ def _too_many_bad_tokens(request: Request) -> bool:
 
 def _count(what: str, client: str) -> int:
     """Add one to this minute's count for a client and return it."""
-    key = f"gateway:{what}:{client}:{int(time.time() // 60)}"
+    return _add_to(f"gateway:{what}:{client}:{int(time.time() // 60)}")
+
+
+def _add_to(key: str) -> int:
     count = core.redis_client.incr(key)
     core.redis_client.expire(key, 120)
     return int(count)
@@ -192,19 +217,24 @@ _AUTH_REQUESTS_PER_MINUTE = 300
 _FAILED_SIGN_INS_PER_MINUTE = 60
 
 
-async def _refuse_or_slow(request: Request) -> bool:
-    """Whether to refuse this client's request to the auth service.
+async def _admit(request: Request) -> str | None:
+    """Whether to pass this client's request on to the auth service. If so, it counts
+    as a failed sign-in, under the key returned, until ``_settle`` says otherwise. So
+    many at the same moment cannot all pass before the first has failed.
 
     Only the gateway knows who is asking: auth-service sees everyone at the
     gateway's address, and there limits each account instead. An address that
     many share is never refused, or one of them could keep the others out.
     """
     client, shared = _client(request)
-    if not shared and _count("auth", client) > _AUTH_REQUESTS_PER_MINUTE:
-        return True
+    if (
+        not shared
+        and await run_in_threadpool(_count, "auth", client) > _AUTH_REQUESTS_PER_MINUTE
+    ):
+        return None
     key = f"gateway:auth_failed:{client}:{int(time.time() // 60)}"
-    if int(core.redis_client.get(key) or 0) < _FAILED_SIGN_INS_PER_MINUTE:
-        return False
+    if await run_in_threadpool(_add_to, key) <= _FAILED_SIGN_INS_PER_MINUTE:
+        return key
     core.logger.warning(
         "over %d failed sign-ins this minute from %s",
         _FAILED_SIGN_INS_PER_MINUTE,
@@ -212,7 +242,14 @@ async def _refuse_or_slow(request: Request) -> bool:
     )
     if shared:
         await asyncio.sleep(2)
-    return not shared
+        return key
+    await run_in_threadpool(core.redis_client.decr, key)
+    return None
+
+
+async def _settle(key: str, failed: bool) -> None:
+    if not failed:
+        await run_in_threadpool(core.redis_client.decr, key)
 
 
 def require_current_user(
@@ -266,12 +303,64 @@ def require_role(
     return current_user
 
 
-def _asgi_sse_stream(channel: str, heartbeat_type: str):
-    """Wrap the SSE generator so ASGI treats disconnects as clean exits."""
+@lru_cache(maxsize=1)
+def _stream_threads() -> anyio.CapacityLimiter:
+    return anyio.CapacityLimiter(_STREAMS)
+
+
+def _next_frame(frames: Iterator[str]) -> str | None:
     try:
-        yield from core._sse_pubsub_stream(channel, heartbeat_type)
-    except GeneratorExit:
-        return
+        return next(frames, None)
+    except GeneratorExit:  # ended from within
+        return None
+
+
+async def _asgi_sse_stream(channel: str, heartbeat_type: str):
+    """What a live view shows, read in a thread kept for such views."""
+    frames = core._sse_pubsub_stream(channel, heartbeat_type)
+    try:
+        while True:
+            frame = await anyio.to_thread.run_sync(
+                _next_frame, frames, limiter=_stream_threads()
+            )
+            if frame is None:
+                return
+            yield frame
+    finally:
+        # Nothing may be awaited here: whoever ends this may not be who ran it.
+        threading.Thread(target=frames.close, daemon=True).start()
+
+
+class _LiveView(StreamingResponse):
+    """Gives its place back when it ends, also if it never got to send anything."""
+
+    user: object = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with _streams_lock:
+                _streams[self.user] -= 1
+                if not _streams[self.user]:
+                    del _streams[self.user]
+
+
+def _live_view(
+    current_user: dict[str, object], channel: str, heartbeat_type: str
+) -> JSONResponse | StreamingResponse:
+    user = current_user.get("id")
+    view = _LiveView(
+        _asgi_sse_stream(channel, heartbeat_type),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+    view.user = user
+    with _streams_lock:
+        if _streams[user] < _STREAMS_EACH and _streams.total() < _STREAMS:
+            _streams[user] += 1
+            return view
+    return JSONResponse({"error": "Too many live views are open"}, status_code=429)
 
 
 def _forward_auth_headers(request: Request) -> dict[str, str]:
@@ -310,9 +399,12 @@ async def _proxy_to(
     params.pop("token", None)
     try:
         if request.method == "GET":
-            response = requests.get(url, headers=headers, params=params, timeout=30)
+            response = await run_in_threadpool(
+                requests.get, url, headers=headers, params=params, timeout=30
+            )
         elif request.method == "POST":
-            response = requests.post(
+            response = await run_in_threadpool(
+                requests.post,
                 url,
                 headers=headers,
                 json=await _json_body(request) if body is None else body,
@@ -320,14 +412,17 @@ async def _proxy_to(
                 timeout=30,
             )
         elif request.method == "PUT":
-            response = requests.put(
+            response = await run_in_threadpool(
+                requests.put,
                 url,
                 headers=headers,
                 json=await _json_body(request),
                 timeout=30,
             )
         elif request.method == "DELETE":
-            response = requests.delete(url, headers=headers, timeout=30)
+            response = await run_in_threadpool(
+                requests.delete, url, headers=headers, timeout=30
+            )
         else:
             return JSONResponse({"error": "Method not allowed"}, status_code=405)
         if not response.content:
@@ -405,12 +500,13 @@ def auth_verify(request: Request) -> JSONResponse:
     "/api/v1/auth/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE"],
 )
-@limiter.exempt  # limited by _refuse_or_slow
+@limiter.exempt  # limited by _admit
 async def auth_proxy(path: str, request: Request) -> Response:
     """Proxy authentication requests to auth service."""
     if path.startswith("/") or not core._AUTH_PATH_RE.fullmatch(path):
         return JSONResponse({"error": "Invalid path"}, status_code=400)
-    if await _refuse_or_slow(request):
+    attempt = await _admit(request)
+    if attempt is None:
         return JSONResponse(
             {"error": "Too many attempts. Please try again later."}, status_code=429
         )
@@ -425,26 +521,38 @@ async def auth_proxy(path: str, request: Request) -> Response:
     if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sso_cookie):
         headers["Cookie"] = f"{_SSO_COOKIE}={sso_cookie}"
 
+    failed = False
     try:
         if request.method == "GET":
             params = dict(request.query_params)
             params.pop("token", None)
-            response = requests.get(
-                auth_url, params=params, headers=headers, timeout=30
+            response = await run_in_threadpool(
+                requests.get, auth_url, params=params, headers=headers, timeout=30
             )
         elif request.method == "POST":
             # The body is optional: logging out has none.
-            response = requests.post(
-                auth_url, json=await _json_body(request), headers=headers, timeout=30
+            response = await run_in_threadpool(
+                requests.post,
+                auth_url,
+                json=await _json_body(request),
+                headers=headers,
+                timeout=30,
             )
         elif request.method == "PUT":
-            response = requests.put(
-                auth_url, json=await _json_body(request), headers=headers, timeout=30
+            response = await run_in_threadpool(
+                requests.put,
+                auth_url,
+                json=await _json_body(request),
+                headers=headers,
+                timeout=30,
             )
         else:
-            response = requests.delete(auth_url, headers=headers, timeout=30)
-        if response.status_code in (401, 403):
-            _count("auth_failed", _client_address(request))
+            response = await run_in_threadpool(
+                requests.delete, auth_url, headers=headers, timeout=30
+            )
+        failed = response.status_code in (401, 403)
+        if response.status_code == 429:  # comes as a page, not as JSON
+            return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
         if not response.content:
             return Response(status_code=response.status_code)
         reply = JSONResponse(response.json(), status_code=response.status_code)
@@ -454,6 +562,9 @@ async def auth_proxy(path: str, request: Request) -> Response:
         return reply
     except requests.exceptions.RequestException:
         return JSONResponse({"error": "Auth service unavailable"}, status_code=503)
+    finally:
+        with anyio.CancelScope(shield=True):
+            await _settle(attempt, failed)
 
 
 @asgi.get("/api/v1/threats")
@@ -481,12 +592,13 @@ def get_threats(request: Request) -> JSONResponse:
 @asgi.post("/api/v1/threats")
 async def create_threat(request: Request) -> JSONResponse:
     """Create a new threat (manual entry)."""
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
 
     try:
-        response = requests.post(
+        response = await run_in_threadpool(
+            requests.post,
             f"{core.CONFIG['DATA_COLLECTOR_URL']}/api/v1/threats",
             headers=_forward_auth_headers(request),
             json=await request.json(),
@@ -501,7 +613,7 @@ async def create_threat(request: Request) -> JSONResponse:
 @asgi.get("/api/v1/threats/{threat_id}")
 async def get_threat(threat_id: int, request: Request) -> Response:
     """Get specific threat details."""
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -535,12 +647,13 @@ def get_alerts(request: Request) -> JSONResponse:
 @asgi.post("/api/v1/alerts")
 async def create_alert(request: Request) -> JSONResponse:
     """Create a new alert."""
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
 
     try:
-        response = requests.post(
+        response = await run_in_threadpool(
+            requests.post,
             f"{core.CONFIG['ALERT_SERVICE_URL']}/api/v1/alerts",
             headers=_forward_auth_headers(request),
             json=await request.json(),
@@ -571,7 +684,7 @@ def get_alert_stats(request: Request) -> JSONResponse:
 @asgi.get("/api/v1/alerts/{alert_id}")
 async def get_alert(alert_id: int, request: Request) -> Response:
     """Get specific alert details."""
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -586,7 +699,7 @@ async def get_alert(alert_id: int, request: Request) -> Response:
 @asgi.post("/api/v1/alerts/{alert_id}/acknowledge")
 async def acknowledge_alert(alert_id: int, request: Request) -> Response:
     """Acknowledge an alert."""
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -601,7 +714,7 @@ async def acknowledge_alert(alert_id: int, request: Request) -> Response:
 @asgi.post("/api/v1/alerts/{alert_id}/resolve")
 async def resolve_alert(alert_id: int, request: Request) -> Response:
     """Resolve an alert."""
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -616,7 +729,7 @@ async def resolve_alert(alert_id: int, request: Request) -> Response:
 @asgi.put("/api/v1/alerts/{alert_id}")
 async def update_alert(alert_id: int, request: Request) -> Response:
     """Update alert status."""
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -665,11 +778,7 @@ def stream_threats(request: Request) -> JSONResponse | StreamingResponse:
     current_user = require_current_user(request, allow_query_token=True)
     if isinstance(current_user, JSONResponse):
         return current_user
-    return StreamingResponse(
-        _asgi_sse_stream(core.SSE_CHANNEL_THREATS, "threat_heartbeat"),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _live_view(current_user, core.SSE_CHANNEL_THREATS, "threat_heartbeat")
 
 
 @asgi.get("/api/v1/stream/alerts", response_model=None)
@@ -679,16 +788,12 @@ def stream_alerts(request: Request) -> JSONResponse | StreamingResponse:
     current_user = require_current_user(request, allow_query_token=True)
     if isinstance(current_user, JSONResponse):
         return current_user
-    return StreamingResponse(
-        _asgi_sse_stream(core.SSE_CHANNEL_ALERTS, "alert_heartbeat"),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _live_view(current_user, core.SSE_CHANNEL_ALERTS, "alert_heartbeat")
 
 
 @asgi.get("/api/v1/policies")
 async def get_policies(request: Request) -> Response:
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -701,7 +806,7 @@ async def get_policies(request: Request) -> Response:
 
 @asgi.get("/api/v1/policies/{policy_id}")
 async def get_policy(policy_id: str, request: Request) -> Response:
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -714,7 +819,7 @@ async def get_policy(policy_id: str, request: Request) -> Response:
 
 @asgi.post("/api/v1/policies")
 async def create_policy(request: Request) -> Response:
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
     validation = await _validate_json_request(
@@ -732,7 +837,7 @@ async def create_policy(request: Request) -> Response:
 
 @asgi.put("/api/v1/policies/{policy_id}")
 async def update_policy(policy_id: str, request: Request) -> Response:
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -745,7 +850,7 @@ async def update_policy(policy_id: str, request: Request) -> Response:
 
 @asgi.delete("/api/v1/policies/{policy_id}")
 async def delete_policy(policy_id: str, request: Request) -> Response:
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -758,7 +863,7 @@ async def delete_policy(policy_id: str, request: Request) -> Response:
 
 @asgi.get("/api/v1/frameworks")
 async def get_frameworks(request: Request) -> Response:
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -771,7 +876,7 @@ async def get_frameworks(request: Request) -> Response:
 
 @asgi.get("/api/v1/frameworks/{framework_id}")
 async def get_framework(framework_id: str, request: Request) -> Response:
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(
@@ -1210,7 +1315,7 @@ def get_expected(request: Request) -> JSONResponse:
 
 @asgi.post("/api/v1/node/expected")
 async def add_expected(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
     return await run_in_threadpool(
@@ -1368,7 +1473,7 @@ def audit_statistics(request: Request) -> JSONResponse:
 
 @asgi.post("/api/v1/audit/verify")
 async def audit_verify_integrity(request: Request) -> JSONResponse:
-    current_user = require_role(request, "admin", "auditor")
+    current_user = await run_in_threadpool(require_role, request, "admin", "auditor")
     if isinstance(current_user, JSONResponse):
         return current_user
     data = await _json_body(request)
@@ -1402,14 +1507,14 @@ def test_rate_limit(request: Request) -> dict[str, object]:
 async def _responder_proxy(
     request: Request, base_url: str, path_suffix: str
 ) -> Response:
-    current_user = _require_chain_reader(request)
+    current_user = await run_in_threadpool(_require_chain_reader, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(base_url, path_suffix, request, current_user)
 
 
 async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Response:
-    current_user = require_current_user(request)
+    current_user = await run_in_threadpool(require_current_user, request)
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(base_url, path_suffix, request, current_user)
@@ -1418,7 +1523,7 @@ async def _auth_proxy(request: Request, base_url: str, path_suffix: str) -> Resp
 async def _role_proxy(
     request: Request, base_url: str, path_suffix: str, body: object | None = None
 ) -> Response:
-    current_user = require_role(request, "admin")
+    current_user = await run_in_threadpool(require_role, request, "admin")
     if isinstance(current_user, JSONResponse):
         return current_user
     return await _proxy_to(base_url, path_suffix, request, current_user, body)
@@ -1429,9 +1534,9 @@ async def _copilot_proxy(request: Request, path: str) -> Response:
     # The copilot quotes the same command lines as the chain pages. Confirming
     # records a human approval, so it takes the role that may approve.
     current_user = (
-        require_role(request, "admin")
+        await run_in_threadpool(require_role, request, "admin")
         if path == "confirm"
-        else _require_chain_reader(request)
+        else await run_in_threadpool(_require_chain_reader, request)
     )
     if isinstance(current_user, JSONResponse):
         return current_user
@@ -1460,7 +1565,8 @@ async def _copilot_proxy(request: Request, path: str) -> Response:
         headers["X-Tenant-Id"] = str(tenant_id)
 
     try:
-        response = requests.post(
+        response = await run_in_threadpool(
+            requests.post,
             core.CONFIG["LLM_GATEWAY_URL"].rstrip("/") + upstream_path,
             headers=headers,
             json=await _json_body(request),
@@ -1483,7 +1589,7 @@ async def _copilot_proxy_get(request: Request, path: str) -> Response:
     """Forward a read-only copilot GET (the approval queue) with verified
     internal identity. Mirrors _copilot_proxy but never carries a body and only
     honors the GET-allowlisted paths."""
-    current_user = _require_chain_reader(request)
+    current_user = await run_in_threadpool(_require_chain_reader, request)
     if isinstance(current_user, JSONResponse):
         return current_user
 
@@ -1511,7 +1617,8 @@ async def _copilot_proxy_get(request: Request, path: str) -> Response:
         headers["X-Tenant-Id"] = str(tenant_id)
 
     try:
-        response = requests.get(
+        response = await run_in_threadpool(
+            requests.get,
             core.CONFIG["LLM_GATEWAY_URL"].rstrip("/") + upstream_path,
             headers=headers,
             params={"limit": request.query_params.get("limit", "50")},

@@ -88,6 +88,8 @@ services:
       dockerfile: auth-service/Dockerfile
     container_name: sentinel-auth-service
     environment:
+      # One process is enough for one host, and each takes 60 to 90 MB.
+      - WEB_CONCURRENCY=${API_WORKERS:-1}
       # T-028: runtime DSN uses sentinel_app (NOSUPERUSER NOBYPASSRLS).
       # Per-request SET LOCAL app.tenant_id is issued by _lib/tenancy.
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
@@ -168,6 +170,7 @@ services:
       # act on the host and has no TLS of its own.
       - "${SENTINEL_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
+      - WEB_CONCURRENCY=${API_WORKERS:-1}
       # Shown in the console. The installer notes it in .env.
       - SENTINEL_VERSION=${SENTINEL_VERSION:-}
       - AUTH_SERVICE_URL=http://auth-service:5000
@@ -283,6 +286,7 @@ services:
       dockerfile: alert-service/Dockerfile
     container_name: sentinel-alert-service
     environment:
+      - WEB_CONCURRENCY=${API_WORKERS:-1}
       # Integrations are stored encrypted with it.
       - SENTINEL_SECRET_KEK=${SENTINEL_SECRET_KEK:-}
       - REDIS_URL=redis://redis:6379
@@ -420,6 +424,7 @@ services:
       dockerfile: policy-orchestrator/Dockerfile
     container_name: sentinel-policy-orchestrator
     environment:
+      - WEB_CONCURRENCY=${API_WORKERS:-1}
       - REDIS_URL=redis://redis:6379
       - AUTH_SERVICE_URL=http://auth-service:5000
       - DATABASE_URL=postgresql://sentinel_app:${SENTINEL_APP_DB_PASSWORD:?set SENTINEL_APP_DB_PASSWORD}@sentinel-postgres:5432/${POSTGRES_DB:-sentinel}
