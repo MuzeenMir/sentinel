@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.0](https://github.com/MuzeenMir/sentinel/compare/v2.6.0...v2.7.0) (2026-12-29)
+
+
+### Features
+
+* **ai-engine:** report what real bots did on the decoy unnoticed ([#188](https://github.com/MuzeenMir/sentinel/issues/188)) ([880ce84](https://github.com/MuzeenMir/sentinel/commit/880ce8452e1cbf24cc3d8d87716f3ca86cd523ac))
+
 ## [2.6.0](https://github.com/MuzeenMir/sentinel/compare/v2.5.4...v2.6.0) (2026-12-27)
 
 
