@@ -64,6 +64,8 @@ for the numbers, the known mistakes and what the measurement does not show.
 - Only program launches are visible. Work done inside one process, such as an
   implant that never starts another program, leaves no steps.
 - Weak steps spaced further apart than the window do not combine.
+- A program copied to the host is only recognised as received if it came by the old
+  `scp` protocol. Newer copies go over `sftp`, which starts no telling program.
 - Technique rules match command names and arguments, so a renamed tool can evade
   them.
 - A malicious package can hide account creation or a new service among the

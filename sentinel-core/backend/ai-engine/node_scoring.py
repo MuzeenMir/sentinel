@@ -7,10 +7,11 @@ can be dropped in without touching the consumer.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Callable, Protocol
 
-from takeover_rules import findings
+from takeover_rules import findings, hiding
 
 THREAT_COMMS = {"nc", "ncat", "socat", "msfconsole", "mimikatz"}
 SHELL_COMMS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -42,6 +43,36 @@ def started_from(event: dict) -> list[str]:
     ]
 
 
+_MANY_IN_ONE = ("busybox", "toybox")
+
+
+def unwrapped(event: dict) -> dict:
+    """``busybox rm x`` read as ``rm x``, which is what it does."""
+    argv = event.get("args") or []
+    if (
+        len(argv) < 2
+        or not (event.get("comm") or "").startswith(_MANY_IN_ONE)
+        or not re.fullmatch(r"[\w\[][\w.-]*", str(argv[1]))
+    ):
+        return event
+    return {**event, "comm": str(argv[1])[:15], "args": argv[1:]}
+
+
+def _hiding(event: dict) -> str | None:
+    argv, script = [str(a) for a in event.get("args") or []], script_path(event)
+    if not script and (event.get("comm") or "") in SHELL_COMMS:
+        script = next(iter(argv[1:2]), "")
+
+    def whole(path: object) -> str:
+        path = os.path.join(event.get("cwd") or "", str(path or ""))
+        return os.path.normpath(path) if path.startswith("/") else ""
+
+    # Of a script, "exe" is the shell and "launched" the script itself.
+    programs = [event.get("exe"), None if script else event.get("launched")]
+    found = [hiding(whole(p), whole(script) if script else "") for p in programs if p]
+    return next(filter(None, found), None)
+
+
 def _start_is_expected(event: dict, expected: Callable[[str], bool]) -> bool:
     script = script_path(event)
     if script and (not script.startswith("/") or ".." in script.split("/")):
@@ -56,6 +87,7 @@ def _never(_path: str) -> bool:
 def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
     """``expected`` says of a path in a world-writable directory whether programs
     there are normal. It cannot excuse any other finding."""
+    event = unwrapped(event)
     comm = (event.get("comm") or "").lower()
     args = " ".join(event.get("args") or []).lower()
     score = 0.0
@@ -116,6 +148,10 @@ def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
     ):
         score = max(score, 0.65)
         reasons.append("made a world-writable file executable")
+
+    if hidden := _hiding(event):
+        score = max(score, 0.7)
+        reasons.append(hidden)
 
     for weight, reason in findings(comm, event.get("args") or [], event.get("cwd")):
         score = max(score, weight)

@@ -48,3 +48,28 @@ see those as parts of a chain, which single tests cannot show.
 **False alarms** of the new rules: none among 111,968 programs started on the AWS
 pilot in 7 hours, and three among 102,425 on a developer's machine, all three from
 writing these very rules. The recordings of ordinary work raise no new alert.
+
+## Real bots on a decoy, 2026-12-29
+
+`cowrie.py` replays what bots typed into a [Cowrie](https://github.com/cowrie/cowrie)
+decoy that stood open on the internet. The records are not in this repository. After
+42 hours: 120 addresses, 57 logins that typed something, 26 different attacks.
+
+| | Before | After, **already read** |
+|---|---|---|
+| Different attacks | 8 of 26 | 14 of 26 |
+| Logins | 30 of 57 | 38 of 57 |
+
+The first column is the honest one, and it flatters: all 8 are variants of one dropper
+from one address. The rules in the second column were written from these records, so
+only bots recorded after 2026-12-29 02:20 UTC can say what they are worth.
+
+Added: a firewall taken down, programs in hidden places or named like a system
+service, `busybox rm` read as `rm`, and a program that is received over SSH, run and
+deleted. The 12 that are left looked around or tested the shell and went away.
+
+**False alarms** of these rules: none among 100,953 programs started on the AWS pilot
+and none among 101,927 on a developer's machine.
+
+The decoy refuses all downloads, so many bots stop early, and shell scripts are read
+only roughly.

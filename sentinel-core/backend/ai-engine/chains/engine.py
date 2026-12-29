@@ -27,9 +27,12 @@ from chains.cuts import compute_cuts
 from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
 from chains.signals import (
     PACKAGE_MANAGERS,
+    RAN_RECEIVED,
+    RAN_THEN_DELETED,
     ROUTINE_FOR_PACKAGES,
     TACTIC_LABELS,
     Signal,
+    in_program_dir,
     tag_event,
 )
 
@@ -82,6 +85,10 @@ def combined_weight(signals: Iterable[Signal]) -> tuple[float, int]:
     return 1.0 - miss, len(tactics)
 
 
+def _was_received(edge: ArtifactEdge) -> bool:
+    return in_program_dir(edge.path) and edge.writer.name == "scp"
+
+
 def severity_of(score: float) -> str:
     # Same bands as node_scoring.score_event.
     return "critical" if score >= 0.9 else "high" if score >= 0.7 else "medium"
@@ -120,8 +127,14 @@ class ChainEngine:
             "success", True
         ):
             return []
+        known = len(self.graph.artifacts)
         proc = self.graph.add(event_id, event)
         signals = tag_event(event, expected)
+        if any(
+            edge.runner is proc and _was_received(edge)
+            for edge in self.graph.artifacts[known:]
+        ) and not any(s.technique == RAN_RECEIVED.technique for s in signals):
+            signals.append(RAN_RECEIVED)
         if signals and self._run_by_package_manager(proc):
             signals = [
                 s
@@ -129,6 +142,10 @@ class ChainEngine:
                 if s.is_alert or s.technique not in ROUTINE_FOR_PACKAGES
             ]
         self.graph.mark(proc, signals)
+        ran = self.graph.deleted_by(proc, event)
+        if ran and not self._run_by_package_manager(proc):
+            for owner in ran:
+                self.graph.mark(owner, [RAN_THEN_DELETED])
         return signals
 
     def _run_by_package_manager(self, proc: Process) -> bool:

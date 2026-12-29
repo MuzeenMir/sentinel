@@ -234,6 +234,72 @@ def _monitoring_stopped(name: str, argv: list[str], cwd: str) -> Optional[str]:
     return "monitoring of this host stopped" if off else None
 
 
+def _firewall_down(name: str, argv: list[str], cwd: str) -> Optional[str]:
+    """All rules of the packet filter removed. Naming one chain, or another table, is
+    how programs look after rules of their own."""
+    words = argv[1:]
+    if name == "nft":
+        off = re.search(r"\bflush\s+ruleset\b", " ".join(words)) and not (
+            {"-c", "--check"} & set(words)
+        )
+    elif re.fullmatch(r"ip6?tables(?:-legacy|-nft)?", name):
+        off, table = False, "filter"
+        for before, word, after in zip(["", *words], words, [*words[1:], ""]):
+            if before == "--comment":
+                continue
+            if m := re.fullmatch(r"(?:-t|--table=?)(\w*)", word):
+                table = m.group(1) or after
+            elif word in ("-F", "--flush"):
+                off = not after or after.startswith("-")
+        off = off and table == "filter"
+    else:
+        off = False
+    return "firewall rules all removed" if off else None
+
+
+_PROGRAM_PLACES = tuple(
+    "/usr/ /bin/ /sbin/ /lib/ /lib64/ /opt/ /snap/ /nix/ /gnu/ /var/lib/".split()
+)
+_SERVICES = re.compile(
+    r"(?:sshd|crond?|auditd|rsyslogd|dbus-daemon|agetty|systemd(?:-\w+)?|kthreadd"
+    r"|(?:kworker|ksoftirqd|kswapd|migration)[\w/:.-]*)"
+)
+# Where nothing hidden is started from: ".local" and the like are in home directories.
+_NO_HIDING = ("/bin/", "/sbin/", "/boot/", "/dev/", "/etc/", "/usr/bin/", "/usr/sbin/")
+_NO_HIDING_IN = set("/ /home /media /mnt /opt /root /run /srv /usr /var".split())
+# "..." or ". " look like nothing in a listing, and a long number is no one's choice.
+_NO_NAME = re.compile(r"\.(?:\d{5,}|[. ]+)")
+
+
+def _is_hidden(part: str) -> bool:
+    return part.startswith(".") and part not in (".", "..")
+
+
+def _in_plain_place(path: str) -> bool:
+    return path.startswith(_NO_HIDING) or os.path.dirname(path) in _NO_HIDING_IN
+
+
+def hiding(program: str, script: str) -> Optional[str]:
+    """What is wrong with where a program is, from its path. A script has to be in a
+    system directory: many programs keep hidden ones in home directories."""
+    *folders, name = program.split("/")
+    if program.startswith("/") and (
+        (_is_hidden(name) and not program.startswith("/nix/"))
+        or any(_NO_NAME.fullmatch(f) and f != ".." for f in folders)
+        or (program.startswith(_NO_HIDING) and any(map(_is_hidden, folders)))
+    ):
+        return "started from a hidden place"
+    if _in_plain_place(script) and any(map(_is_hidden, script.split("/"))):
+        return "started from a hidden place"
+    if (
+        program.startswith("/")
+        and not program.startswith(_PROGRAM_PLACES)
+        and _SERVICES.fullmatch(name)
+    ):
+        return "named like a system service but not where one is"
+    return None
+
+
 _FREE_SUDO = re.compile(r"\ball\s{0,8}=[^\n]{0,60}?nopasswd:", re.IGNORECASE)
 
 
@@ -332,6 +398,7 @@ _RULES: tuple[tuple[float, _Rule], ...] = (
     (0.85, _kernel_module),
     (0.8, _guarded_file),
     (0.8, _monitoring_stopped),
+    (0.6, _firewall_down),
     (0.8, _free_sudo),
     (0.75, _preload),
     (0.9, _second_root),
