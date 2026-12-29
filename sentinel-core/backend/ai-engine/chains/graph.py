@@ -203,6 +203,7 @@ class ProcessGraph:
         self._order: deque[Process] = deque()
         self._sessions: dict[tuple[str, int], Process] = {}
         self._writers: dict[tuple[str, str], tuple[Process, float]] = {}
+        self._sftp: dict[tuple[str, int], None] = {}  # logins that moved files
         # Who last ran each program in a system directory.
         self._ran: dict[tuple[str, str], Process] = {}
 
@@ -237,6 +238,10 @@ class ProcessGraph:
             proc.ppid, proc.ses = ppid, ses
             self._attach(proc, image.ts)
 
+        if image.name == "sftp-server" and proc.ses is not None:
+            self._sftp[(host, proc.ses)] = None
+            if len(self._sftp) > _MAX_WRITERS:
+                del self._sftp[next(iter(self._sftp))]
         words = [str(a) for a in plain.get("args") or []]
         self._track_files(proc, image, words, event.get("cwd"))
         self._evict()
@@ -250,6 +255,11 @@ class ProcessGraph:
                 proc.signals.append((signal, proc.images[-1]))
         if signals:
             self.suspects[proc.key] = proc
+
+    def moved_files(self, proc: Process) -> bool:
+        """Whether files were copied over sftp in the login this belongs to. Which
+        ones, and in which direction, no sensor sees."""
+        return proc.ses is not None and (proc.host, proc.ses) in self._sftp
 
     def deleted_by(self, proc: Process, event: dict) -> list[Process]:
         """Those that ran the programs which this command deletes by name."""

@@ -26,6 +26,7 @@ from typing import Callable, Iterable, Optional
 from chains.cuts import compute_cuts
 from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
 from chains.signals import (
+    FILES_OVER_SFTP,
     PACKAGE_MANAGERS,
     RAN_RECEIVED,
     RAN_THEN_DELETED,
@@ -145,7 +146,13 @@ class ChainEngine:
         ran = self.graph.deleted_by(proc, event)
         if ran and not self._run_by_package_manager(proc):
             for owner in ran:
-                self.graph.mark(owner, [RAN_THEN_DELETED])
+                found = [RAN_THEN_DELETED]
+                if self.graph.moved_files(owner):
+                    found += [FILES_OVER_SFTP, RAN_RECEIVED]
+                known_of = {s.technique for s, _ in owner.signals}
+                self.graph.mark(
+                    owner, [s for s in found if s.technique not in known_of]
+                )
         return signals
 
     def _run_by_package_manager(self, proc: Process) -> bool:

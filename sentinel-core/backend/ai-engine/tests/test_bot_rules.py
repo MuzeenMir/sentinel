@@ -199,6 +199,27 @@ def test_a_deploy_script_that_is_copied_run_and_removed_stays_quiet():
     assert host.engine.chains() == []
 
 
+def over_sftp(login_of_the_rest, commands):
+    host = Host(ChainEngine())
+    host.run(10, 1, "/usr/sbin/sshd -D", uid=0, ses=None)
+    host.run(20, 10, "/usr/lib/openssh/sftp-server", uid=0, ses=5)
+    for i, command in enumerate(commands):
+        host.run(30 + i, 10, command, uid=0, ses=login_of_the_rest)
+    return host.engine.chains()
+
+
+def test_files_copied_over_sftp_count_in_the_same_login_only():
+    dropped = ["/usr/bin/uod53qs2", "rm -f /bin/uod53qs2"]
+    (chain,) = over_sftp(5, dropped)
+    assert chain.origin == "emergent" and len(chain.tactics) == 3
+    assert over_sftp(6, dropped) == []
+
+
+def test_ordinary_work_after_sftp_stays_quiet():
+    work = ["/usr/bin/ls /srv", "/usr/bin/tar xf /srv/a.tar", "rm -f /srv/a.tar"]
+    assert over_sftp(5, work) == []
+
+
 def test_a_package_may_remove_what_it_ran():
     host = Host(ChainEngine())
     host.run(100, 50, "/usr/bin/dpkg -i x.deb", uid=0)
