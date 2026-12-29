@@ -237,7 +237,8 @@ def in_program_dir(path: str) -> bool:
 
 
 def _receives(c: _Cmd) -> bool:
-    """The far end of an scp. A copy over sftp starts no program that tells."""
+    """The far end of an scp in the old protocol. The new one is sftp, which does not
+    say what it copies: see FILES_OVER_SFTP."""
     return c.name == "scp" and c.has("-t") and len(c.args) > 1
 
 
@@ -245,6 +246,11 @@ def _receives(c: _Cmd) -> bool:
 RAN_RECEIVED = Signal(
     "T1059", "Ran a program received over SSH", "execution", 0.35,
     "Ran a program received over SSH",
+)  # fmt: skip
+# Means something only for a program that was run and deleted in the same login.
+FILES_OVER_SFTP = Signal(
+    "T1105", "Files copied over SSH in this login", "command-and-control", 0.35,
+    "Files copied over SSH in this login",
 )  # fmt: skip
 RAN_THEN_DELETED = Signal(
     "T1070.004", "Program deleted after it ran", "defense-evasion", 0.45,
