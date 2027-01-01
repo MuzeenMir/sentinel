@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { containmentApi, failureReason } from "../services/containment";
+import { ActionReach } from "./ActionReach";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const DURATIONS = [
@@ -99,6 +100,7 @@ export function BlockAddressForm() {
           {duration}. If you reach this host from there, you will be cut off
           until then.
         </p>
+        <ActionReach intended={{ address: address.trim() }} />
       </ConfirmDialog>
     </section>
   );

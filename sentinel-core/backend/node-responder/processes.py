@@ -169,6 +169,37 @@ class ProcessTable:
         running service, which the kernel reports as "(deleted)"."""
         return self._link(pid, "exe").removesuffix(" (deleted)")
 
+    def name(self, pid: int) -> str:
+        """What ``pid`` calls itself. It can choose that, so it is only for show."""
+        try:
+            name = self._read(str(pid), "comm").strip()
+        except OSError:
+            return "?"
+        return "".join(c if c.isprintable() else "?" for c in name) or "?"
+
+    def owner(self, pid: int) -> int:
+        return os.stat(os.path.join(self.root, str(pid))).st_uid
+
+    def network(self, pid: int) -> str:
+        return self._link(pid, "ns", "net")
+
+    def sockets(self, pid: int, kind: str, limit: int) -> str:
+        """The kernel's list of sockets in the network of ``pid``."""
+        return self._read(str(pid), "net", kind, limit=limit)
+
+    def socket_inodes(self, pid: int) -> set[str]:
+        """The sockets ``pid`` has open. Refused for processes of other users."""
+        directory = os.path.join(self.root, str(pid), "fd")
+        found = set()
+        for number in os.listdir(directory):
+            try:
+                target = os.readlink(os.path.join(directory, number))
+            except OSError:
+                continue  # closed meanwhile
+            if target.startswith("socket:["):
+                found.add(target[8:-1])
+        return found
+
     def runs_as_host_root(self, pid: int) -> bool:
         """Also true if its namespace cannot be read, to be on the safe side."""
         try:
@@ -280,12 +311,31 @@ class ProcessControl:
         finally:
             self.table.deadline = math.inf
 
-    def _freeze(self, pid: int, seen_at: float, freeze_id: str) -> dict:
+    def _target(self, pid: int, seen_at: float) -> Proc:
         target = self.table.get(pid)
         if target is None or target.state in "ZX":
             raise Refused("the process has already exited")
         if self.table.started_at(target) > seen_at + self.table.clock_slack():
             raise Refused("the process has exited and its pid was reused")
+        return target
+
+    def would_freeze(self, pid: int, seen_at: float) -> list[Proc]:
+        """What ``freeze`` would stop now. Changes nothing, and refuses the same."""
+        target = self._target(pid, seen_at)
+        members = [p for p in tree(self.table.all(), target.pid) if p.state not in "ZX"]
+        if len(members) > _MAX_PROCESSES:
+            raise Refused("the process tree is too large")
+        self._check(members)
+        own_mounts = self.table.own_mounts()
+        for proc in members:
+            if self.table.late():
+                break
+            if self.table.is_sentinel(proc.pid, own_mounts):
+                raise Refused("this would freeze Sentinel itself")
+        return members
+
+    def _freeze(self, pid: int, seen_at: float, freeze_id: str) -> dict:
+        target = self._target(pid, seen_at)
         held = self._held()
         if not freeze_id or freeze_id in held:
             raise Refused("a freeze needs an id that is not in use")

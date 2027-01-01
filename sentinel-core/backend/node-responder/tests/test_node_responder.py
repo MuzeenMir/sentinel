@@ -1,5 +1,6 @@
 """The node responder, against real processes and a real socket."""
 
+import ipaddress
 import os
 import signal
 import socket
@@ -16,6 +17,7 @@ sys.path.insert(0, os.path.join(_HERE, "..", ".."))
 
 import firewall
 import processes
+import reach
 import responder
 from _lib import responder_wire as wire
 
@@ -906,3 +908,111 @@ def test_an_absent_responder_is_an_error_not_a_success(monkeypatch, tmp_path):
     monkeypatch.setenv(wire.SOCKET_ENV, str(tmp_path / "none.sock"))
     with pytest.raises(wire.ResponderError, match="unavailable"):
         wire.call("status")
+
+
+# --- what an action would affect --------------------------------------------------
+
+_SERVER = """python3 -c '
+import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+time.sleep(60)
+' {0} & sleep 60 & wait"""
+
+
+@pytest.fixture
+def service(spawn, tmp_path):
+    """A shell with two children, one of which serves a port."""
+    told = tmp_path / "port"
+    proc = spawn(_SERVER.format(told))
+    _wait(lambda: told.exists() and told.read_text())
+    return proc, int(told.read_text())
+
+
+def test_looking_at_a_freeze_tells_its_reach_and_changes_nothing(
+    service, control, tmp_path
+):
+    proc, port = service
+    _wait(lambda: len(processes.tree(control.table.all(), proc.pid)) == 3)
+    found = reach.of_process(control, proc.pid, time.time())
+    assert found["process_count"] == 3 and not found["incomplete"]
+    names = {p["name"]: p["count"] for p in found["programs"]}
+    assert names["bash"] == names["sleep"] == 1
+    assert {"protocol": "tcp", "port": port} in found["ports"]
+    assert control.table.get(proc.pid).state == "S"
+    assert not (tmp_path / "frozen.json").exists()
+
+
+@pytest.mark.parametrize("has_more", [False, True])
+def test_a_port_that_cannot_be_looked_up_follows_from_its_user(
+    service, control, monkeypatch, has_more
+):
+    """A database runs all its processes in one tree. A person does not."""
+    proc, port = service
+    inside = {p.pid for p in processes.tree(control.table.all(), proc.pid)}
+
+    def refused(_pid):
+        raise PermissionError
+
+    me = os.getuid() or 4242
+    monkeypatch.setattr(control.table, "socket_inodes", refused)
+    monkeypatch.setattr(
+        control.table, "owner", lambda pid: me if has_more or pid in inside else 4243
+    )
+    original = reach._sockets
+    monkeypatch.setattr(
+        reach,
+        "_sockets",
+        lambda *a: (s._replace(uid=me) for s in original(*a) if s.port == port),
+    )
+    found = reach.of_process(control, proc.pid, time.time())
+    assert found["ports_unclear"] == has_more
+    expected = [] if has_more else [{"protocol": "tcp", "port": port}]
+    assert found["ports"] == expected
+
+
+def test_looking_is_refused_where_freezing_would_be(spawn, control):
+    with pytest.raises(processes.Refused, match="init"):
+        reach.of_process(control, 1, time.time())
+    with pytest.raises(processes.Refused, match="Sentinel"):
+        reach.of_process(control, os.getpid(), time.time())
+    proc = spawn("sleep 60")
+    with pytest.raises(processes.Refused, match="reused"):
+        reach.of_process(control, proc.pid, time.time() - 3600)
+    proc.kill()
+    proc.wait()
+    with pytest.raises(processes.Refused, match="exited"):
+        reach.of_process(control, proc.pid, time.time())
+
+
+def test_open_connections_with_an_address(control):
+    home = ipaddress.ip_network("127.0.0.1/32")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)):
+            found = reach.of_address(control.table, home)
+            incoming = {"incoming": True, "port": port, "count": 1}
+            assert incoming in found["connections"]
+        elsewhere = ipaddress.ip_network("203.0.113.0/24")
+        assert reach.of_address(control.table, elsewhere)["connection_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "text, address, port",
+    [
+        ("0100007F:1F90", "127.0.0.1", 8080),
+        ("0000000000000000FFFF0000097100CB:0016", "203.0.113.9", 22),
+        ("B80D0120000000000000000001000000:01BB", "2001:db8::1", 443),
+    ],
+)
+def test_addresses_as_the_kernel_writes_them(text, address, port):
+    assert reach._endpoint(text) == (ipaddress.ip_address(address), port)
+
+
+def test_the_address_that_may_not_be_blocked_is_refused_on_looking(monkeypatch):
+    monkeypatch.setattr(
+        firewall, "host_addresses", lambda: {"gateway": {"203.0.113.1"}}
+    )
+    service = responder.Responder(fw=firewall.Firewall(lambda *_: None))
+    reply = service.handle("reach_address", {"address": "203.0.113.0/24"})
+    assert reply["declined"] and "gateway" in reply["error"]

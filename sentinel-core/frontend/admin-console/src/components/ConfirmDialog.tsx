@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle } from "lucide-react";
 
 interface ConfirmDialogProps {
@@ -30,7 +31,9 @@ export function ConfirmDialog({
   }, [open]);
 
   if (!open) return null;
-  return (
+  // At the end of the page: within a card, whose blur makes it the frame for what is
+  // "fixed", the dialog would be as small as the card and lie under the next one.
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onKeyDown={(e) => e.key === "Escape" && onCancel()}
@@ -65,6 +68,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

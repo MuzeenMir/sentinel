@@ -42,11 +42,35 @@ export interface ContainmentOverview {
   actions: ContainmentAction[];
 }
 
+/** What is about to be approved, as the action itself would be asked for. */
+export type Intended =
+  | { proposal: CopilotProposal }
+  | { chain_id: string; node_id: string }
+  | { address: string };
+
+/** What an action would affect at this moment. */
+export interface Reach {
+  /** Why the host would refuse it. Then there is nothing else. */
+  refused: string | null;
+  kind?: "process" | "address";
+  /** Time ran out, so there may be more. */
+  incomplete?: boolean;
+  process_count?: number;
+  programs?: { name: string; count: number }[];
+  ports?: { protocol: string; port: number }[];
+  /** They may serve ports that are not listed. */
+  ports_unclear?: boolean;
+  connection_count?: number;
+  connections?: { incoming: boolean; port: number; count: number }[];
+}
+
 type Applied = { enforcement_action: EnforcementAction };
 
-/** Every call here changes the host and needs an admin. */
+/** Every call here needs an admin, and all but the first two change the host. */
 export const containmentApi = {
   list: () => api.get<ContainmentOverview>("/api/v1/containment"),
+  preview: (intended: Intended) =>
+    api.post<Reach>("/api/v1/containment/preview", intended),
   /** Carry out a proposal the signed-in admin has just approved. */
   approve: (proposal: CopilotProposal) =>
     api.post<Applied>("/api/v1/enforcement", { proposal }),

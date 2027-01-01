@@ -19,6 +19,7 @@ from _lib import responder_wire  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+_LOOK_TIMEOUT = 8.0
 _APPLY = {"DENY": "block", "RATE_LIMIT": "limit"}
 # What a stored freeze says about how to undo it. The rest is for people.
 _THAW = ("processes", "boot_id", "freeze_id")
@@ -121,6 +122,21 @@ class HostResponderAdapter(BaseVendorAdapter):
             "rules": applied,
             **missed,
         }
+
+    def reach(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """What the first of ``rules`` would affect now. Changes nothing. Raises
+        ``Declined``, with the reason, if applying it would be refused."""
+        rule = rules[0]
+        if rule.get("kind") == "process":
+            return responder_wire.call(
+                "reach_process",
+                timeout=_LOOK_TIMEOUT,
+                pid=rule["pid"],
+                seen_at=rule["seen_at"],
+            )
+        return responder_wire.call(
+            "reach_address", timeout=_LOOK_TIMEOUT, address=_address(rule)
+        )
 
     def remove_rules(self, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Undo ``rules``. Safe to repeat."""

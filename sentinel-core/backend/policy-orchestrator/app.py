@@ -27,6 +27,7 @@ from tenant_middleware import get_tenant_id, require_tenant  # noqa: E402
 from audit_logger import audit_log, AuditCategory  # noqa: E402
 from observability import configure_logging  # noqa: E402
 from metrics import init_metrics, POLICIES_APPLIED  # noqa: E402
+from _lib import responder_wire  # noqa: E402
 from _lib.net import bind_host  # noqa: E402
 from _lib.proposal_sig import NonceGuard, ProposalError, ProposalSigner  # noqa: E402
 from containment import (  # noqa: E402
@@ -888,6 +889,79 @@ def freeze_chain_process():
     return jsonify({"enforcement_action": action}), 201
 
 
+def _block_rules(given):
+    """The network that an admin named, and the rules that block it."""
+    try:
+        address = str(given or "").strip()
+        if "%" in address:
+            raise ValueError("a scope means nothing in a block")
+        network = ipaddress.ip_network(address)
+    except ValueError:
+        raise ContainmentError(
+            "Not an IP address, or not the first address of its network", 400
+        ) from None
+    return network, rule_generator.generate(
+        {
+            "name": "manual-block",
+            "action": "DENY",
+            "source": {
+                "ip": str(network.network_address),
+                "cidr": f"/{network.prefixlen}",
+            },
+        }
+    )
+
+
+@app.route("/api/v1/containment/preview", methods=["POST"])
+@require_role("admin")
+@require_tenant
+def preview_containment():
+    """What an action would affect at this moment, for whoever is about to approve it.
+
+    The body is what the action itself would be asked with: a ``proposal``, a
+    ``chain_id`` with a ``node_id``, or an ``address``. So this cannot look at any
+    process that could not be frozen through the same evidence. Changes nothing,
+    and does not use up the approval.
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        if "proposal" in data:
+            if not isinstance(data["proposal"], dict):
+                return jsonify({"error": "proposal object required"}), 400
+            ProposalSigner().verify(data["proposal"])
+            rules = _rules_from_proposal(data["proposal"])
+        elif "chain_id" in data:
+            rules = [
+                evidence_store.chain_process(
+                    str(data["chain_id"]), str(data.get("node_id", ""))
+                )
+            ]
+        else:
+            _, rules = _block_rules(data.get("address"))
+        vendor = vendor_factory.get_vendor(app.config["ENFORCEMENT_DEFAULT_VENDOR"])
+        if "chain_id" in data:
+            vendor = vendor_factory.get_vendor("host")
+        if not hasattr(vendor, "reach"):
+            return jsonify({"error": "This target cannot tell beforehand"}), 501
+        return jsonify({"refused": None, **vendor.reach(rules)}), 200
+    except responder_wire.Declined as exc:
+        return jsonify({"refused": str(exc)}), 200
+    except responder_wire.ResponderError as exc:
+        logger.warning("Preview failed: %s", _safe_log(exc))
+        return jsonify({"error": "The host did not answer"}), 502
+    except ProposalError as exc:
+        logger.warning("Refusing preview: %s", _safe_log(exc))
+        return jsonify({"error": "proposal verification failed"}), 403
+    except ContainmentError as exc:
+        return jsonify({"error": exc.message}), exc.status
+    except ValueError as exc:
+        logger.warning("Cannot preview: %s", _safe_log(exc))
+        return jsonify({"error": "proposal is not enforceable"}), 422
+    except Exception as exc:
+        logger.error("Preview error: %s", exc)
+        return jsonify({"error": "Failed to look this up"}), 500
+
+
 @app.route("/api/v1/containment/address", methods=["POST"])
 @require_role("admin")
 @require_tenant
@@ -904,25 +978,7 @@ def block_address():
     if not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 200:
         return jsonify({"error": "Say why, in 3 to 200 characters"}), 400
     try:
-        address = str(data.get("address", "")).strip()
-        if "%" in address:
-            raise ValueError("a scope means nothing in a block")
-        network = ipaddress.ip_network(address)
-    except ValueError:
-        return jsonify(
-            {"error": "Not an IP address, or not the first address of its network"}
-        ), 400
-    try:
-        rules = rule_generator.generate(
-            {
-                "name": "manual-block",
-                "action": "DENY",
-                "source": {
-                    "ip": str(network.network_address),
-                    "cidr": f"/{network.prefixlen}",
-                },
-            }
-        )
+        network, rules = _block_rules(data.get("address"))
         action = _containment().apply(
             rules=rules,
             vendor_name=app.config["ENFORCEMENT_DEFAULT_VENDOR"],
