@@ -1415,6 +1415,14 @@ async def list_containment(request: Request) -> Response:
     )
 
 
+@asgi.post("/api/v1/containment/preview")
+async def preview_containment(request: Request) -> Response:
+    """What an action would affect, before anyone approves it."""
+    return await _role_proxy(
+        request, core.CONFIG["POLICY_SERVICE_URL"], "api/v1/containment/preview"
+    )
+
+
 @asgi.post("/api/v1/containment/process")
 async def freeze_process(request: Request) -> Response:
     return await _role_proxy(

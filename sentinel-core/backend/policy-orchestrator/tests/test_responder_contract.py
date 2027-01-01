@@ -188,5 +188,20 @@ def test_an_undo_the_responder_refuses_is_a_failure(node):
 
 def test_the_adapter_uses_every_operation_there_is(node):
     used = {"status", "freeze", "thaw", "block", "unblock", "limit", "unlimit"}
-    assert set(node.service.operations) == used
+    looks = {"reach_process", "reach_address"}
+    assert set(node.service.operations) == used | looks
     assert HostResponderAdapter().get_status()["available"]
+
+
+def test_looking_at_what_a_freeze_would_reach(node, victim):
+    rule = {"kind": "process", "pid": victim.pid, "seen_at": time.time(), "name": "x"}
+    found = HostResponderAdapter().reach([rule])
+    assert found["process_count"] == 1
+    assert found["programs"] == [{"name": "sleep", "count": 1}]
+    assert _state(node, victim.pid) == "S" and node.scripts == []
+
+
+def test_looking_at_an_address_that_cannot_be_blocked(node):
+    rule = {"action": "DENY", "source_ip": "127.0.0.1", "source_cidr": "/32"}
+    with pytest.raises(responder_wire.Declined, match="loopback"):
+        HostResponderAdapter().reach([rule])

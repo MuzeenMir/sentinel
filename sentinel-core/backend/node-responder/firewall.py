@@ -71,9 +71,14 @@ class Firewall:
         if not self.ready():
             self._apply(_ruleset())
 
-    def add(self, address: str, mode: str) -> dict:
+    def check(self, address: str) -> Network:
+        """The network meant by ``address``, unless it must not be blocked."""
         network = parse(address)
         refuse_self_harm(network, host_addresses())
+        return network
+
+    def add(self, address: str, mode: str) -> dict:
+        network = self.check(address)
         self.ensure()
         self._apply(_element("add", mode, network))
         return {"address": str(network), "mode": mode}

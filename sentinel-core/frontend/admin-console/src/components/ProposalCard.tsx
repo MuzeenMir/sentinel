@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ShieldAlert, Lock } from "lucide-react";
 import type { CopilotProposal } from "../services/copilot";
 import { proposalTitle } from "./proposalTitle";
+import { ActionReach } from "./ActionReach";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const minutes = (seconds: number) => Math.round(seconds / 60);
@@ -76,6 +77,7 @@ export function ProposalCard({
           after {minutes(proposal.ttl_seconds)} minutes. It is recorded under
           your name.
         </p>
+        <ActionReach intended={{ proposal }} />
         {proposal.rationale && (
           <p className="rounded-lg bg-slate-800/60 p-3 text-xs text-slate-400">
             {proposal.rationale}

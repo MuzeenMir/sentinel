@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProposalCard } from "./ProposalCard";
 import type { CopilotProposal } from "../services/copilot";
 
@@ -15,11 +16,28 @@ const proposal: CopilotProposal = {
   signature: "sig-abc",
 };
 
+const mockPreview = vi.fn();
+vi.mock("../services/containment", async (original) => ({
+  ...(await original<typeof import("../services/containment")>()),
+  containmentApi: { preview: (...args: unknown[]) => mockPreview(...args) },
+}));
+
+function renderCard(onConfirm: (p: CopilotProposal) => void) {
+  mockPreview.mockResolvedValue({
+    data: { refused: null, kind: "address", connections: [] },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProposalCard proposal={proposal} onConfirm={onConfirm} />
+    </QueryClientProvider>,
+  );
+}
+
 describe("ProposalCard", () => {
   it("renders as proposed and does not execute on render or on opening the dialog", async () => {
     const onConfirm = vi.fn();
     const user = userEvent.setup();
-    render(<ProposalCard proposal={proposal} onConfirm={onConfirm} />);
+    renderCard(onConfirm);
 
     expect(screen.getByText(/proposed — not executed/i)).toBeInTheDocument();
     expect(onConfirm).not.toHaveBeenCalled();
@@ -28,6 +46,8 @@ describe("ProposalCard", () => {
       screen.getByRole("button", { name: /review and approve/i }),
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // It looks at what the action would affect, and no more than that.
+    expect(mockPreview).toHaveBeenCalledWith({ proposal });
     // Opening the dialog must NOT execute the action.
     expect(onConfirm).not.toHaveBeenCalled();
   });
@@ -35,7 +55,7 @@ describe("ProposalCard", () => {
   it("executes only after explicit human confirmation", async () => {
     const onConfirm = vi.fn();
     const user = userEvent.setup();
-    render(<ProposalCard proposal={proposal} onConfirm={onConfirm} />);
+    renderCard(onConfirm);
 
     await user.click(
       screen.getByRole("button", { name: /review and approve/i }),

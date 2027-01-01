@@ -35,6 +35,7 @@ def call():
     [
         ("/api/v1/enforcement", "/enforcement"),
         ("/api/v1/containment/process", "/api/v1/containment/process"),
+        ("/api/v1/containment/preview", "/api/v1/containment/preview"),
         ("/api/v1/containment/enf_1/release", "/api/v1/containment/enf_1/release"),
         ("/api/v1/containment/enf_1/keep", "/api/v1/enforcement-actions/enf_1/confirm"),
     ],

@@ -30,6 +30,7 @@ from _lib.responder_wire import (  # noqa: E402
 )
 import firewall  # noqa: E402
 import processes  # noqa: E402
+import reach  # noqa: E402
 
 logger = logging.getLogger("node_responder")
 
@@ -45,6 +46,13 @@ class Responder:
             ),
             "thaw": lambda processes=None, boot_id="", freeze_id="": (
                 self.control.thaw(processes, str(boot_id), str(freeze_id))
+            ),
+            # These two only look.
+            "reach_process": lambda pid, seen_at: reach.of_process(
+                self.control, int(pid), float(seen_at)
+            ),
+            "reach_address": lambda address: reach.of_address(
+                self.control.table, self.firewall.check(str(address))
             ),
             "block": lambda address: self.firewall.add(str(address), "blocked"),
             "unblock": lambda address: self.firewall.remove(str(address), "blocked"),

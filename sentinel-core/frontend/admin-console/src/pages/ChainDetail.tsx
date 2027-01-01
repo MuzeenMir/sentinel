@@ -23,6 +23,7 @@ import {
 } from "../services/containment";
 import { useAuthStore } from "../store/authStore";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ActionReach } from "../components/ActionReach";
 import { PartialFreezeWarning } from "../components/PartialFreezeWarning";
 import { ProcessTimeline } from "../components/chains/ProcessTimeline";
 import { SignalMark, TacticLanes } from "../components/chains/TacticLanes";
@@ -269,6 +270,9 @@ function FreezeButton({ chain, node }: { chain: Chain; node: ChainNode }) {
           While paused it cannot respond, so anything that depends on it will
           wait.
         </p>
+        <ActionReach
+          intended={{ chain_id: chain.chain_id, node_id: node.id }}
+        />
       </ConfirmDialog>
     </>
   );

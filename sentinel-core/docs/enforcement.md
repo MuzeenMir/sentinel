@@ -33,6 +33,21 @@ An admin can also block an address or network by hand on the Containment page,
 with a reason for the audit log. It expires and can be released or kept like any
 other action (`POST /api/v1/containment/address`).
 
+## What it would affect
+
+Before anyone approves, the dialog shows what the action would hit at that moment:
+
+- **Freeze:** the processes it would pause, and the ports that would stop answering.
+- **Block:** the open connections it would cut, on the host and in its containers.
+- **Either:** that the host would refuse it, and why.
+
+It is a look and no promise: what runs or connects can change before the action. It
+does not hold up an approval if the host is slow to answer, and then says that the
+effect is not known. For processes that are not of root, the ports are known only
+if everything their user runs is in the freeze, as with a database. Otherwise the
+dialog says that it cannot be seen. The responder is not given the right to look
+into them (`POST /api/v1/containment/preview`).
+
 ## How it is carried out
 
 ```

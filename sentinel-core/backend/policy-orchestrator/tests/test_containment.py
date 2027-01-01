@@ -9,6 +9,7 @@ import pytest
 import app as app_module
 import auth_middleware
 from _lib import responder_wire
+from _lib.proposal_sig import ProposalSigner
 from containment import (
     Containment,
     ContainmentError,
@@ -505,6 +506,7 @@ def test_freeze_route_end_to_end(as_role, responder, audits, monkeypatch):
     [
         "/api/v1/containment/process",
         "/api/v1/containment/address",
+        "/api/v1/containment/preview",
         "/api/v1/containment/enf_1/release",
         "/api/v1/enforcement-actions/enf_1/confirm",
     ],
@@ -603,3 +605,87 @@ def test_a_lost_audit_entry_does_not_hide_that_an_action_was_kept(admin, monkeyp
 
     monkeypatch.setattr(app_module, "audit_log", audit)
     assert admin.post("/api/v1/enforcement-actions/enf_1/confirm").status_code == 200
+
+
+# --- what an action would affect ---------------------------------------------------
+
+PREVIEW = "/api/v1/containment/preview"
+KEY = b"k" * 40
+PROCESS = {"kind": "process", "pid": 42, "seen_at": 5.0, "name": "python"}
+
+
+@pytest.fixture
+def evidence(monkeypatch):
+    found = SimpleNamespace(
+        chain_process=lambda chain, node: {**PROCESS, "asked": (chain, node)},
+        alert_process=lambda reference: PROCESS,
+    )
+    monkeypatch.setattr(app_module, "evidence_store", found)
+    monkeypatch.setenv("COPILOT_PROPOSAL_SIGNING_KEY", KEY.decode())
+    return found
+
+
+def _proposal():
+    draft = {
+        "proposal_id": "proposal:p1",
+        "action_type": "freeze",
+        "entity_id": "alert-7",
+        "ttl_seconds": 900,
+        "reversible": True,
+        "executed": False,
+    }
+    return ProposalSigner(KEY).issue(draft)
+
+
+@pytest.mark.parametrize(
+    "body, asked",
+    [
+        (
+            {"chain_id": "c1", "node_id": "p1"},
+            ("reach_process", {"pid": 42, "seen_at": 5.0}),
+        ),
+        ({"address": "203.0.113.9"}, ("reach_address", {"address": "203.0.113.9/32"})),
+    ],
+)
+def test_looking_first_changes_and_records_nothing(
+    admin, responder, evidence, body, asked
+):
+    rv = admin.post(PREVIEW, **body)
+    assert rv.status_code == 200, rv.get_json()
+    assert rv.get_json()["refused"] is None
+    assert responder.calls == [asked]
+    assert admin.steps == []
+
+
+def test_looking_at_a_proposal_does_not_use_it_up(admin, responder, evidence):
+    proposal = _proposal()
+    for _ in range(2):
+        assert admin.post(PREVIEW, proposal=proposal).status_code == 200
+    assert {operation for operation, _ in responder.calls} == {"reach_process"}
+    assert admin.steps == []
+
+
+def test_a_forged_proposal_reveals_nothing(admin, responder, evidence):
+    forged = {**_proposal(), "entity_id": "alert-8"}
+    assert admin.post(PREVIEW, proposal=forged).status_code == 403
+    assert responder.calls == []
+
+
+def test_a_refusal_is_told_beforehand(admin, responder, evidence):
+    responder.fail, responder.error = "reach_address", responder_wire.Declined
+    rv = admin.post(PREVIEW, address="203.0.113.9")
+    assert (rv.status_code, rv.get_json()) == (200, {"refused": "refused by test"})
+
+
+def test_a_host_that_does_not_answer_is_not_taken_for_no_effect(
+    admin, responder, evidence
+):
+    responder.fail = "reach_address"
+    rv = admin.post(PREVIEW, address="203.0.113.9")
+    assert rv.status_code == 502 and "refused" not in rv.get_json()
+
+
+@pytest.mark.parametrize("body", [{}, {"address": "example.com"}, {"proposal": "x"}])
+def test_looking_at_nothing_in_particular_is_refused(admin, responder, evidence, body):
+    assert admin.post(PREVIEW, **body).status_code == 400
+    assert responder.calls == []
