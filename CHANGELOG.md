@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.9.0](https://github.com/MuzeenMir/sentinel/compare/v2.8.0...v2.9.0) (2027-01-01)
+
+
+### Features
+
+* **ai-engine:** see a file fetched from a bare address, run and deleted ([#194](https://github.com/MuzeenMir/sentinel/issues/194)) ([9097ed9](https://github.com/MuzeenMir/sentinel/commit/9097ed9dff0d3b67f7a9e43045743bae39cc2002))
+* **console:** show what a freeze or block would hit before it is approved ([#195](https://github.com/MuzeenMir/sentinel/issues/195)) ([698a65d](https://github.com/MuzeenMir/sentinel/commit/698a65db065b89978412f0cc5f6008ce746cb406))
+
 ## [2.8.0](https://github.com/MuzeenMir/sentinel/compare/v2.7.0...v2.8.0) (2026-12-29)
 
 
