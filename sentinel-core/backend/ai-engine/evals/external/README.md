@@ -73,3 +73,25 @@ and none among 101,927 on a developer's machine.
 
 The decoy refuses all downloads, so many bots stop early, and shell scripts are read
 only roughly.
+
+### First fair test, 2027-01-01
+
+Only logins that came after the rules of 2.8.0 were written: 2026-12-29 02:20 to
+2027-01-01 06:38 UTC, 188 logins from 60 addresses.
+
+| | 2.6.0 | 2.8.0 | With the rule below, **already read** |
+|---|---|---|---|
+| Attacking addresses | 18 of 60 | **27 of 60** | 28 of 60 |
+| Logins | 48 of 188 | 57 of 188 | 58 of 188 |
+| Different attacks | 4 of 41 | 9 of 41 | 10 of 41 |
+
+The middle column is the honest one. Most of what is missed tests the shell and goes
+away. Attacks that differ in a random word only are counted as different, so the
+addresses say the most.
+
+Added since: a file fetched from a bare public address, run and deleted. Installers
+that come from a named site do not count, nor do internal addresses.
+
+Automatic updates on the AWS pilot had raised two false alarms, by `mkinitramfs` and the
+`rsyslog` package. Both exact commands, run by root, are left out now. No new alert
+among 203,802 programs on both pilots.

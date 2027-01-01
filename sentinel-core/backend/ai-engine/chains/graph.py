@@ -152,6 +152,8 @@ def written_paths(name: str, args: list[str], cwd: Optional[str]) -> list[str]:
         )
         if remote_name:
             urls = [a for a in rest if "://" in a]
+            if not urls:  # http is understood
+                urls = [a for a in rest if "/" in a and not a.startswith(("-", "/"))]
             found += [os.path.basename(u.split("?")[0]) for u in urls]
     elif name in {"cp", "mv", "install"}:
         names = [a for a in rest if not a.startswith("-")]
@@ -160,6 +162,11 @@ def written_paths(name: str, args: list[str], cwd: Optional[str]) -> list[str]:
             found.append(dest)
             # The destination may be a directory; argv alone cannot tell.
             found += [os.path.join(dest, os.path.basename(s)) for s in names[:-1]]
+    elif name == "tftp":
+        given = dict(zip(rest, rest[1:]))
+        found += [v for v in (given.get("-l"), given.get("-r")) if v][:1]
+    elif name == "ftpget":
+        found += [a for a in rest if not a.startswith("-")][1:2]
     elif name == "scp" and "-t" in rest[:-1]:
         found.append(rest[-1])
     elif name == "tee":
@@ -204,7 +211,7 @@ class ProcessGraph:
         self._sessions: dict[tuple[str, int], Process] = {}
         self._writers: dict[tuple[str, str], tuple[Process, float]] = {}
         self._sftp: dict[tuple[str, int], None] = {}  # logins that moved files
-        # Who last ran each program in a system directory.
+        # Who last ran each program that means something if it is then deleted.
         self._ran: dict[tuple[str, str], Process] = {}
 
     def __len__(self) -> int:
@@ -255,6 +262,13 @@ class ProcessGraph:
                 proc.signals.append((signal, proc.images[-1]))
         if signals:
             self.suspects[proc.key] = proc
+
+    def remember_run(self, proc: Process, path: str) -> None:
+        key = (proc.host, one_name(path))
+        self._ran.pop(key, None)
+        self._ran[key] = proc
+        if len(self._ran) > _MAX_WRITERS:
+            del self._ran[next(iter(self._ran))]
 
     def moved_files(self, proc: Process) -> bool:
         """Whether files were copied over sftp in the login this belongs to. Which
@@ -326,11 +340,7 @@ class ProcessGraph:
         self, proc: Process, image: Image, args: list[str], cwd: Optional[str]
     ) -> None:
         if in_program_dir(image.exe):
-            key = (proc.host, one_name(image.exe))
-            self._ran.pop(key, None)
-            self._ran[key] = proc
-            if len(self._ran) > _MAX_WRITERS:
-                del self._ran[next(iter(self._ran))]
+            self.remember_run(proc, image.exe)
         for path in run_paths(image.exe, args, cwd):
             hit = self._writers.get((proc.host, path))
             if hit is None:

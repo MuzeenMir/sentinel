@@ -26,8 +26,10 @@ from typing import Callable, Iterable, Optional
 from chains.cuts import compute_cuts
 from chains.graph import ArtifactEdge, Process, ProcessGraph, Step
 from chains.signals import (
+    BARE_ADDRESS,
     FILES_OVER_SFTP,
     PACKAGE_MANAGERS,
+    RAN_DOWNLOADED,
     RAN_RECEIVED,
     RAN_THEN_DELETED,
     ROUTINE_FOR_PACKAGES,
@@ -131,11 +133,17 @@ class ChainEngine:
         known = len(self.graph.artifacts)
         proc = self.graph.add(event_id, event)
         signals = tag_event(event, expected)
-        if any(
-            edge.runner is proc and _was_received(edge)
-            for edge in self.graph.artifacts[known:]
-        ) and not any(s.technique == RAN_RECEIVED.technique for s in signals):
-            signals.append(RAN_RECEIVED)
+        for edge in self.graph.artifacts[known:]:
+            found = None
+            if _was_received(edge):
+                found = RAN_RECEIVED
+            elif any(s.name == BARE_ADDRESS for s, _ in edge.writer.signals):
+                found = RAN_DOWNLOADED
+                self.graph.remember_run(proc, edge.path)
+            # A weaker signal of the same kind says less than where it came from.
+            same = [s for s in signals if found and s.technique == found.technique]
+            if found and all(s.weight <= found.weight for s in same):
+                signals = [s for s in signals if s not in same] + [found]
         if signals and self._run_by_package_manager(proc):
             signals = [
                 s

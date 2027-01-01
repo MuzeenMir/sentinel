@@ -8,6 +8,7 @@ little alone and are capped below the threshold.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from dataclasses import dataclass
@@ -247,6 +248,11 @@ RAN_RECEIVED = Signal(
     "T1059", "Ran a program received over SSH", "execution", 0.35,
     "Ran a program received over SSH",
 )  # fmt: skip
+BARE_ADDRESS = "Download from a bare address"
+RAN_DOWNLOADED = Signal(
+    "T1059", "Ran a file from a bare address", "execution", 0.35,
+    "Ran a file from a bare address",
+)  # fmt: skip
 # Means something only for a program that was run and deleted in the same login.
 FILES_OVER_SFTP = Signal(
     "T1105", "Files copied over SSH in this login", "command-and-control", 0.35,
@@ -271,6 +277,39 @@ def _script_arg(c: _Cmd) -> str:
     if c.name not in INTERPRETERS or c.has("-c", "-e", "-r", "-m"):
         return ""
     return next((a for a in c.args if not a.startswith("-")), "")
+
+
+# Programs are published under a name. A bare address is where a bot's own server is,
+# unless it is an internal one.
+_ADDRESS = re.compile(
+    r"(?:^|\s)(?:\w+://)?(?:[^/@\s]{0,200}@)?(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])"
+    r"(?=[:/\s]|$)"
+)
+_INTERNAL = [
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 "
+        "192.168.0.0/16 ::1/128 fc00::/7 fe80::/10"
+    ).split()
+]
+
+
+def _is_outside(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.strip("[]"))
+    except ValueError:
+        return False
+    return not any(ip in network for network in _INTERNAL)
+
+
+def _from_bare_address(c: _Cmd) -> bool:
+    if c.name == "curl":
+        fetches = _downloads(c)
+    elif c.name == "tftp":
+        fetches = any(re.fullmatch(r"-[a-z]*g[a-z]*|get", a) for a in c.args)
+    else:
+        fetches = c.name in {"wget", "ftpget"} and not _uploads(c)
+    return fetches and any(map(_is_outside, _ADDRESS.findall(c.text)))
 
 
 # (technique, name, tactic, weight, predicate)
@@ -304,6 +343,8 @@ _WEAK_RULES: tuple[_Rule, ...] = (
      and bool(re.search(r"(^|\s)(-\w*r\w*|--recursive)\b", c.text))
      and bool(_SECRET_GREP.search(c.text))),
     # Command and control
+    ("T1105", "Download from a bare address", "command-and-control", 0.35,
+     _from_bare_address),
     ("T1105", "Tool download to temp path", "command-and-control", 0.35,
      lambda c: _downloads(c) and any(p in c.text for p in WORLD_WRITABLE)),
     ("T1105", "File download", "command-and-control", 0.2, _downloads),
