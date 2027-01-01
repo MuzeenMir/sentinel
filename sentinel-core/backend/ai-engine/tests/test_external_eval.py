@@ -101,3 +101,15 @@ def test_what_a_bot_typed_is_replayed_as_one_login(tmp_path, monkeypatch):
     assert [e["comm"] for e in started] == ["id", "wget", "chmod", "x"]
     assert started[-1]["exe"] == "/tmp/x" and started[-1]["ppid"] == started[0]["ppid"]
     assert cowrie["judge"](sessions[0])["chains"]
+
+
+def test_what_a_shell_was_given_is_run_too(monkeypatch):
+    pytest.importorskip("yaml")
+    folder = Path(__file__).parents[1] / "evals" / "external"
+    monkeypatch.syspath_prepend(str(folder))
+    cowrie = runpy.run_path(str(folder / "cowrie.py"))
+    when = "2026-12-30T08:00:00.000000Z"
+    typed = [(when, "busybox sh -c 'cd /tmp; sh x.sh'"), (when, "./y")]
+    shell, inner, after = cowrie["events"](typed)
+    assert inner["ppid"] == shell["pid"] and inner["cwd"] == "/tmp"
+    assert after["exe"] == "/root/y" and after["ppid"] == shell["ppid"]

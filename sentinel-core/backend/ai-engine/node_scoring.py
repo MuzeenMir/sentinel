@@ -123,7 +123,11 @@ def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
     elif comm in PRIVESC_COMMS:
         score = max(score, 0.75)
         reasons.append(f"privilege-escalation binary '{comm}'")
-    if comm in ("usermod", "gpasswd", "adduser") and _adds_privileged_group(args):
+    if (
+        comm in ("usermod", "gpasswd", "adduser")
+        and _adds_privileged_group(args)
+        and not _is_update_routine(event)
+    ):
         score = max(score, 0.75)
         reasons.append("user added to privileged group (privilege escalation)")
     if any(f in args for f in CREDENTIAL_FILES) and comm != "chmod":
@@ -145,6 +149,7 @@ def score_event(event: dict, expected: Callable[[str], bool] = _never) -> dict:
         comm == "chmod"
         and ("+x" in args or _exec_numeric(args))
         and _makes_executable_elsewhere(event.get("args") or [], expected)
+        and not _is_update_routine(event)
     ):
         score = max(score, 0.65)
         reasons.append("made a world-writable file executable")
@@ -291,6 +296,30 @@ def _is_boot_log_rotation(event: dict) -> bool:
         and event.get("cwd") == "/"
         and event.get("uid") == 0
         and event.get("ses") is None
+    )
+
+
+_UPDATE_ROUTINE = (
+    # mkinitramfs opens the directory it works in, at every kernel update. Running
+    # anything from there is still reported.
+    (r"/usr/bin/chmod", r"chmod 755 /var/tmp/mkinitramfs_\w{6}"),
+    # The rsyslog package, so that its own user can write the logs.
+    (r"/usr/bin/perl", r"/usr/bin/perl /usr/sbin/adduser syslog adm"),
+)
+
+
+def _is_update_routine(event: dict) -> bool:
+    """Whether root runs a command that updates of Debian and Ubuntu run too. The
+    whole command has to match."""
+    args = [str(a) for a in event.get("args") or []]
+    return (
+        event.get("uid") == 0
+        and not event.get("args_partial")
+        and not any(" " in a for a in args)
+        and any(
+            event.get("exe") == exe and re.fullmatch(command, " ".join(args))
+            for exe, command in _UPDATE_ROUTINE
+        )
     )
 
 

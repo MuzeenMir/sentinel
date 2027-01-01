@@ -65,16 +65,28 @@ def logins(folder: Path) -> tuple[list[list[tuple[str, str]]], Counter]:
 _FIRST_CD = re.compile(r"(\bcd\s+[^\s;|&]+)(?:\s*\|\|\s*cd\s+[^\s;|&]+)+")
 
 
+def _given_to_shell(argv: list[str]) -> str:
+    """The script in ``sh -c script``, which the shell runs in its turn."""
+    if argv[0].endswith("busybox"):
+        argv = argv[1:]
+    if argv and re.fullmatch(r"(?:.*/)?(?:ba|da|a)?sh", argv[0]) and "-c" in argv[:-1]:
+        return argv[argv.index("-c") + 1]
+    return ""
+
+
 def events(lines: list[tuple[str, str]]) -> list[dict]:
     found: list[dict] = []
-    pid, cwd = _SHELL, "/root"
-    for when, line in lines:
+    pid = _SHELL
+
+    def run(line: str, when: str, shell: int, cwd: str) -> str:
+        """Start what ``line`` says, and return where that leaves the shell."""
+        nonlocal pid
         for argv in programs(_FIRST_CD.sub(r"\1", line), frozenset({"cd"})):
             if argv[0] == "cd":
                 to = argv[1] if len(argv) > 1 else "~"
                 cwd = "/root" if to == "~" else os.path.normpath(os.path.join(cwd, to))
                 continue
-            parent = _SHELL
+            parent = shell
             for started in with_children(argv):
                 pid += 1
                 # The kernel reports the whole path of what it started.
@@ -97,6 +109,13 @@ def events(lines: list[tuple[str, str]]) -> list[dict]:
                     }
                 )
                 parent = pid
+                if script := _given_to_shell(started):
+                    run(script, when, pid, cwd)
+        return cwd
+
+    cwd = "/root"
+    for when, line in lines:
+        cwd = run(line, when, _SHELL, cwd)
     return found
 
 
