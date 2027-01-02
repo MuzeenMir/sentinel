@@ -675,6 +675,7 @@ services:
       dockerfile: llm-gateway/Dockerfile
     container_name: sentinel-llm-gateway
     environment:
+      - WEB_CONCURRENCY=${API_WORKERS:-1}
       - REDIS_URL=redis://redis:6379
       # Reads the local detector feed (node_alerts) directly as the runtime
       # app role — SELECT granted by migration 20260703_001.

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import BinaryIO, Container, Iterable
@@ -14,6 +15,9 @@ from typing import BinaryIO, Container, Iterable
 import redis
 
 from auditd_source import parse_event
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from _lib import audit_text  # noqa: E402
 
 _SERIAL_RE = re.compile(r"audit\(\d+\.\d+:(\d+)\)")
 DEFAULT_STREAM = os.environ.get("NODE_EVENT_STREAM", "node:events")
@@ -93,6 +97,21 @@ def _group_by_serial(lines: Iterable[str]) -> list[list[str]]:
     return [groups[s] for s in order]
 
 
+def _fields(event: dict) -> dict[str, str]:
+    """``event`` as it goes into the stream. Only an alert needs the audit records it
+    was read from, so they stand apart, packed."""
+    event = dict(event)
+    records = event.pop("raw", "")
+    fields = {"event": json.dumps(event, separators=(",", ":"))}
+    if records:
+        fields["raw"] = audit_text.pack(records)
+    return fields
+
+
+def _size(fields: dict[str, str]) -> int:
+    return sum(map(len, fields.values()))
+
+
 class NodeCollector:
     def __init__(
         self,
@@ -126,12 +145,12 @@ class NodeCollector:
         self._next_beat = time.monotonic() + 5
 
     def emit(self, event: dict) -> str:
-        return self._emit_all([json.dumps(event)])[-1]
+        return self._emit_all([_fields(event)])[-1]
 
-    def _emit_all(self, payloads: list[str]) -> list[str]:
+    def _emit_all(self, payloads: list[dict[str, str]]) -> list[str]:
         event_ids = self._add(payloads)
         self._since_trim += len(payloads)
-        self._bytes_since_trim += sum(map(len, payloads))
+        self._bytes_since_trim += sum(map(_size, payloads))
         if (
             self._since_trim >= _TRIM_EVERY
             or self._bytes_since_trim >= _TRIM_EVERY_BYTES
@@ -143,7 +162,7 @@ class NodeCollector:
                 logger.warning("could not trim %s: %r", self.stream, exc)
         return event_ids
 
-    def _add(self, payloads: list[str]) -> list[str]:
+    def _add(self, payloads: list[dict[str, str]]) -> list[str]:
         """Add to the stream, waiting for as long as Redis is away. The audit log
         keeps what arrives meanwhile."""
         delay = 0.5
@@ -154,16 +173,16 @@ class NodeCollector:
                 # All or none, and this is the only writer.
                 pipe = self.redis.pipeline(transaction=True)
                 for payload in payloads:
-                    pipe.xadd(self.stream, {"event": payload})
+                    pipe.xadd(self.stream, payload)
                 return pipe.execute()
             except redis.exceptions.RedisError as exc:
                 logger.error("Redis unavailable, retrying in %.1fs: %r", delay, exc)
             time.sleep(delay)
             delay = min(delay * 2, 10.0)
 
-    def _arrived(self, payload: str) -> list[str] | None:
+    def _arrived(self, payload: dict[str, str]) -> list[str] | None:
         for event_id, fields in self.redis.xrevrange(self.stream, count=1):
-            if fields.get("event") == payload:
+            if fields == payload:
                 return [event_id]
         return None
 
@@ -233,7 +252,7 @@ class NodeCollector:
 
     def feed_lines(self, lines: Iterable[str]) -> int:
         count = size = 0
-        ready: list[str] = []
+        ready: list[dict[str, str]] = []
         for group in _group_by_serial(lines):
             if group[0].startswith("type=SENTINEL_LOST "):
                 logger.error("EVENTS MISSED: the sensor could not keep up")
@@ -247,8 +266,8 @@ class NodeCollector:
             if event is None:
                 continue
             count += 1
-            ready.append(json.dumps(event))
-            size += len(ready[-1])
+            ready.append(_fields(event))
+            size += _size(ready[-1])
             if len(ready) >= _TOGETHER or size >= _TOGETHER_BYTES:
                 self._emit_all(ready)
                 ready, size = [], 0

@@ -20,7 +20,7 @@ import re
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from chains.redact import redact_args
 from chains.signals import (
@@ -56,7 +56,36 @@ _MAX_WRITERS = 50_000
 _REDIRECT = re.compile(r">{1,2}\s*[\"']?([\w./~+-]+)")
 
 
-@dataclass
+class Shared:
+    """One copy of what is the same. A host runs the same few commands over and over,
+    and tens of thousands of them are remembered. Starts over when full, which costs
+    some copies and no meaning."""
+
+    def __init__(self, most: int = 10_000):
+        self._most = most
+        self._known: dict[Any, Any] = {}
+        self._safe: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+    def __call__(self, value: Any) -> Any:
+        if len(self._known) >= self._most:
+            self._known.clear()
+        return self._known.setdefault(value, value)
+
+    def argv(self, args: list[str]) -> tuple[str, ...]:
+        """``args`` safe to show. Working that out is slow, so it is remembered for
+        what came up lately, unless it is long."""
+        given = tuple(args)
+        if found := self._safe.get(given):
+            return found
+        safe = self(tuple(self(word) for word in redact_args(args)))
+        if sum(map(len, given)) < 1000:
+            if len(self._safe) >= self._most // 10:
+                self._safe.clear()
+            self._safe[given] = safe
+        return safe
+
+
+@dataclass(slots=True)
 class Image:
     """One program a process has been, with its argv already made safe to show."""
 
@@ -64,11 +93,11 @@ class Image:
     event_id: str
     name: str
     exe: str
-    argv: list[str]
+    argv: tuple[str, ...]
     uid: Optional[int]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class Process:
     key: str
     host: str
@@ -206,6 +235,7 @@ class ProcessGraph:
         self.artifact_window = artifact_window
         self.artifacts: list[ArtifactEdge] = []
         self.suspects: dict[str, Process] = {}  # processes carrying signals
+        self._shared = Shared()
         self._live: dict[tuple[str, int], Process] = {}
         self._order: deque[Process] = deque()
         self._sessions: dict[tuple[str, int], Process] = {}
@@ -220,7 +250,7 @@ class ProcessGraph:
     # --- ingest ------------------------------------------------------------
 
     def add(self, event_id: str, event: dict) -> Process:
-        host = str(event.get("hostname") or "")
+        host = self._shared(str(event.get("hostname") or ""))
         pid = int(event.get("pid") or 0)
         ppid, ses = event.get("ppid"), event.get("ses")
         args = [str(a) for a in event.get("args") or []]
@@ -228,10 +258,10 @@ class ProcessGraph:
         image = Image(
             ts=parse_ts(event.get("timestamp")),
             event_id=event_id,
-            name=program_name(plain),
-            exe=str(event.get("exe") or "")[:512],
+            name=self._shared(program_name(plain)),
+            exe=self._shared(str(event.get("exe") or "")[:512]),
             # Redacted once, here: argv is large, hostile and costly to scan.
-            argv=redact_args(args),
+            argv=self._shared.argv(args),
             uid=event.get("uid"),
         )
 
