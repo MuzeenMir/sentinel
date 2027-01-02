@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.1](https://github.com/MuzeenMir/sentinel/compare/v2.9.0...v2.9.1) (2027-01-02)
+
+
+### Performance
+
+* **deploy:** keep events, chains and idle libraries in less memory ([#197](https://github.com/MuzeenMir/sentinel/issues/197)) ([5645ef2](https://github.com/MuzeenMir/sentinel/commit/5645ef2696dc4f21710f7c5ec5d15f51ade85dcf))
+
 ## [2.9.0](https://github.com/MuzeenMir/sentinel/compare/v2.8.0...v2.9.0) (2027-01-01)
 
 
