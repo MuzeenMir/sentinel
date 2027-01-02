@@ -2,21 +2,17 @@
 
 import logging
 import os
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional
 
 from vendors.base import BaseVendorAdapter
 
 logger = logging.getLogger(__name__)
 
-try:
-    import boto3
-    from botocore.exceptions import ClientError
-
-    _HAS_BOTO3 = True
-except ImportError:
-    boto3 = None  # type: ignore[assignment]
-    ClientError = Exception  # type: ignore[misc,assignment]
-    _HAS_BOTO3 = False
+# Amazon's library is larger than the rest of this service, and a node that protects
+# itself has no use for it. So it is loaded with the first connection.
+_HAS_BOTO3 = find_spec("boto3") is not None
+ClientError: Any = Exception
 
 _ENFORCE_MODE = os.environ.get("ENFORCE_MODE", "false").lower() == "true"
 
@@ -167,6 +163,11 @@ class AWSSecurityGroupAdapter(BaseVendorAdapter):
         if not _HAS_BOTO3:
             raise RuntimeError("boto3 is required but not installed")
         if self._client is None:
+            import boto3
+            from botocore import exceptions
+
+            global ClientError
+            ClientError = exceptions.ClientError
             self._client = boto3.client("ec2", region_name=self._region)
         return self._client
 

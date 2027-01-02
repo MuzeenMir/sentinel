@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+import sys
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -17,6 +18,9 @@ from chains.redact import redact_args
 from expected import Expected, count as count_uses
 from node_scoring import HostEventScorer
 from retention import Retention, days_from
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from _lib.audit_text import unpack  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +71,20 @@ def _plain_to_see(text: str) -> str:
         hidden = not char.isprintable() or char in _BLANK or marks > 2
         out.append("\N{REPLACEMENT CHARACTER}" if hidden else char)
     return "".join(out)
+
+
+def _records(fields: dict) -> dict:
+    """The audit records that an event was read from, as evidence for the alert. An
+    older collector has them in the event already."""
+    packed = fields.get("raw") or fields.get(b"raw")
+    if packed is None:
+        return {}
+    try:
+        text = packed.decode() if isinstance(packed, bytes) else packed
+        return {"raw": storable(unpack(text))}
+    except ValueError as exc:  # the alert matters more
+        logger.warning("audit records of an alert cannot be read: %r", exc)
+        return {}
 
 
 def _command(event: dict) -> str | None:
@@ -202,6 +220,8 @@ class NodeConsumer:
                 event = storable(json.loads(raw))
                 match = self.expected.match(event)
                 verdict = self.scorer.score(event, match)
+                if verdict["is_threat"]:
+                    event = {**event, **_records(fields)}
             except Exception as exc:
                 logger.warning("Skipping malformed message %s: %r", msg_id, exc)
                 continue

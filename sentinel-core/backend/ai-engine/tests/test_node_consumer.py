@@ -7,6 +7,8 @@ from expected import Expected
 from node_consumer import NodeConsumer, _command
 from node_scoring import RuleScorer
 
+from _lib.audit_text import pack
+
 
 @pytest.fixture(autouse=True)
 def nothing_expected(monkeypatch):
@@ -412,3 +414,34 @@ def test_a_batch_ends_at_a_number_of_events_or_of_bytes():
         r.xadd("node:events", {"event": huge})
     c.process_once(StrictConn(), block_ms=1)
     assert taken[-1] == 20  # and no more than that is ever held at once
+
+
+# --- the audit records of an alert ---------------------------------------------------
+
+
+def _detail(fields):
+    """What is stored with the alert that ``fields`` raise."""
+    client, consumer = _consumer()
+    conn = FakeConn()
+    client.xadd("node:events", fields)
+    assert consumer.process_once(conn, block_ms=1) == 1
+    (values,) = [v for sql, v in conn.calls if "INSERT INTO node_alerts" in sql]
+    return next(json.loads(v) for v in values if str(v).startswith("{"))
+
+
+def test_an_alert_keeps_its_audit_records():
+    event = json.dumps(_THREAT_PAYLOAD)
+    detail = _detail({"event": event, "raw": pack("type=SYSCALL \x00 x")})
+    assert detail["raw"] == "type=SYSCALL  x"  # what the database can store
+
+
+def test_records_within_the_event_are_kept_too():
+    """An upgraded detector finds events of the collector before it."""
+    detail = _detail({"event": json.dumps({**_THREAT_PAYLOAD, "raw": "type=X"})})
+    assert detail["raw"] == "type=X"
+
+
+def test_damaged_records_do_not_cost_the_alert():
+    event = {k: v for k, v in _THREAT_PAYLOAD.items() if k != "raw"}
+    detail = _detail({"event": json.dumps(event), "raw": "a1:zzzzz"})
+    assert detail["comm"] == "nc" and "raw" not in detail

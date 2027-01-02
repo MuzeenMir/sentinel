@@ -9,6 +9,7 @@ import redis
 
 import node_collector
 from node_collector import NodeCollector, _group_by_serial, _split_last_event
+from _lib.audit_text import pack, unpack
 
 LOG = """\
 type=SYSCALL msg=audit(1700000000.1:10): syscall=59 pid=11 uid=0 comm="bash" exe="/usr/bin/bash"
@@ -453,3 +454,32 @@ def test_what_the_sensor_itself_lost_is_noted(client):
     collector = NodeCollector(client, stream="node:events")
     assert collector.feed_lines([render_loss(12, 7, 1.0).rstrip()]) == 0
     assert client.hget("node:events:lost", "why") == "the sensor could not keep up"
+
+
+# --- the audit records beside an event --------------------------------------------
+
+RECORDS = """\
+type=SYSCALL msg=audit(1798860286.133:1899536): arch=c000003e syscall=59 success=yes exit=0 a0=5d16a131b448 a1=5d16a131b408 a2=5d16a131b430 a3=1 items=2 ppid=3561228 pid=3561231 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=1257 comm="date" exe="/usr/bin/date" subj=unconfined key="sentinel_exec"\x1dARCH=x86_64 SYSCALL=execve AUID="ubuntu" UID="root"
+type=EXECVE msg=audit(1798860286.133:1899536): argc=2 a0="date" a1="+%s"
+type=CWD msg=audit(1798860286.133:1899536): cwd="/"
+type=PROCTITLE msg=audit(1798860286.133:1899536): proctitle=64617465002B2573"""
+
+
+def test_records_stand_apart_and_small_and_come_back_whole():
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    NodeCollector(client).feed_lines(RECORDS.split("\n"))
+    ((_, fields),) = client.xrange("node:events")
+    assert "raw" not in json.loads(fields["event"])
+    assert unpack(fields["raw"]) == RECORDS
+    assert len(fields["raw"]) < len(RECORDS) / 2.5
+
+
+@pytest.mark.parametrize("text", ["", "x", "caf\u00e9 \udcff \x00", "a" * 16384])
+def test_whatever_was_logged_can_be_packed(text):
+    assert unpack(pack(text)) == text
+
+
+@pytest.mark.parametrize("text", ["", "a1:", "a1:\u00e9", "a1:zzzzz", "b9:abc", "{}"])
+def test_what_was_not_packed_is_refused(text):
+    with pytest.raises(ValueError):
+        unpack(text)

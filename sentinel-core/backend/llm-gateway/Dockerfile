@@ -28,4 +28,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 
 # --timeout covers a full grounded copilot exchange on CPU-only local
 # inference (model load + multi-call tool loop); the default 30s kills it.
-CMD ["gunicorn", "--bind", "0.0.0.0:5012", "--workers", "2", "--timeout", "300", "app:app"]
+# Answers wait for a model, which takes little but time. Threads share the memory.
+ENV WEB_CONCURRENCY=2
+
+CMD ["gunicorn", "--bind", "0.0.0.0:5012", "--threads", "8", "--timeout", "300", "app:app"]

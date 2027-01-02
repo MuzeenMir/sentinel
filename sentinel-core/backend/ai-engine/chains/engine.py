@@ -408,7 +408,7 @@ class ChainEngine:
                         {
                             "ts": iso(i.ts),
                             "exe": i.exe,
-                            "argv": i.argv,
+                            "argv": list(i.argv),
                         }
                         for i in proc.images
                     ],

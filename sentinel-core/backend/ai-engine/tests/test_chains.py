@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from chain_helpers import Host, quiet_intrusion
 from chains import ChainEngine
+from chains.graph import Shared
 from chains.redact import MASK, redact_args
 from chains.signals import WEAK_CAP, program_name, tag_event
 from node_scoring import score_event
@@ -589,3 +590,14 @@ def test_what_has_not_changed_for_a_while_is_not_worked_out_again(monkeypatch):
     (grown,) = engine.chains()
     assert grown.chain_id == first.chain_id
     assert len(grown.steps) > len(first.steps) and len(evaluated) == 3
+
+
+def test_what_is_the_same_is_kept_once_and_masked_every_time():
+    shared = Shared(most=20)
+    secret = ["curl", "-u", "ann:hunter2", "https://x"]
+    first, again = shared.argv(secret), shared.argv(list(secret))
+    assert first is again and "hunter2" not in " ".join(first)
+    for i in range(100):  # start over some times
+        shared.argv(["ls", f"/srv/{i}"])
+    assert shared.argv(secret) == first
+    assert len(shared._known) <= 20 and len(shared._safe) <= 2
